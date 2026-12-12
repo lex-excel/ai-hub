@@ -245,6 +245,24 @@ def staged_paths(root: Path, *pathspec: str) -> list[str]:
     return split_nul(result.stdout)
 
 
+def ignored_paths(root: Path, paths: list[str]) -> set[str]:
+    """Пути, которые Git не отслеживает по правилам `.gitignore`.
+
+    С выпуска 0.2.0 карточки задач, планы и знания — личный слой вне Git.
+    Такой файл нельзя добавлять в индекс: `git add` отказывается, и закрытие
+    задачи печатало ошибку автокоммита (найдено в T-0175).
+
+    `core.quotepath=false` обязателен: иначе Git цитирует пути с кириллицей
+    и сравнение с исходным путём не срабатывает.
+    """
+    if not paths:
+        return set()
+    result = run_git(root, "-c", "core.quotepath=false", "check-ignore", "--", *paths)
+    if result.returncode not in (0, 1):
+        return set()
+    return {line.strip() for line in (result.stdout or "").splitlines() if line.strip()}
+
+
 def blocked_reason(rel: str, cfg: dict) -> str | None:
     path = rel.replace("\\", "/")
     if path.startswith("./"):
@@ -532,6 +550,17 @@ def auto_commit(task_id: str, *, root: Path | str | None = None,
     if not targets:
         result["reason"] = "нет изменений для коммита"
         return result
+
+    # Личный слой (карточки, планы, знания) в Git не входит: такие пути не
+    # добавляем, иначе `git add` падает и закрытие задачи печатает ошибку.
+    ignored = ignored_paths(actual_root, targets)
+    if ignored:
+        result["warnings"].append(
+            "вне Git (личный слой): " + ", ".join(sorted(ignored)[:5]))
+        targets = [path for path in targets if path not in ignored]
+        if not targets:
+            result["reason"] = "изменения только в личном слое — Git их не отслеживает"
+            return result
 
     if len(targets) > int(cfg.get("max_files") or 300):
         result["status"] = "blocked"

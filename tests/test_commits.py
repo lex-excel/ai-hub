@@ -154,6 +154,22 @@ class CommitsTest(GitTestCase):
         result = self.commits("auto", "T-0001")
         self.assertIn("пропущено", result.stdout)
 
+    def test_ignored_card_skips_commit_without_error(self):
+        """Карточка в личном слое (tasks/ в .gitignore) не ломает закрытие."""
+        ignore = self.root / ".gitignore"
+        ignore.write_text(ignore.read_text(encoding="utf-8") + "tasks/T-0001-*.md\n",
+                          encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "T-0000: карточки в личном слое")
+        ref = self.make_running_task("Карточка в личном слое")
+        before = self.commits_count()
+        result = self.close_task(ref)
+        self.assertIn("пропущен", result.stdout)
+        self.assertIn("личном слое", result.stdout)
+        self.assertNotIn("НЕ создан", result.stderr)
+        self.assertEqual(self.commits_count(), before)
+        self.assertIn("status: COMPLETED", self.hub("task", "show", "T-0001").stdout)
+
     def test_config_can_disable(self):
         (self.root / "config" / "commits.json").write_text(
             json.dumps({"enabled": False}), encoding="utf-8")
