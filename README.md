@@ -74,3 +74,9 @@ python -m unittest discover -s tests -t tests # тесты
 - [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) — протокол задач и статусы.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — устройство и границы доверия.
 - [tools/adapters/README.md](tools/adapters/README.md) — подключение клиентов-агентов.
+
+## Лицензия
+
+Проект распространяется по лицензии MIT — полный текст в [LICENSE](LICENSE).
+Copyright (c) 2026 AI-Hub contributors. Код можно использовать, изменять и
+передавать, сохраняя текст лицензии; гарантий не предоставляется.
