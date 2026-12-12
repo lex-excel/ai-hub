@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "description": "ОБРАЗЕЦ карты резервного копирования. Рабочий файл config/backup.json создаётся командой python tools/backup.py setup --dest \"<каталог копий>\" и описывает проекты этого компьютера; путь к каталогу копий и список проектов у каждого свои. Значения ниже — пример.",
+  "destination": "D:\\Backups",
+  "retention": 10,
+  "min_free_gb": 5,
+  "status_file": "storage/backup-status.json",
+  "log_file": "_logs/backup.log",
+  "state_file": "_state/state.json",
+  "exclude_dirs": [
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".turbo",
+    ".next",
+    ".cache",
+    ".tmp"
+  ],
+  "exclude_files": [
+    "*.pyc",
+    "*.pyo",
+    "*.log",
+    "Thumbs.db",
+    "desktop.ini",
+    ".DS_Store"
+  ],
+  "projects": [
+    {
+      "name": "AI-Hub",
+      "source": "<путь к хабу>",
+      "mode": "git",
+      "exclude_dirs": [
+        ".git",
+        "backups",
+        ".tmp"
+      ],
+      "exclude_files": [
+        "*.pyc"
+      ],
+      "fingerprint_exclude_dirs": [
+        "storage",
+        "artifacts"
+      ]
+    },
+    {
+      "name": "AI-Hub-harness",
+      "source": "C:\\Users\\<имя>\\.dsh\\profiles\\desktop",
+      "mode": "tree",
+      "exclude_dirs": [
+        "cache",
+        "sessions",
+        "storages",
+        "attachments",
+        "node_repl"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@local/dsh-session-task-label",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Ставит метку T-XXXX в заголовок текущей сессии через публичный session.rename",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "client.js", "cordis.patch.yml", "docs", "icon.svg"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-gateway",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-context-menu"
+      ]
+    }
+  }
+}

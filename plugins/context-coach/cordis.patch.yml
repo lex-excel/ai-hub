@@ -1,0 +1,17 @@
+# Бандл context-coach: подсказка о новом чате.
+#
+# Строка context-coach добавляет агенту desktop:
+#  - статическую секцию «Контекстная гигиена» (правила чтения и формат handoff);
+#  - dynamic runtime-context, который включается после перехода порога.
+#
+# Компакцию здесь не трогаем: её настройки живут в preset-композиции агента
+# (dsh-web-app/presets/standard.patch.yml), а не в profile patch. Изменение
+# потребовало бы переписать весь список preset-standard в профиле — это
+# заморозило бы пресет на текущей версии DSH, поэтому не делаем.
+- insert:
+    - id: context-coach
+      name: '@local/dsh-context-coach'
+      config:
+        warnTokens: 120000
+        criticalTokens: 200000
+        skipSubagents: true

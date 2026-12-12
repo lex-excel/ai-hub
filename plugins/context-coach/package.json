@@ -1,0 +1,16 @@
+{
+  "name": "@local/dsh-context-coach",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Подсказывает в чате, когда контекст дорос до порога и пора начинать новый чат с handoff-промтом",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "cordis.patch.yml", "locale/*.json", "README.md", "icon.svg"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}

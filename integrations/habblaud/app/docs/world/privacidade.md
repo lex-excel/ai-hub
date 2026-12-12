@@ -1,0 +1,78 @@
+# Что уходит с компьютера (Habblaud World)
+
+Этот документ — список полей пакета здания и первого сообщения соединения (hello).
+
+- `$defs`
+- `$id`
+- `$ref`
+- `$schema`
+- `accessory`
+- `accessoryColor`
+- `additionalProperties`
+- `agent`
+- `agentId`
+- `agents`
+- `bottom`
+- `bottomStyle`
+- `build`
+- `color`
+- `commit`
+- `compacted`
+- `const`
+- `day`
+- `description`
+- `dirty`
+- `else`
+- `enum`
+- `eyes`
+- `facialHair`
+- `floor`
+- `floorId`
+- `floors`
+- `hair`
+- `hairStyle`
+- `id`
+- `if`
+- `items`
+- `kind`
+- `locale`
+- `look`
+- `maxItems`
+- `maxLength`
+- `maximum`
+- `minLength`
+- `minimum`
+- `name`
+- `parentId`
+- `parts`
+- `pattern`
+- `properties`
+- `provider`
+- `required`
+- `shoes`
+- `skin`
+- `status`
+- `tasksDone`
+- `theme`
+- `then`
+- `title`
+- `token`
+- `tokenCount`
+- `tokens`
+- `top`
+- `topAccent`
+- `topStyle`
+- `type`
+- `v`
+- `version`
+- `week`
+
+## Поля hello
+- `v`
+- `version`
+- `build`
+- `locale`
+- `token`
+- `commit`
+- `dirty`
+

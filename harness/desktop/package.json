@@ -1,0 +1,24 @@
+{
+  "name": "dsh-profile-desktop",
+  "private": true,
+  "dependencies": {
+    "@local/dsh-balances-panel": "link:../../local-plugins/balances-panel",
+    "@local/dsh-rightbar-autoshow": "link:../../local-plugins/rightbar-autoshow",
+    "@local/dsh-context-coach": "link:../../local-plugins/context-coach",
+    "@local/dsh-continue-chat": "link:../../local-plugins/continue-chat",
+    "@local/dsh-attention-panel": "link:../../local-plugins/attention-panel"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@local/dsh-balances-panel",
+        "@local/dsh-rightbar-autoshow",
+        "@local/dsh-context-coach",
+        "@local/dsh-continue-chat",
+        "@local/dsh-attention-panel"
+      ]
+    }
+  }
+}

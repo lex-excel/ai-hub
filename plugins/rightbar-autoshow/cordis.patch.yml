@@ -1,0 +1,4 @@
+- insert:
+    - id: rightbar-autoshow
+      name: '@local/dsh-rightbar-autoshow'
+      config: {}

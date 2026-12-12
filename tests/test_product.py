@@ -1,0 +1,114 @@
+"""Проверки поставки без рабочего профиля, Git, облака и пользовательских данных."""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import hubtest  # noqa: F401
+import product
+
+spec = importlib.util.spec_from_file_location("release_under_test", ROOT / "scripts/build-release.py")
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+
+def write(root, name, text):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+class ProductTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.src, self.dst = root / "src", root / "dst"
+        self.one, self.two = root / "one", root / "two"
+        self.names = ["tools/core.py", "plugins/test/client.js"]
+        for folder in self.src, self.dst:
+            write(folder, "config/product-files.json", json.dumps({"schema": 1, "files": self.names}))
+            write(folder, "tasks/personal.md", "личное")
+        for version, package in (("1", self.one), ("2", self.two)):
+            write(self.src, "VERSION", version)
+            for name in self.names:
+                write(self.src, name, version)
+            product.export(self.src, package)
+
+    def test_update_and_restore(self):
+        self.assertFalse((self.one / "tasks").exists())
+        self.assertEqual(product.update(self.dst, self.one)["files"], self.names)
+        self.assertFalse((self.dst / self.names[0]).exists())
+        for package, version in ((self.one, "1"), (self.two, "2"), (self.one, "1")):
+            product.update(self.dst, package, True)
+            self.assertEqual((self.dst / self.names[0]).read_text(encoding="utf-8"), version)
+            self.assertEqual((self.dst / "tasks/personal.md").read_text(encoding="utf-8"), "личное")
+            self.assertFalse(product.update(self.dst, package)["files"])
+
+        product.update(self.dst, self.one, True)
+        log = json.loads((self.dst / product.STATE).read_text(encoding="utf-8"))["history"]
+        self.assertEqual([step["to"] for step in log], ["1", "2", "1"])
+        self.assertEqual(log[-1]["changed"], self.names)
+
+    def test_local_change_blocks_whole_update(self):
+        product.update(self.dst, self.one, True)
+        write(self.dst, self.names[1], "local")
+        with self.assertRaisesRegex(ValueError, "Конфликт"):
+            product.update(self.dst, self.two, True)
+        self.assertEqual((self.dst / self.names[0]).read_bytes(), b"1")
+
+    def test_hash_and_paths(self):
+        write(self.two, self.names[1], "broken")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            product.update(self.dst, self.two, True)
+        self.assertFalse((self.dst / self.names[0]).exists())
+        for path in ("../other.py", "tools/../tasks/user.py", "tasks/personal.py", "tools/.env"):
+            write(self.src, "config/product-files.json", json.dumps({"schema": 1, "files": [path]}))
+            with self.assertRaises(ValueError):
+                product.allowed(self.src)
+
+    def test_restore_on_write_error(self):
+        product.update(self.dst, self.one, True)
+        original = product.replace
+
+        def fail(path, data):
+            if path.name == "client.js":
+                raise OSError("fixture")
+            original(path, data)
+
+        with patch.object(product, "replace", side_effect=fail), self.assertRaises(OSError):
+            product.update(self.dst, self.two, True)
+        self.assertFalse(product.update(self.dst, self.one)["files"])
+
+    def test_private_release_local_only(self):
+        self.assertEqual(release.DEFAULT_DEST, ROOT / "artifacts/private-releases")
+        with patch.object(release, "collect") as collect, self.assertRaises(RuntimeError):
+            release.build(SimpleNamespace(dest=self.dst, release=None))
+        collect.assert_not_called()
+
+    def test_local_identifiers_rejected(self):
+        write(self.src, self.names[0], "example@example.invalid")
+        with self.assertRaisesRegex(ValueError, "личные данные"):
+            product.export(self.src, self.src / "package")
+
+    def test_real_product_inventory(self):
+        names = product.allowed(ROOT)
+        self.assertNotIn("harness/desktop/cordis.patch.yml", names)
+        self.assertIn("plugins/balances-panel/client.js", names)
+        self.assertTrue(all((ROOT / name).is_file() for name in names))
+
+    def test_staging_is_fresh_and_local(self):
+        with patch.object(release, "HUB", self.dst):
+            stage = release.staging_dir()
+            self.assertEqual(stage.parent, self.dst / ".tmp")
+            with self.assertRaises(FileExistsError):
+                release.staging_dir(stage)
+            with self.assertRaises(RuntimeError):
+                release.staging_dir(self.src)

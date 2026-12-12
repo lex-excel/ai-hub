@@ -1,0 +1,137 @@
+# Реестр моделей И ЕДИНСТВЕННЫЙ конфиг шлюза LiteLLM Proxy (Этап 4 Lite, D-012).
+#
+# Шлюз запускается скриптом scripts\gateway-start.cmd (он загружает .env,
+# задаёт PYTHONPATH для DLP-guardrail и слушает только 127.0.0.1:4000).
+# После старта все клиенты ходят на http://127.0.0.1:4000/v1 как на OpenAI-
+# совместимый API с мастер-ключом LITELLM_MASTER_KEY из .env.
+#
+# Каждая модель срабатывает ТОЛЬКО при наличии её ключа в .env — модели без
+# ключей видны в реестре, но запросы к ним вернут ошибку. Это честный реестр:
+# добавили ключ в .env — модель заработала без правки этого файла.
+#
+# ВНИМАНИЕ: имена моделей у поставщиков меняются. Перед использованием
+# сверяйте актуальные имена в официальной документации поставщика.
+# Ключи подставляются из .env — никогда не вписывайте ключи прямо сюда.
+
+# ===== Параметры шлюза =====
+litellm_settings:
+  drop_params: true   # не падать на параметрах, которые конкретная модель не поддерживает
+
+guardrails:
+  - guardrail_name: dlp-confidential
+    litellm_params:
+      # Проверяет исходящий текст по security/dictionary-ru.txt.
+      # Модуль ищется по PYTHONPATH=<корень хаба> (задаёт gateway-start.cmd).
+      guardrail: tools.gateway.dlp_hook.DLPGuardrail
+      mode: pre_call
+      default_on: true   # применяется ко ВСЕМ запросам; клиент не может отключить
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY   # читается из .env (scripts/gateway-start.cmd)
+
+# ===== Модели =====
+
+model_list:
+  # --- OpenAI ---
+  # Состав сверен живым запросом GET /v1/models (ключ из .env).
+  # api.openai.com из РФ ходит через VPN (openai.com в proxy-правиле Happ, TUN).
+  - model_name: openai/chat
+    litellm_params:
+      model: openai/gpt-5-mini       # быстрая/дешёвая из актуального поколения
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: openai/reasoner
+    litellm_params:
+      model: openai/gpt-5.2          # сильнейшая доступная на ключе (флагман)
+      api_key: os.environ/OPENAI_API_KEY
+
+  # --- Anthropic (Claude) ---
+  - model_name: anthropic/chat
+    litellm_params:
+      model: anthropic/claude-sonnet-4-5   # проверьте актуальное имя модели
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  # --- DeepSeek (проверено 2026-11-29 GET /models по ключу аккаунта:
+  #     API-имена ровно эти; на сайте они показываются как V4.1-Flash / V4 Pro) ---
+  - model_name: deepseek/chat
+    litellm_params:
+      model: deepseek/deepseek-flash
+      api_key: os.environ/DEEPSEEK_API_KEY
+  - model_name: deepseek/reasoner
+    litellm_params:
+      model: deepseek/deepseek-v4-pro
+      api_key: os.environ/DEEPSEEK_API_KEY
+
+  # --- Google Gemini ---
+  # Проверено 29.11.2026: gemini-2.5-flash закрыта для новых пользователей (404),
+  # актуальная - gemini-3.8-flash. Маршрутизация через Happ настроена и работает
+  # (googleapis.com в proxy-правиле), НО Google отвергает датацентровые IP независимо
+  # от страны: датацентровые выходы US и KZ дают "User location is
+  # not supported" даже при подтверждённом US-выходе. Заработает только с "чистого"
+  # (residential) IP - политика Google, не маршрутизация. Модель оставлена в реестре.
+  - model_name: gemini/chat
+    litellm_params:
+      model: gemini/gemini-3.8-flash
+      api_key: os.environ/GEMINI_API_KEY
+
+  # --- Z.ai (GLM): платные модели по подписке GLM Coding Plan (T-0021, 29.11) ---
+  # Подписка живёт на отдельном coding-эндпоинте: квота плана расходуется ТОЛЬКО там;
+  # общий api.z.ai/api/paas/v4 списывает API-баланс (пустой баланс -> 429 code 1113).
+  # Префикс openai/ + явный api_base: coding-эндпоинт OpenAI-совместим.
+  # СТАТУС 29.11: ключ ZAI_API_KEY авторизуется (/models -> 200 на обеих платформах),
+  # но ресурс-пакета подписки на его аккаунте НЕТ (429 1113 на global и CN coding) —
+  # план куплен на другом аккаунте Z.ai либо это подписка самого ZCode (OAuth-доступ,
+  # API-ключей не выдаёт). Маршруты читают ZAI_PLAN_API_KEY: ключ
+  # аккаунта с планом добавляется в .env -> маршруты оживают без правки этого файла.
+  - model_name: zai/flash             # GLM-5.3-Flash — быстрая (имя сверено с GET /models)
+    litellm_params:
+      model: openai/glm-5.3-flash
+      api_base: https://api.z.ai/api/coding/paas/v4
+      api_key: os.environ/ZAI_PLAN_API_KEY
+  - model_name: zai/chat              # GLM-5.3 — основная (заменила мёртвую glm-4.6)
+    litellm_params:
+      model: openai/glm-5.3
+      api_base: https://api.z.ai/api/coding/paas/v4
+      api_key: os.environ/ZAI_PLAN_API_KEY
+  - model_name: zai/max               # GLM-5.4 — флагман (имя сверено с GET /models)
+    litellm_params:
+      model: openai/glm-5.4
+      api_base: https://api.z.ai/api/coding/paas/v4
+      api_key: os.environ/ZAI_PLAN_API_KEY
+
+  # --- Бесплатные тиры — ТОЛЬКО L0 (приватность слабее платных: данные могут
+  #     использоваться для обучения; в утверждённые L1 не включать, ТЗ §17).
+  #     api.groq.com и openrouter.ai из РФ отвечают 403 (проверено 2026-11-28):
+  #     нужен маршрут в Happ (howto-vpn-domain-routing), затем ключ в .env.
+  #     Z.ai flash бесплатна, ключ тот же, что для платных моделей Z.ai.
+  - model_name: groq/free
+    litellm_params:
+      model: groq/openai/gpt-oss-120b    # актуальные модели: console.groq.com/docs/models
+      api_key: os.environ/GROQ_API_KEY
+  - model_name: openrouter/free
+    litellm_params:
+      model: openrouter/openrouter/free  # авто-роутер бесплатных моделей OpenRouter
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: zai/free
+    litellm_params:
+      model: zai/glm-4.7-flash           # проверено: 200 с ключом из .env; доки Z.ai зовут новейшую flash GLM-5.3-Flash
+      api_key: os.environ/ZAI_API_KEY
+  - model_name: siliconflow/free
+    litellm_params:
+      model: openai/Qwen/Qwen2.5-7B-Instruct   # пример; актуальные бесплатные: docs.siliconflow.com (регистрация по email)
+      api_base: https://api.siliconflow.com/v1
+      api_key: os.environ/SILICONFLOW_API_KEY
+
+  # --- Polza.AI (агрегатор, OpenAI-совместимый; утверждён для L1) ---
+  # Резерв, когда подписка Codex недоступна. Ключ один на все модели; имена
+  # сверены с GET /v1/models (374 модели, ctx до 1 000 000).
+  # Цен в каталоге нет — расход уточняется по ответу провайдера.
+  - model_name: polza/flash
+    litellm_params:
+      model: openai/deepseek/deepseek-v4.1-flash
+      api_base: https://polza.ai/api/v1
+      api_key: os.environ/POLZA_API_KEY
+  - model_name: polza/sol
+    litellm_params:
+      model: openai/openai/gpt-5.6-sol
+      api_base: https://polza.ai/api/v1
+      api_key: os.environ/POLZA_API_KEY

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "enabled": true,
+  "auto_after_complete": true,
+  "auto_after_fail": false,
+  "scope": "all",
+  "prefer_staged": true,
+  "subject_limit": 96,
+  "max_files": 300,
+  "max_body_chars": 1200,
+  "max_listed_files": 25,
+  "secret_scan": true,
+  "blocked_paths": [
+    ".env",
+    ".venv/",
+    "storage/",
+    "backups/",
+    "artifacts/",
+    ".obsidian/",
+    ".zcode/",
+    "node_modules/",
+    "__pycache__/",
+    ".tmp/",
+    ".git/"
+  ],
+  "blocked_suffixes": [".pem", ".key", ".pfx", ".p12", ".kdbx", ".db", ".sqlite", ".log", ".pyc"],
+  "blocked_names": ["id_rsa", "id_ed25519", ".netrc", "credentials"],
+  "allow_paths": []
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Right panel autoshow",
+    "description": "Expands the right panel with the Work panel tab in every new chat and after Harness starts.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,97 @@
+[
+  {
+    "id": "conductor",
+    "name": "Кондуктор",
+    "profile": "conductor.md",
+    "source": "role",
+    "room": "management",
+    "role": "Ведёт задачу от фразы до проверенного результата",
+    "activation": "stage",
+    "when": "Ведёт очередь и передачу задач: intake, бриф, маршрут, делегирование, приёмка. Заменяет прежнего координатора.",
+    "types": [
+      "plan",
+      "summary"
+    ]
+  },
+  {
+    "id": "analyst",
+    "name": "Аналитик",
+    "profile": "analyst.md",
+    "source": "role",
+    "room": "management",
+    "role": "Готовит постановку задачи",
+    "activation": "stage",
+    "when": "Уточняет цель, границы и проверяемые критерии; разбирает данные, SQL и происхождение показателей до постановки.",
+    "types": [
+      "data-query",
+      "summary",
+      "plan"
+    ]
+  },
+  {
+    "id": "developer",
+    "name": "Разработчик",
+    "profile": "developer.md",
+    "source": "role",
+    "room": "work",
+    "role": "Вносит изменения в код",
+    "activation": "stage",
+    "when": "Выполняет согласованные правки кода и конфигов, готовит diff и тесты.",
+    "types": [
+      "code-change"
+    ]
+  },
+  {
+    "id": "technician",
+    "name": "Техник",
+    "profile": "technician.md",
+    "source": "role",
+    "room": "work",
+    "role": "Настраивает рабочую среду",
+    "activation": "stage",
+    "when": "Настраивает окружение, серверы и запуск: инфраструктура, службы, нагрузка, диски, доступы, рассылки.",
+    "types": [
+      "infra"
+    ]
+  },
+  {
+    "id": "auditor",
+    "name": "Аудитор",
+    "profile": "auditor.md",
+    "source": "role",
+    "room": "control",
+    "role": "Проверяет результат",
+    "activation": "stage",
+    "when": "Независимо сверяет результат с критериями готовности, проверяет качество и приёмку порталов и изменений.",
+    "types": [
+      "code-review"
+    ]
+  },
+  {
+    "id": "model-watch",
+    "name": "ИИ-модели",
+    "profile": "model-watch.md",
+    "source": "role",
+    "room": "control",
+    "role": "Следит за моделями, ценами и подписками",
+    "activation": "stage",
+    "when": "Подключай для выбора и совместимости моделей, цен, лимитов, подписок, навыков и настроек ИИ-клиентов.",
+    "types": [
+      "summary"
+    ]
+  },
+  {
+    "id": "backup",
+    "name": "Бэкапы",
+    "profile": "backup.md",
+    "source": "backup",
+    "room": "control",
+    "role": "Следит за резервными копиями и восстановлением",
+    "schedule": "Полный комплект: вход +3 минуты и 08:15; git — 08:00; офис — 08:00",
+    "activation": "scheduled",
+    "when": "Полный комплект AI-Hub + Harness + офис, пошаговые снимки проектов, git-история, копии офиса, проверка и восстановление; публикует историю копий для карточки «Бэкапы».",
+    "types": [
+      "infra"
+    ]
+  }
+]

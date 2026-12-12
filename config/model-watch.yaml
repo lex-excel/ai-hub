@@ -1,0 +1,60 @@
+# Источники наблюдения за моделями, ценами и подписками.
+# Проверяет агент model-watch (agents/model-watch.md), состояние — в
+# storage/model-watch.json (runtime). Инструмент не ходит в сеть: ссылки
+# открывает агент, а tools/watch.py хранит очередь предложений.
+
+sources:
+  - id: openai-changelog
+    name: OpenAI Changelog
+    url: https://platform.openai.com/docs/changelog
+    kind: models
+    cadence_days: 7
+    trust: official
+  - id: openai-pricing
+    name: OpenAI API Pricing
+    url: https://openai.com/api/pricing/
+    kind: pricing
+    cadence_days: 14
+    trust: official
+  - id: anthropic-news
+    name: Anthropic News
+    url: https://www.anthropic.com/news
+    kind: models
+    cadence_days: 7
+    trust: official
+  - id: deepseek-news
+    name: DeepSeek News
+    url: https://api-docs.deepseek.com/news/
+    kind: models
+    cadence_days: 7
+    trust: official
+  - id: zai-blog
+    name: Z.ai Blog
+    url: https://z.ai/blog
+    kind: models
+    cadence_days: 14
+    trust: official
+  - id: gemini-changelog
+    name: Gemini API Changelog
+    url: https://ai.google.dev/gemini-api/docs/changelog
+    kind: models
+    cadence_days: 14
+    trust: official
+  - id: openrouter-models
+    name: OpenRouter Models
+    url: https://openrouter.ai/models
+    kind: models
+    cadence_days: 14
+    trust: catalog
+  - id: artificial-analysis
+    name: Artificial Analysis
+    url: https://artificialanalysis.ai/
+    kind: benchmark
+    cadence_days: 14
+    trust: benchmark
+  - id: hermes-releases
+    name: Hermes Agent Releases
+    url: https://github.com/NousResearch/hermes-agent/releases
+    kind: platform
+    cadence_days: 14
+    trust: official

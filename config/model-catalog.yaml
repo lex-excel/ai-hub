@@ -1,0 +1,201 @@
+# Каталог возможностей моделей (T-0117, P-0015).
+#
+# Модель выбирается по классу подзадачи и данным этого файла, а не по имени в
+# коде. Имена моделей живут только здесь и в config/routes.yaml; в промптах и
+# инструментах — класс подзадачи. Цены — config/prices.yaml, здесь не дублируются.
+#
+# Свежесть: checked_at старше freshness_days (30) дней означает «требует
+# проверки». Такую модель нельзя выбрать автоматически — brief покажет причину.
+# Обновляет каталог недельный обзор model-watch (Пн 09:00), с записью причины.
+#
+# Поля модели:
+#   provider   — id из config/providers.yaml
+#   route      — маршрут config/routes.yaml (standard | fast | deep | free)
+#   access     — plan | api | free (как платим)
+#   level_cap  — максимальный уровень данных модели
+#   strengths  — классы, где модель сильна
+#   weaknesses — классы, где модель слаба
+#   eval_score — свой замер (0..1) после мини-бенчмарка; null до него
+#   delegable  — можно ли отдавать подзадачу этой модели (false — только чат владельца)
+#   status     — active | preview | deprecated
+#
+# Класс описывает характер работы, а не тему документа. Например, «план» — это
+# чтение и рассуждение, поэтому идёт в класс read и остаётся на быстром маршруте.
+
+version: 1
+updated: 2026-12-06
+freshness_days: 30
+
+classes:
+  read:
+    title: Чтение, поиск, сводка
+    priority: cost
+    effort: low
+  code-edit:
+    title: Правка кода и конфигов
+    priority: acceptance
+    effort: medium
+  review:
+    title: Ревью и разбор замечаний
+    priority: quality
+    effort: low
+  diagnostics:
+    title: Диагностика по логам и тестам
+    priority: quality
+    effort: medium
+  architecture:
+    title: Архитектура и рискованные решения
+    priority: quality
+    effort: high
+  extraction:
+    title: Извлечение структуры и формата
+    priority: format
+    effort: low
+  vision:
+    title: Визуал, скриншоты, computer-use
+    priority: availability
+    effort: low
+  bulk:
+    title: Фон, черновики, батчи L0
+    priority: cost
+    effort: low
+  local-only:
+    title: Только локальный контур (L2+)
+    priority: policy
+    effort: medium
+
+type_classes:
+  code-change: code-edit
+  infra: code-edit
+  code-review: review
+  summary: read
+  plan: read
+  data-query: local-only
+
+models:
+  openai/gpt-5.6-sol:
+    provider: polza
+    route: polza-sol
+    access: api
+    level_cap: L1
+    strengths: [code-edit, infra, review]
+    weaknesses: [bulk]
+    eval_score: null
+    checked_at: 2026-12-11
+    status: active
+    delegable: true
+    sources: [https://polza.ai/api/v1/models]
+    note: Резервная сильная модель через агрегатор Polza.AI; используется, когда подписка Codex недоступна.
+
+  deepseek/deepseek-v4.1-flash:
+    provider: polza
+    route: polza
+    access: api
+    level_cap: L1
+    strengths: [read, review, extraction, bulk]
+    weaknesses: [architecture]
+    eval_score: null
+    checked_at: 2026-12-11
+    status: active
+    delegable: true
+    sources: [https://polza.ai/api/v1/models]
+    note: Дешёвый резерв через Polza.AI; прямой маршрут DeepSeek остаётся основным (fast).
+
+  gpt-6.2-sol:
+    provider: openai-codex
+    route: standard
+    access: plan
+    level_cap: L1
+    strengths: [code-edit, code-review, plan, infra]
+    weaknesses: [long-context, bulk]
+    eval_score: null
+    checked_at: 2026-12-06
+    status: active
+    delegable: true
+    sources: [https://learn.chatgpt.com/docs/developer-commands?surface=cli]
+    note: Основная модель Codex по подписке; передаётся явно через codex exec -m.
+
+  gpt-6-luna:
+    provider: openai-codex
+    route: standard
+    access: plan
+    level_cap: L1
+    strengths: [code-edit, review, plan]
+    weaknesses: [architecture, long-context]
+    eval_score: null
+    quota_weight: 0.4
+    checked_at: 2026-12-08
+    status: preview
+    delegable: true
+    sources: [https://learn.chatgpt.com/docs/developer-commands?surface=cli]
+    note: Дешёвая plan-модель (0,4 окна) для задач с полным ТЗ; в автовыбор не идёт — замер P-0026 показал качество ниже порога. Только явный --model.
+
+  deepseek/deepseek-flash:
+    provider: deepseek-account
+    route: fast
+    access: api
+    level_cap: L1
+    strengths: [read, review, extraction, bulk]
+    weaknesses: [architecture, long-context]
+    eval_score: null
+    checked_at: 2026-11-29
+    status: active
+    delegable: true
+    sources: [https://api-docs.deepseek.com/quick_start/pricing]
+    note: Рабочая лошадка для чтения и рутины; деньги API, не сгорают.
+
+  deepseek/deepseek-v4-pro:
+    provider: deepseek-account
+    route: deep
+    access: api
+    level_cap: L1
+    strengths: [architecture, diagnostics, code-review, long-context, plan]
+    weaknesses: [bulk, read]
+    eval_score: null
+    checked_at: 2026-11-29
+    status: active
+    delegable: true
+    sources: [https://api-docs.deepseek.com/quick_start/pricing]
+    note: Тяжёлый reasoning; дороже flash, брать по сигналу сложности.
+
+  opencode/deepseek-v4.1-flash-free:
+    provider: opencode
+    route: free
+    access: free
+    level_cap: L0
+    strengths: [read, bulk]
+    weaknesses: [code-edit, architecture, review]
+    eval_score: null
+    checked_at: 2026-11-29
+    status: active
+    delegable: true
+    sources: [https://opencode.ai]
+    note: Бесплатный тир только L0; медленный, для фона.
+
+  gpt-6.2-astra:
+    provider: openai-codex
+    route: chat
+    access: plan
+    level_cap: L1
+    strengths: [architecture, code-review, diagnostics]
+    weaknesses: [bulk]
+    eval_score: null
+    checked_at: 2026-12-06
+    status: active
+    delegable: false
+    sources: [https://learn.chatgpt.com/docs/developer-commands?surface=cli]
+    note: Кандидат для кондуктора и сложной приёмки; в делегирование не берётся.
+
+  gpt-6.1-terra:
+    provider: openai-codex
+    route: chat
+    access: plan
+    level_cap: L1
+    strengths: [vision]
+    weaknesses: [code-edit, bulk]
+    eval_score: null
+    checked_at: 2026-12-06
+    status: active
+    delegable: false
+    sources: [https://help.openai.com]
+    note: Визуал и computer-use в чате (/model terra); не делегируется.

@@ -1,0 +1,19 @@
+# Сборщик сигналов рабочей панели DSH. Источник очереди — tools/attention.py
+# через `python tools/hub.py now --dashboard --json --limit N`.
+#
+# root — корень хаба: хост-часть запускает Python именно там и пишет снимок
+# в storage/attention.json. Это локальная настройка экземпляра (D-014):
+# пустое значение использует AI_HUB_ROOT или рабочую папку.
+#
+# intervalSeconds — как часто хост-часть пересобирает снимок (5–3600).
+# timeoutSeconds  — сколько ждать Python (3–300). python — интерпретатор из PATH
+#                   или полный путь; limit — сколько пунктов оставить.
+- insert:
+    - id: attention-panel
+      name: '@local/dsh-attention-panel'
+      config:
+        root: ''
+        limit: 20
+        intervalSeconds: 30
+        timeoutSeconds: 20
+        output: storage/attention.json

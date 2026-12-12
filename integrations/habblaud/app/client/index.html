@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0474bc" />
+    <!-- united: ИИ-офис в тематике AI-Hub. Заголовок вкладки остаётся «Agents»: по нему start-united.ps1 находит окно. -->
+    <meta name="description" content="ИИ-офис в пиксельной графике: видно в реальном времени, что делают агенты Codex, ZCode и суперагенты AI-Hub." />
+    <title>Agents</title>
+    <!-- Превью при ссылке (Open Graph / Twitter). -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Agents" />
+    <meta property="og:title" content="AI-Hub — ИИ-офис" />
+    <meta property="og:description" content="ИИ-офис в пиксельной графике: видно в реальном времени, что делают агенты Codex, ZCode и суперагенты AI-Hub." />
+    <meta property="og:locale" content="ru_RU" />
+    <meta property="og:image" content="/assets/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Пиксельный офис AI-Hub: комнаты проектов и агенты в касках." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="AI-Hub — ИИ-офис" />
+    <meta name="twitter:description" content="ИИ-офис в пиксельной графике: видно в реальном времени, что делают агенты Codex, ZCode и суперагенты AI-Hub." />
+    <meta name="twitter:image" content="/assets/og-image.png" />
+    <link rel="icon" href="/assets/brand/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="icon" href="/assets/brand/favicon-16.png" sizes="16x16" type="image/png" />
+    <link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon.png" />
+    <!-- Приложение на начальном экране (телефон): полный экран, значок и имя. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Agents" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0f1b28; }
+      #world, #city, #visit { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; image-rendering: pixelated; }
+      #world[hidden], #city[hidden], #visit[hidden] { display: none; }
+      #ui { position: fixed; inset: 0; pointer-events: none; }
+      #ui > * { pointer-events: auto; }
+    </style>
+  <script>
+(() => {
+  try {
+    const key = 'habblaud:prefs';
+    const themeKey = 'habblaud:office-theme-auto';
+    const prefs = JSON.parse(localStorage.getItem(key)) || {};
+    // united: тема офиса по умолчанию — «Автоматически» (вид самого ИИ-офиса), а не «Бренд».
+    // Один раз снимаем прежний принудительный переход на «Бренд»; выбор, сделанный позже, сохраняется.
+    if (localStorage.getItem(themeKey) === null) {
+      if (prefs.theme === undefined || prefs.theme === 'brand') prefs.theme = 'auto';
+      localStorage.setItem(themeKey, '1');
+      localStorage.setItem(key, JSON.stringify(prefs));
+    }
+  } catch {}
+  // Ровный сигнал «показать обзор» вместо поиска кнопки по тексту title.
+  addEventListener('load', () => dispatchEvent(new CustomEvent('habblaud:center')), { once: true });
+})();
+</script>
+    <script type="module" crossorigin src="/src/main.ts"></script>
+  </head>
+  <body>
+    <canvas id="world"></canvas>
+    <div id="ui"></div>
+  </body>
+</html>

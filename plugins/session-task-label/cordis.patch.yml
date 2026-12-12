@@ -1,0 +1,4 @@
+- insert:
+    - id: session-task-label
+      name: '@local/dsh-session-task-label'
+      config: {}

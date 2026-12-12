@@ -1,0 +1,4 @@
+- insert:
+    - id: continue-chat
+      name: '@local/dsh-continue-chat'
+      config: {}

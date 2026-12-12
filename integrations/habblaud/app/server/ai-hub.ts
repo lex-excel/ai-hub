@@ -1,0 +1,795 @@
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import type { ActivityKind, AgentStatus } from '../shared/types';
+import type { Office } from './model/office';
+
+const assignees = {
+  unassigned: 'Без исполнителя',
+  codex: 'Codex',
+  claude: 'Claude',
+  opencode: 'OpenCode',
+  zcode: 'ZCode',
+  local: 'Локальный агент',
+  hermes: 'Hermes (архив)',
+} as const;
+
+const stages = {
+  RUNNING: { text: 'В работе', state: 'working' },
+  REVIEW: { text: 'На проверке', state: 'waiting' },
+  WAITING_APPROVAL: { text: 'Ждёт согласования', state: 'waiting' },
+  BLOCKED: { text: 'Заблокирована', state: 'waiting' },
+  DEFERRED: { text: 'Отложена', state: 'idle' },
+  QUEUED: { text: 'В очереди', state: 'idle' },
+  PLANNING: { text: 'Планирование', state: 'idle' },
+  COMPLETED: { text: 'Завершена', state: 'idle' },
+  FAILED: { text: 'Ошибка', state: 'waiting' },
+  CANCELLED: { text: 'Отменена', state: 'idle' },
+  UNKNOWN: { text: 'Неизвестный статус', state: 'waiting' },
+} as const;
+
+type Assignee = keyof typeof assignees;
+type Stage = keyof typeof stages;
+interface HubTask { id: string; assignee: Assignee; stage: Stage; title?: string }
+/**
+ * Ключи постоянных комнат хаба и их подписи. Подписи без бренда: имя бренда стоит на вывеске
+ * офиса, а в рамке комнаты длинная строка «<бренд> · Управление» не помещается.
+ */
+const hubRooms = {
+  management: 'Управление',
+  work: 'Работа',
+  control: 'Контроль',
+} as const;
+type HubRoom = keyof typeof hubRooms;
+
+export interface HubProfile {
+  id: string;
+  name: string;
+  source: 'role' | 'journal' | 'backup';
+  room: HubRoom;
+  role: string;
+  profile: string;
+  journal?: string;
+  schedule?: string;
+  scheduleUntil?: string;
+  codexAutomation?: string;
+}
+
+export function readHubProfiles(root: string): HubProfile[] {
+  const profiles: HubProfile[] = JSON.parse(readFileSync(join(root, 'agents', 'office.json'), 'utf8'));
+  if (!Array.isArray(profiles)) throw new Error('Invalid AI-Hub agent registry');
+  const ids = new Set<string>();
+  for (const profile of profiles) {
+    if (!profile || typeof profile.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(profile.id)
+      || ids.has(profile.id) || typeof profile.name !== 'string' || typeof profile.role !== 'string'
+      || !Object.hasOwn(hubRooms, profile.room) || typeof profile.profile !== 'string'
+      || !/^[a-z][a-z0-9-]*\.(?:md|toml)$/.test(profile.profile)
+      || (profile.schedule !== undefined && (typeof profile.schedule !== 'string' || !profile.schedule.trim()))
+      || (profile.scheduleUntil !== undefined && (!profile.schedule || !Number.isFinite(Date.parse(profile.scheduleUntil))))
+      || (profile.codexAutomation !== undefined && (profile.source !== 'journal' || !profile.schedule
+        || typeof profile.codexAutomation !== 'string' || !/^[a-z0-9_-]{1,80}$/i.test(profile.codexAutomation)))
+      || !['role', 'journal', 'backup'].includes(profile.source)
+      || (profile.source === 'journal' && (!profile.journal || !/^[a-z0-9-]+\.jsonl$/.test(profile.journal)))) {
+      throw new Error('Invalid AI-Hub agent registry');
+    }
+    ids.add(profile.id);
+  }
+  return profiles;
+}
+
+const unquote = (value: string | undefined) => value === undefined ? undefined
+  : value.replace(/^"(.*)"$/s, '$1').replace(/\\"/g, '"');
+
+function card(data: string, id: string): HubTask {
+  const text = data.replace(/^\uFEFF/, '');
+  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
+  if (header === undefined) throw new Error('Incomplete AI-Hub card');
+  const field = (key: string) => unquote(new RegExp('^' + key + ': *(.*?) *$', 'm').exec(header)?.[1]);
+  if (field('id') !== id) throw new Error('AI-Hub card ID mismatch');
+  const stage = field('status');
+  const knownStage = stage && Object.hasOwn(stages, stage) ? stage as Stage : 'UNKNOWN';
+  const assignee = field('assignee')?.toLowerCase();
+  // Название показываем только для L0/L1 — как на доске задач.
+  const level = field('level');
+  const title = level === 'L0' || level === 'L1' ? field('title') : undefined;
+  return { id, stage: knownStage, assignee: assignee && Object.hasOwn(assignees, assignee) ? assignee as Assignee : 'unassigned',
+    ...(title ? { title } : {}) };
+}
+
+const cardName = /^(T-\d{4,})(?:-.+)?\.md$/;
+
+async function readCards<T>(path: string, read: (file: string, id: string) => Promise<T>) {
+  const cards = new Map<string, T | undefined>();
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    const id = cardName.exec(entry.name)?.[1];
+    if (!entry.isFile() || !id) continue;
+    if (cards.has(id)) {
+      cards.set(id, undefined);
+      continue;
+    }
+    try {
+      cards.set(id, await read(join(path, entry.name), id));
+    } catch {
+      // A malformed or temporarily unavailable card must not block the other IDs.
+      cards.set(id, undefined);
+    }
+  }
+  return cards;
+}
+
+export async function readHubTasks(path: string) {
+  return readCards(path, async (name, id) => {
+    const file = await open(name, 'r');
+    try {
+      const buffer = Buffer.alloc(4096);
+      const { bytesRead } = await file.read(buffer);
+      const { mtimeMs } = await file.stat();
+      return { ...card(buffer.toString('utf8', 0, bytesRead), id), mtimeMs };
+    } finally {
+      await file.close();
+    }
+  });
+}
+
+export async function readHubTaskBoard(path: string) {
+  const rows = await readCards(path, async (name, id) => {
+    const file = await open(name, 'r');
+    const { data, mtimeMs } = await (async () => {
+      try {
+        return { data: (await file.readFile('utf8')).replace(/^\uFEFF/, ''), mtimeMs: (await file.stat()).mtimeMs };
+      } finally {
+        await file.close();
+      }
+    })();
+    const task = card(data, id);
+    const header = data.split(/^---\r?$/m)[1] ?? '';
+    const publishTitle = /^level: L[01]\s*$/m.test(header);
+    const title = publishTitle ? unquote(/^title: (.*)$/m.exec(header)?.[1]?.trim()) : undefined;
+    const project = unquote(/^project: (.*?)\s*$/m.exec(header)?.[1]);
+    const section = data.match(/^## История[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? '';
+    const history = [];
+    const labels: Record<string, string> = {
+      'создана': 'Создана', 'постановка согласована': 'Постановка согласована',
+      'назначен исполнитель': 'Назначен исполнитель', 'заметка': 'Добавлена заметка',
+      'завершена': 'Завершена', 'завершена с ошибкой': 'Завершена с ошибкой', 'отменена': 'Отменена',
+    };
+    for (const line of section.split(/\r?\n/)) {
+      const event = /^- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?) — ([^(]+?)(?= — | \()/.exec(line);
+      if (!event) continue;
+      const [, at, action] = event;
+      const stage = action?.match(/^статус → (\w+)$/)?.[1];
+      const label = stage && Object.hasOwn(stages, stage) ? stages[stage as Stage].text
+        : action && Object.hasOwn(labels, action) ? labels[action] : undefined;
+      if (label) history.push({ at, label });
+    }
+    return { id, title, project, stage: task.stage, status: stages[task.stage].text,
+      assignee: assignees[task.assignee], sourceAt: mtimeMs, history: history.reverse() };
+  });
+  return [...rows.values()].filter(row => row !== undefined)
+    .sort((left, right) => right.id.localeCompare(left.id, undefined, { numeric: true }));
+}
+
+// ---------------------------------------------------------------- роли из панели
+
+/**
+ * Данные ролей для карточки агента в офисе. Источник — storage/agents.json, который
+ * собирает tools/agents.py для раздела «Агенты» панели Harness. Офис контракт только
+ * читает: разбор профилей, навыков, знаний и автодействий здесь не повторяется.
+ */
+const HUB_AGENTS_STALE_MS = 2 * 60_000;
+
+export interface HubAgentSkill {
+  name: string;
+  title: string;
+  description: string;
+  level: string;
+  cost: string;
+  path: string;
+}
+
+export interface HubAgentKnowledge {
+  name: string;
+  title: string;
+  type: string;
+  updated: string;
+  description: string;
+  path: string;
+}
+
+export interface HubAgentTaskInfo {
+  id: string;
+  status: string;
+  project?: string;
+  /** Название — только для карточек L0/L1, как на доске задач. */
+  title?: string;
+}
+
+export interface HubAgentHistoryItem {
+  at: string;
+  label: string;
+  task?: string;
+  title?: string;
+  detail?: string;
+}
+
+export interface HubAgentAutoTask {
+  id: string;
+  name: string;
+  what: string;
+  whenText: string;
+  status: string;
+  statusLabel: string;
+  lastRun: string;
+  lastText: string;
+  nextRun: string;
+  check: string;
+  source: string;
+}
+
+export interface HubAgentProfile {
+  id: string;
+  name: string;
+  role: string;
+  title: string;
+  room: string;
+  roomLabel: string;
+  mission: string;
+  does: string[];
+  doesNot: string[];
+  profile: string;
+  skills: HubAgentSkill[];
+  knowledge: HubAgentKnowledge[];
+  tasks: { open: HubAgentTaskInfo[]; recent: HubAgentTaskInfo[]; total: number };
+  history: HubAgentHistoryItem[];
+}
+
+export interface HubAgentPage {
+  generatedAt: string;
+  /** storage/agents.json давно не обновлялся: данные показываем, но с пометкой. */
+  stale: boolean;
+  agent: HubAgentProfile;
+  autotasks: HubAgentAutoTask[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const text = (value: unknown) => typeof value === 'string' ? value : '';
+const textList = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && !!item.trim()) : [];
+
+/** Название карточки показываем только для L0/L1 — то же правило, что в карточках задач. */
+const publishable = (level: string) => level === 'L0' || level === 'L1';
+
+function agentTask(value: unknown): HubAgentTaskInfo | undefined {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return undefined;
+  const title = text(value.title);
+  return {
+    id: value.id,
+    status: text(value.status),
+    ...(text(value.project) ? { project: text(value.project) } : {}),
+    ...(publishable(text(value.level)) && title ? { title } : {}),
+  };
+}
+
+function agentTaskList(value: unknown): HubAgentTaskInfo[] {
+  if (!Array.isArray(value)) return [];
+  const list: HubAgentTaskInfo[] = [];
+  for (const item of value) {
+    const task = agentTask(item);
+    if (task) list.push(task);
+  }
+  return list;
+}
+
+/** Уровень задачи по её номеру: из истории название берём только у разрешённых карточек. */
+function taskLevels(agent: Record<string, unknown>): Map<string, string> {
+  const levels = new Map<string, string>();
+  const tasks = isRecord(agent.tasks) ? agent.tasks : {};
+  for (const item of [...(Array.isArray(tasks.open) ? tasks.open : []),
+    ...(Array.isArray(tasks.recent) ? tasks.recent : [])]) {
+    if (isRecord(item) && typeof item.id === 'string') levels.set(item.id, text(item.level));
+  }
+  return levels;
+}
+
+function agentHistory(value: unknown, levels: Map<string, string>): HubAgentHistoryItem[] {
+  if (!Array.isArray(value)) return [];
+  const list: HubAgentHistoryItem[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.at !== 'string') continue;
+    const task = text(item.task);
+    const allowed = !!task && publishable(levels.get(task) ?? '');
+    list.push({
+      at: item.at,
+      label: text(item.label) || text(item.action),
+      ...(task ? { task } : {}),
+      ...(allowed && text(item.title) ? { title: text(item.title) } : {}),
+      ...(allowed && text(item.detail) ? { detail: text(item.detail) } : {}),
+    });
+  }
+  return list;
+}
+
+function agentSkills(value: unknown): HubAgentSkill[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).map((item) => ({
+    name: text(item.name),
+    title: text(item.title),
+    description: text(item.description),
+    level: text(item.level),
+    cost: text(item.cost),
+    path: text(item.path),
+  })).filter((skill) => !!skill.name);
+}
+
+function agentKnowledge(value: unknown): HubAgentKnowledge[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).map((item) => ({
+    name: text(item.name),
+    title: text(item.title),
+    type: text(item.type),
+    updated: text(item.updated),
+    description: text(item.description),
+    path: text(item.path),
+  })).filter((doc) => !!doc.name || !!doc.path);
+}
+
+function agentProfile(value: unknown, levels: Map<string, string>): HubAgentProfile | undefined {
+  if (!isRecord(value) || typeof value.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(value.id)) return undefined;
+  const tasks = isRecord(value.tasks) ? value.tasks : {};
+  return {
+    id: value.id,
+    name: text(value.name) || value.id,
+    role: text(value.role),
+    title: text(value.title),
+    room: text(value.room),
+    roomLabel: text(value.room_label),
+    mission: text(value.mission),
+    does: textList(value.does),
+    doesNot: textList(value.does_not),
+    profile: text(value.profile),
+    skills: agentSkills(value.skills),
+    knowledge: agentKnowledge(value.knowledge),
+    tasks: {
+      open: agentTaskList(tasks.open),
+      recent: agentTaskList(tasks.recent),
+      total: typeof tasks.total === 'number' && Number.isFinite(tasks.total) ? tasks.total : 0,
+    },
+    history: agentHistory(value.history, levels),
+  };
+}
+
+function agentAutoTasks(value: unknown, agentId: string): HubAgentAutoTask[] {
+  if (!Array.isArray(value)) return [];
+  const list: HubAgentAutoTask[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || text(item.agent) !== agentId) continue;
+    const source = isRecord(item.source) ? item.source : {};
+    list.push({
+      id: text(item.id),
+      name: text(item.name),
+      what: text(item.what),
+      whenText: text(item.when_text),
+      status: text(item.status),
+      statusLabel: text(item.status_label),
+      lastRun: text(item.last_run),
+      lastText: text(item.last_text),
+      nextRun: text(item.next_run),
+      check: text(item.check),
+      source: [text(source.kind), text(source.script)].filter(Boolean).join(' · '),
+    });
+  }
+  return list;
+}
+
+interface HubAgentsFile { path: string; mtimeMs: number; size: number; generatedAt: string; agents: Map<string, HubAgentProfile>; autotasks: unknown[] }
+
+let agentsFile: HubAgentsFile | undefined;
+
+async function readHubAgentsFile(root: string): Promise<HubAgentsFile | undefined> {
+  const file = join(root, 'storage', 'agents.json');
+  let stats;
+  try {
+    stats = await stat(file);
+  } catch {
+    return undefined;
+  }
+  if (agentsFile && agentsFile.path === file && agentsFile.mtimeMs === stats.mtimeMs
+    && agentsFile.size === stats.size) return agentsFile;
+  let raw: unknown;
+  try {
+    raw = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(raw) || raw.schema !== 1 || !Array.isArray(raw.agents)) return undefined;
+  const agents = new Map<string, HubAgentProfile>();
+  for (const entry of raw.agents) {
+    if (!isRecord(entry)) continue;
+    const levels = taskLevels(entry);
+    const profile = agentProfile(entry, levels);
+    if (profile) agents.set(profile.id, profile);
+  }
+  agentsFile = {
+    path: file, mtimeMs: stats.mtimeMs, size: stats.size,
+    generatedAt: text(raw.generated_at), agents, autotasks: Array.isArray(raw.autotasks) ? raw.autotasks : [],
+  };
+  return agentsFile;
+}
+
+/** Данные роли для детали агента: только чтение готового контракта, без своей сборки. */
+export async function readHubAgent(root: string, roleId: string): Promise<HubAgentPage | undefined> {
+  if (!/^[a-z][a-z0-9-]*$/.test(roleId)) return undefined;
+  const data = await readHubAgentsFile(root);
+  const agent = data?.agents.get(roleId);
+  if (!data || !agent) return undefined;
+  return {
+    generatedAt: data.generatedAt,
+    stale: Date.now() - data.mtimeMs > HUB_AGENTS_STALE_MS,
+    agent,
+    autotasks: agentAutoTasks(data.autotasks, agent.id),
+  };
+}
+
+export function pinAiHubRooms(office: Office, root: string): Record<HubRoom, string> {
+  return {
+    management: office.pinRoom(root, hubRooms.management),
+    work: office.pinRoom(root, hubRooms.work, 'ai-hub:work'),
+    control: office.pinRoom(root, hubRooms.control, 'ai-hub:control'),
+  };
+}
+
+interface PlanState { id: string; stage: string }
+
+export async function readPlanStates(root: string) {
+  const dir = join(root, 'plans');
+  const names = (await readdir(dir)).filter(name => /^P-\d+.*\.md$/.test(name));
+  const rows: (PlanState & { sourceAt: number })[] = [];
+  for (const name of names) {
+    try {
+      const file = await open(join(dir, name), 'r');
+      try {
+        const buffer = Buffer.alloc(4096);
+        const { bytesRead } = await file.read(buffer);
+        const data = buffer.toString('utf8', 0, bytesRead).replace(/^\uFEFF/, '');
+        const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(data)?.[1] ?? '';
+        const id = unquote(/^id: *(.*?) *$/m.exec(header)?.[1]);
+        const stage = unquote(/^status: *(.*?) *$/m.exec(header)?.[1]);
+        if (id && stage) rows.push({ id, stage, sourceAt: (await file.stat()).mtimeMs });
+      } finally {
+        await file.close();
+      }
+    } catch {
+      // Один нечитаемый план не мешает остальным.
+    }
+  }
+  return rows.sort((left, right) => right.id.localeCompare(left.id, undefined, { numeric: true }));
+}
+
+async function readBackupHealth(root: string): Promise<{ stage: string; ageHours: number | null }> {
+  try {
+    const data = JSON.parse(await readFile(join(root, 'storage', 'backup-status.json'), 'utf8'));
+    const last = Date.parse(String(data.last_ok ?? data.last_run ?? ''));
+    const ageHours = Number.isFinite(last) ? (Date.now() - last) / 3_600_000 : null;
+    return { stage: String(data.last_result ?? ''), ageHours };
+  } catch {
+    return { stage: '', ageHours: null };
+  }
+}
+
+export type RoleState = {
+  status: AgentStatus;
+  reason?: string;
+  /** Текущая работа: «T-0083 · В работе» или «P-0012 · Черновик плана». */
+  title?: string;
+  /** Уточнение без L2+ данных: название карточки только для L0/L1. */
+  detail?: string;
+  kind?: ActivityKind;
+  icon?: string;
+  /** Ключ текущей работы: смена ключа = новая запись в истории роли. */
+  workKey?: string;
+};
+
+const planStageLabels: Record<string, string> = {
+  DRAFT: 'Черновик плана', ACTIVE: 'План в работе', PAUSED: 'Отложен', REJECTED: 'Отклонён',
+};
+
+const byTaskId = (left: HubTask, right: HubTask) =>
+  right.id.localeCompare(left.id, undefined, { numeric: true });
+
+function roleWork(role: string, status: AgentStatus, key: string, title: string,
+                  work: { detail?: string; kind: ActivityKind; icon: string }): RoleState {
+  return {
+    status, title, workKey: `${role}:${key}`, kind: work.kind, icon: work.icon,
+    ...(work.detail ? { detail: work.detail } : {}),
+  };
+}
+
+function taskWork(role: string, status: AgentStatus, task: HubTask,
+                  kind: ActivityKind, icon: string): RoleState {
+  return roleWork(role, status, `task:${task.id}:${task.stage}`,
+    `${task.id} · ${stages[task.stage].text}`,
+    { ...(task.title ? { detail: task.title } : {}), kind, icon });
+}
+
+/** Занятость роли из карточек, планов и бэкапа — без выдуманной активности (I-0018). */
+export function roleStates(tasks: Iterable<HubTask>, plans: PlanState[],
+                            backup: { stage: string; ageHours: number | null }): Map<string, RoleState> {
+  const list = [...tasks];
+  const running = list.filter(task => task.stage === 'RUNNING').sort(byTaskId);
+  const review = list.filter(task => task.stage === 'REVIEW').sort(byTaskId);
+  const failed = list.filter(task => task.stage === 'FAILED').sort(byTaskId);
+  const planning = list.filter(task => task.stage === 'PLANNING').sort(byTaskId);
+  const result = new Map<string, RoleState>();
+
+  if (running.length) {
+    const head = running[0]!;
+    const more = running.length - 1;
+    const state = roleWork('conductor', 'working',
+      running.map(task => `${task.id}:${task.stage}`).join('|'),
+      more ? `${head.id} · В работе (+${more})` : `${head.id} · В работе`,
+      { ...(more || !head.title ? {} : { detail: head.title }), kind: 'delegate', icon: '📋' });
+    state.reason = `Ведёт ${running.length} задач(и)`;
+    result.set('conductor', state);
+  } else {
+    result.set('conductor', { status: 'idle' });
+  }
+
+  const plan = plans.filter(item => item.stage === 'DRAFT')
+    .sort((left, right) => right.id.localeCompare(left.id, undefined, { numeric: true }))[0];
+  if (plan) {
+    const label = planStageLabels[plan.stage] ?? plan.stage;
+    result.set('analyst', roleWork('analyst', 'working', `plan:${plan.id}:${plan.stage}`,
+      `${plan.id} · ${label}`, { kind: 'plan', icon: '📝' }));
+  } else if (planning.length) {
+    const state = taskWork('analyst', 'working', planning[0]!, 'plan', '📝');
+    if (planning.length > 1) state.title += ` (+${planning.length - 1})`;
+    result.set('analyst', state);
+  } else {
+    result.set('analyst', { status: 'idle' });
+  }
+
+  const assigned = running.filter(task => task.assignee !== 'unassigned');
+  if (assigned.length) {
+    const state = taskWork('developer', 'working', assigned[0]!, 'run', '🛠️');
+    if (assigned.length > 1) state.title += ` (+${assigned.length - 1})`;
+    result.set('developer', state);
+  } else {
+    result.set('developer', { status: 'idle' });
+  }
+
+  if (failed.length) {
+    const state = taskWork('auditor', 'waiting', failed[0]!, 'git', '⚠️');
+    state.reason = `Провалено: ${failed.map(task => task.id).join(', ')}`;
+    result.set('auditor', state);
+  } else if (review.length) {
+    const state = taskWork('auditor', 'working', review[0]!, 'git', '🔍');
+    if (review.length > 1) state.title += ` (+${review.length - 1})`;
+    result.set('auditor', state);
+  } else {
+    result.set('auditor', { status: 'idle' });
+  }
+
+  const stale = backup.ageHours === null || backup.ageHours > 36 || backup.stage === 'failed';
+  if (stale) {
+    const title = backup.stage === 'failed' ? 'Резервные копии · ошибка'
+      : backup.ageHours === null ? 'Резервные копии · нет данных'
+        : `Резервные копии · ${Math.round(backup.ageHours)} ч назад`;
+    result.set('backup', {
+      status: 'waiting', title, workKey: `backup:stale:${backup.stage || 'none'}`,
+      reason: backup.ageHours === null
+        ? 'Нет данных о последней копии' : `Последняя копия ${Math.round(backup.ageHours)} ч назад`,
+      kind: 'run', icon: '💾',
+    });
+  } else {
+    const hours = Math.round(backup.ageHours ?? 0);
+    result.set('backup', { status: 'idle', title: `Резервные копии · ${hours} ч назад`, kind: 'run', icon: '💾' });
+  }
+  result.set('model-watch', { status: 'idle' });
+  result.set('technician', { status: 'idle' });
+  return result;
+}
+
+/** Запись истории роли: только номера/стадии и L0–L1-безопасные детали. */
+export interface RoleHistoryEntry {
+  at: number;
+  role: string;
+  workKey: string;
+  title: string;
+  detail?: string;
+  kind: ActivityKind;
+  icon: string;
+}
+
+const ROLE_HISTORY_LIMIT = 200;
+
+export function roleHistoryPath(root: string): string {
+  return join(root, 'storage', 'habblaud-home', 'ai-hub-role-history.jsonl');
+}
+
+function parseRoleHistoryLine(line: string): RoleHistoryEntry | undefined {
+  try {
+    const raw = JSON.parse(line) as Record<string, unknown>;
+    if (typeof raw.role !== 'string' || typeof raw.workKey !== 'string' || typeof raw.title !== 'string'
+      || typeof raw.kind !== 'string' || typeof raw.icon !== 'string'
+      || typeof raw.at !== 'number' || !Number.isFinite(raw.at)) return undefined;
+    const entry: RoleHistoryEntry = {
+      at: raw.at, role: raw.role, workKey: raw.workKey, title: raw.title,
+      kind: raw.kind as ActivityKind, icon: raw.icon,
+    };
+    if (typeof raw.detail === 'string') entry.detail = raw.detail;
+    return entry;
+  } catch {
+    return undefined; // Битая строка не должна ломать восстановление остальных.
+  }
+}
+
+/** Сохраняемая история ролей (JSONL). Дедуп — по workKey последней записи. */
+export class RoleHistory {
+  private entries = new Map<string, RoleHistoryEntry[]>();
+  private loaded = false;
+
+  constructor(private readonly file: string) {}
+
+  list(role: string): RoleHistoryEntry[] {
+    this.load();
+    return [...(this.entries.get(role) ?? [])];
+  }
+
+  add(role: string, entry: RoleHistoryEntry): boolean {
+    this.load();
+    const list = this.entries.get(role) ?? [];
+    if (list.at(-1)?.workKey === entry.workKey) return false;
+    list.push(entry);
+    if (list.length > ROLE_HISTORY_LIMIT) list.splice(0, list.length - ROLE_HISTORY_LIMIT);
+    this.entries.set(role, list);
+    try {
+      mkdirSync(dirname(this.file), { recursive: true });
+      appendFileSync(this.file, JSON.stringify(entry) + '\n', 'utf8');
+    } catch {
+      // История — удобство, а не условие работы офиса.
+    }
+    return true;
+  }
+
+  private load(): void {
+    if (this.loaded) return;
+    this.loaded = true;
+    let data: string;
+    try {
+      data = readFileSync(this.file, 'utf8');
+    } catch {
+      return;
+    }
+    for (const line of data.split(/\r?\n/)) {
+      const entry = parseRoleHistoryLine(line);
+      if (!entry) continue;
+      const list = this.entries.get(entry.role) ?? [];
+      list.push(entry);
+      this.entries.set(entry.role, list);
+    }
+    for (const [role, list] of this.entries) {
+      if (list.length > ROLE_HISTORY_LIMIT) this.entries.set(role, list.slice(-ROLE_HISTORY_LIMIT));
+    }
+  }
+}
+
+export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom, string>,
+                             states: Map<string, RoleState>,
+                             history = new RoleHistory(roleHistoryPath(root))): void {
+  let profiles: HubProfile[];
+  try {
+    profiles = readHubProfiles(root);
+  } catch {
+    return; // Нет реестра ролей — офис задач продолжает работать.
+  }
+  for (const profile of profiles) {
+    if (profile.source !== 'role') continue;
+    const id = 'ai-hub-role-' + profile.id;
+    const state = states.get(profile.id) ?? { status: 'idle' as AgentStatus };
+    let created = false;
+    if (!office.get(id)) {
+      office.addMain({ id, displayName: profile.name, account: 'ai-hub', sessionId: id,
+        cwd: root, roomId: rooms[profile.room] ?? rooms.work, role: profile.role,
+        startedAt: Date.now(), status: state.status, permanent: true });
+      created = true;
+    }
+    // Сохранённая история восстанавливается в новом процессе до текущей работы.
+    if (created) {
+      for (const entry of history.list(profile.id)) {
+        office.addActivity(id, {
+          id: `${id}#history:${entry.workKey}:${entry.at}`, at: entry.at,
+          kind: entry.kind, icon: entry.icon, text: entry.title,
+          ...(entry.detail ? { detail: entry.detail } : {}),
+        }, false, { feed: false });
+      }
+    }
+    office.setStatus(id, state.status, state.status === 'waiting' ? state.reason : undefined);
+    const agent = office.get(id);
+    if (!agent) continue;
+    if (state.workKey && state.title) {
+      const at = Date.now();
+      const added = history.add(profile.id, {
+        at, role: profile.id, workKey: state.workKey, title: state.title,
+        ...(state.detail ? { detail: state.detail } : {}),
+        kind: state.kind ?? 'other', icon: state.icon ?? '📋',
+      });
+      if (added) {
+        office.addActivity(id, {
+          id: `${id}#work:${state.workKey}`, at, kind: state.kind ?? 'other',
+          icon: state.icon ?? '📋', text: state.title,
+          ...(state.detail ? { detail: state.detail } : {}),
+        }, true, { feed: true });
+      }
+    }
+    office.applyTranscript(id, { title: state.title ?? profile.role, tasks: [], stats: agent.stats });
+  }
+}
+
+export const HUB_TASK_IDLE_MS = 30 * 60_000;
+const archivedStages = new Set<Stage>(['COMPLETED', 'FAILED', 'CANCELLED']);
+
+export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms(office, root), pollMs = 5_000) {
+  const history = new RoleHistory(roleHistoryPath(root));
+  const visible = new Map<string, HubTask>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+
+  function show(task: HubTask, override?: AgentStatus): void {
+    const id = 'ai-hub-task-' + task.id;
+    const label = stages[task.stage];
+    const state = override ?? label.state;
+    const title = override === 'offline' ? 'Связь с карточкой потеряна'
+      : label.text + ' · ' + assignees[task.assignee];
+    if (!visible.has(task.id)) {
+      office.addMain({ id, displayName: task.id, account: 'ai-hub', sessionId: id, cwd: root,
+        roomId: rooms.work, role: 'Задача AI-Hub', startedAt: Date.now(), status: state });
+    }
+    visible.set(task.id, task);
+    office.setStatus(id, state, state === 'waiting' ? title : undefined);
+    const agent = office.get(id);
+    const status = task.stage === 'COMPLETED' ? 'completed'
+      : task.stage === 'RUNNING' || task.stage === 'REVIEW' ? 'in_progress' : 'pending';
+    if (agent) office.applyTranscript(id, {
+      title, tasks: [{ id: task.id, title: task.id, status }], stats: agent.stats,
+    });
+  }
+
+  let failures = 0;
+  async function refresh(): Promise<void> {
+    try {
+      const tasks = await readHubTasks(join(root, 'tasks'));
+      if (stopped) return;
+      const plans = await readPlanStates(root).catch(() => []);
+      const backup = await readBackupHealth(root);
+      const visibleTasks = [...tasks.values()].filter(task => task !== undefined) as HubTask[];
+      syncHubRoles(office, root, rooms, roleStates(visibleTasks, plans, backup), history);
+      const now = Date.now();
+      for (const [id, task] of tasks) {
+        if (!task) continue; // Keep the last known state of this ID until it is readable again.
+        if (task.stage === 'DEFERRED' || (archivedStages.has(task.stage) && now - task.mtimeMs >= HUB_TASK_IDLE_MS)) {
+          tasks.delete(id);
+          continue;
+        }
+        const last = visible.get(id);
+        if (last?.stage !== task.stage || last.assignee !== task.assignee
+          || office.get('ai-hub-task-' + id)?.status === 'offline') show(task);
+      }
+      for (const id of visible.keys()) {
+        if (tasks.has(id)) continue;
+        visible.delete(id);
+        office.closeMain('ai-hub-task-' + id);
+      }
+      failures = 0;
+    } catch {
+      if (!stopped && ++failures === 3) for (const task of visible.values()) show(task, 'offline');
+    } finally {
+      if (!stopped) timer = setTimeout(() => { void refresh(); }, pollMs).unref();
+    }
+  }
+  void refresh();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}

@@ -1,0 +1,43 @@
+{
+  "schema": "ai-hub-clients/1",
+  "comment": "Пользовательские файлы инструкций клиентов, которые загружают правило AI-Hub при запуске из любой папки. Путь: %USERPROFILE% раскрывается на текущей машине. required=false — клиент может не читать этот файл, расхождение не блокирует doctor.",
+  "clients": [
+    {
+      "id": "dsh",
+      "title": "DeepSeek Harness",
+      "file": "%USERPROFILE%/.dsh/AGENTS.md",
+      "required": true
+    },
+    {
+      "id": "codex",
+      "title": "Codex",
+      "file": "%USERPROFILE%/.codex/AGENTS.md",
+      "required": true
+    },
+    {
+      "id": "claude",
+      "title": "Claude Code",
+      "file": "%USERPROFILE%/.claude/CLAUDE.md",
+      "required": true
+    },
+    {
+      "id": "zcode",
+      "title": "ZCode",
+      "file": "%USERPROFILE%/.zcode/AGENTS.md",
+      "required": true
+    },
+    {
+      "id": "opencode",
+      "title": "OpenCode",
+      "file": "%USERPROFILE%/.config/opencode/AGENTS.md",
+      "required": true
+    },
+    {
+      "id": "cursor",
+      "title": "Cursor",
+      "file": "%USERPROFILE%/.cursor/rules/ai-hub.mdc",
+      "required": false,
+      "header": "---\ndescription: Правила AI-Hub\nscope: global\nalwaysApply: true\n---"
+    }
+  ]
+}

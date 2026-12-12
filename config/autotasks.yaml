@@ -1,0 +1,136 @@
+# Автоматические действия AI-Hub: машинный реестр для вкладки «Агенты».
+#
+# Читает tools/agents.py (parse_autotasks, autotask_status) и отдаёт панели
+# storage/agents.json. Схема строки, которую понимает сборщик:
+#   id, name, agent, what, when_text            — что, чьё, как часто;
+#   every_minutes | daily_at | weekly | monthly  — ровно одно поле расписания;
+#   state                                        — откуда живой статус:
+#       panel-health, tasks-json, backup-status, release-state, model-watch,
+#       audit-log, habblaud-health, version-check, log-mtime;
+#   stale_minutes | max_age_hours                — порог «устарело/внимание»;
+#   log_path | log_label                         — журнал для state log-mtime;
+#   source_kind (windows|dsh), source_script, source_note — кто запускает;
+#   check                                        — команда проверки для панели.
+#
+# Живой статус берётся из артефактов (storage/*.json, docs/AUDIT-LOG.md),
+# Планировщик Windows не опрашивается. Нет артефакта — «нет данных», это не поломка.
+# Сначала расписание, потом запись здесь: реестр описывает только то, что реально запускается.
+# Как проверить и восстановить: docs/BACKGROUND_TASKS.md.
+
+- id: panel-balances
+  name: Балансы панели
+  agent: technician
+  what: Собирает балансы API и подписок, расход по логам сессий, курс ЦБ и экономику панели.
+  when_text: каждые 2 минуты
+  every_minutes: 2
+  state: panel-health
+  stale_minutes: 6
+  source_kind: windows
+  source_script: scripts/panel-balances.vbs
+  source_note: Планировщик Windows, задача AI-Hub balances; wscript без окна, source storage/panel-health.json
+  check: py -3 -B tools/balances.py
+
+- id: panel-tasks
+  name: Задачи панели
+  agent: conductor
+  what: Обновляет список карточек и открытых планов, затем собирает данные об агентах.
+  when_text: каждую минуту
+  every_minutes: 1
+  state: tasks-json
+  stale_minutes: 4
+  source_kind: windows
+  source_script: scripts/panel-tasks.vbs
+  source_note: Планировщик Windows, задача AI-Hub tasks; без сети, source storage/tasks.json
+  check: py -3 -B tools/balances.py --tasks-only --out storage/tasks.json
+
+- id: backup
+  name: Резервные копии
+  agent: backup
+  what: Полная локальная копия хаба, панели и офиса; копии пишутся только при изменениях.
+  when_text: ежедневно 09:00 и при входе
+  daily_at: 09:00
+  state: backup-status
+  max_age_hours: 40
+  source_kind: windows
+  source_script: tools/backup.py run --quiet
+  source_note: Планировщик Windows, задача AI-Hub backup; pythonw без окна, source storage/backup-status.json
+  check: py -3 -B tools/backup.py status
+
+- id: release
+  name: Сборка выпуска
+  agent: developer
+  what: Собирает полный выпуск продукта в локальный архив; без изменений — пропуск.
+  when_text: ежедневно 09:00 и при входе
+  daily_at: 09:00
+  state: release-state
+  max_age_hours: 40
+  source_kind: windows
+  source_script: scripts/build-release.py --quiet
+  source_note: Планировщик Windows, задача AI-Hub release; журнал storage/release.log, source storage/release-state.json
+  check: py -3 -B scripts/build-release.py --dry-run
+
+- id: version-check
+  name: Проверка обновлений
+  agent: technician
+  what: Сверяет версию хаба с последним опубликованным релизом; метку обновления видит панель и владелец.
+  when_text: каждые 6 часов
+  every_minutes: 360
+  state: version-check
+  max_age_hours: 18
+  source_kind: windows
+  source_script: tools/version.py check
+  source_note: Планировщик Windows, задача AI-Hub version check; pythonw без окна, source storage/version.json
+  check: py -3 -B tools/version.py check
+
+- id: worker
+  name: Очередь делегирования
+  agent: conductor
+  what: Проверяет очередь карточек и исполняет одну готовую через delegate.py; исход пишет в журнал.
+  when_text: каждую минуту
+  every_minutes: 1
+  state: log-mtime
+  log_path: storage/worker.log
+  log_label: очередь проверена
+  stale_minutes: 5
+  source_kind: windows
+  source_script: tools/worker.py once
+  source_note: Планировщик Windows, задача AI-Hub worker; pythonw без окна, очередь storage/queue.json, журнал storage/worker.log
+  check: py -3 -B tools/worker.py status
+
+- id: habblaud
+  name: Офис Habblaud
+  agent: technician
+  what: Держит локальный офис на 127.0.0.1:4949 запущенным; сторож каждые 3 минуты проверяет ответ и поднимает офис.
+  when_text: при входе Windows + сторож каждые 3 минуты
+  every_minutes: 3
+  state: habblaud-health
+  stale_minutes: 8
+  source_kind: windows
+  source_script: scripts/background-tasks.ps1 -InstallOffice
+  source_note: Планировщик Windows, задачи AI-Hub Habblaud (при входе) и AI-Hub Habblaud guard (каждые 3 минуты); source storage/habblaud-home/guard.json
+  check: py -3 -B scripts/habblaud-guard.py --check
+
+- id: model-watch
+  name: Обзор моделей
+  agent: model-watch
+  what: Сверяет модели, цены и подписки и готовит владельцу одно-два предложения.
+  when_text: Пн 09:00
+  weekly: MO 09:00
+  state: model-watch
+  max_age_hours: 192
+  source_kind: dsh
+  source_note: Расписание DSH desktop, source storage/model-watch.json
+  check: py -3 -B tools/watch.py due
+
+- id: audit
+  name: Аудит хаба
+  agent: auditor
+  what: Ежемесячный аудит хаба по порядку аудита; отчёт дописывается в docs/AUDIT-LOG.md.
+  when_text: 7-го числа 10:00
+  monthly: 7 10:00
+  state: audit-log
+  log_path: docs/AUDIT-LOG.md
+  max_age_hours: 800
+  source_kind: dsh
+  source_note: Расписание DSH desktop, source docs/AUDIT-LOG.md
+  check: Get-Content docs/AUDIT-LOG.md -TotalCount 20 -Encoding UTF8

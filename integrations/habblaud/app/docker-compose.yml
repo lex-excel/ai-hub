@@ -1,0 +1,17 @@
+services:
+  habblaud:
+    image: node:22
+    working_dir: /app
+    command: node dist/server/index.js
+    ports:
+      - "4949:4949"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      HABBLAUD_REMOTE_ALLOW: ${HABBLAUD_REMOTE_ALLOW:-}
+      HABBLAUD_REMOTE_INSECURE_HTTP: ${HABBLAUD_REMOTE_INSECURE_HTTP:-}
+      HABBLAUD_REMOTE_PASSWORD_HASH: ${HABBLAUD_REMOTE_PASSWORD_HASH:-}
+      HABBLAUD_REMOTE_USER: ${HABBLAUD_REMOTE_USER:-}
+      HABBLAUD_WORLD: ${HABBLAUD_WORLD:-}
+      HABBLAUD_WORLD_DEV: ${HABBLAUD_WORLD_DEV:-}
+      HABBLAUD_WORLD_URL: ${HABBLAUD_WORLD_URL:-}

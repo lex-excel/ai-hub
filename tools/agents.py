@@ -1,0 +1,818 @@
+"""Сборщик данных о ролях-агентах AI-Hub для рабочей панели.
+
+Источники (только репозиторий и журнал, без сети):
+  agents/office.json    — реестр агентов: id, имя, комната, короткая роль, профиль;
+  agents/<profile>.md   — миссия, «Что делает», «Чего не делает»;
+  skills/*/SKILL.md     — навыки; привязка по явным ссылкам и релевантности роли;
+  knowledge/INDEX.md    — знания; привязка по релевантности роли;
+  tasks/*.md            — задачи в зоне агента (по статусу и исполнителю);
+  storage/journal.jsonl — история шагов; шаг относится к роли, которая его ведёт;
+  config/autotasks.yaml — машинный реестр автодействий и их привязка к агентам;
+  storage/*.json        — живой статус автодействий (без вызова schtasks).
+
+Результат — storage/agents.json по образцу tools/balances.py; панель читает только его.
+Уровень данных L1: секреты, .env и содержимое storage/ сверх перечисленных JSON не читаются.
+
+Запуск:
+    py -3 -B tools/agents.py
+    py -3 -B tools/agents.py --out storage/agents.json
+    py -3 -B tools/agents.py --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from collections import Counter
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import hubio
+
+HUB = Path(__file__).resolve().parent.parent
+
+ROOM_LABELS = {
+    "management": "управление",
+    "work": "работа",
+    "control": "контроль",
+}
+
+OPEN_STATUSES = (
+    "BLOCKED", "WAITING_APPROVAL", "REVIEW", "RUNNING", "QUEUED", "PLANNING", "DEFERRED",
+)
+
+# Задачи, которые сейчас в зоне агента. Пересечения нормальны: кондуктор отвечает
+# за весь конвейер, профильные агенты — за свой этап.
+TASK_ZONES = {
+    "conductor": lambda item: item["status"] in OPEN_STATUSES,
+    "analyst": lambda item: item["status"] in ("PLANNING", "WAITING_APPROVAL"),
+    "developer": lambda item: item["status"] == "RUNNING",
+    "auditor": lambda item: item["status"] == "REVIEW",
+}
+
+# Карта «шаг журнала → роль, которая его ведёт». Проверяется по порядку:
+# первое совпадение выигрывает. Это смысловая привязка, а не догадка о человеке:
+# журнал пишет только действие, поэтому роль определяется по типу шага.
+HISTORY_RULES = (
+    ("task.статус → RUNNING", "developer"),
+    ("commit.", "developer"),
+    ("task.статус → REVIEW", "auditor"),
+    ("task.статус → BLOCKED", "auditor"),
+    ("task.статус → WAITING_APPROVAL", "auditor"),
+    ("task.статус → PLANNING", "analyst"),
+    ("task.new", "analyst"),
+    ("task.set-type", "analyst"),
+    ("plan.new", "analyst"),
+    ("task.постановка согласована", "conductor"),
+    ("task.назначен исполнитель", "conductor"),
+    ("task.завершена", "conductor"),
+    ("task.статус → COMPLETED", "conductor"),
+    ("task.статус → QUEUED", "conductor"),
+    ("plan.link", "conductor"),
+    ("p.статус", "conductor"),
+    ("doctor", "technician"),
+    ("template.export", "technician"),
+    ("project.new", "technician"),
+    ("backup.", "backup"),
+    ("watch.", "model-watch"),
+)
+
+HISTORY_DAYS = 30
+HISTORY_LIMIT = 12
+TASKS_LIMIT = 5
+SKILLS_LIMIT = 6
+KNOWLEDGE_LIMIT = 4
+
+TOKEN_RE = re.compile(r"[a-zа-яё0-9][a-zа-яё0-9_-]{3,}", re.IGNORECASE)
+STOPWORDS = {
+    "этого", "этой", "этот", "чтобы", "когда", "только", "через", "также", "может",
+    "нужно", "надо", "если", "есть", "быть", "всех", "всё", "или", "для", "при",
+    "чем", "как", "что", "кто", "где", "когда", "зачем", "почему", "свой", "свои",
+    "это", "она", "они", "оно", "его", "её", "их", "без", "над", "под", "про",
+    "the", "and", "for", "with", "from", "this", "that", "into", "when", "what",
+}
+
+STATUS_LABELS = {
+    "ok": "ок",
+    "attention": "внимание",
+    "stale": "устарело",
+    "unknown": "нет данных",
+}
+
+
+# --------------------------------------------------------------- мелочи
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+
+
+def read_json(path: Path) -> dict:
+    data = read_json_value(path)
+    return data if isinstance(data, dict) else {}
+
+
+def read_json_value(path: Path):
+    try:
+        return json.loads(read_text(path))
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+
+def _tokens(text: str) -> set[str]:
+    return {match.group(0).lower() for match in TOKEN_RE.finditer(text or "")} - STOPWORDS
+
+
+def parse_dt(value) -> datetime | None:
+    """ISO-время из JSON/журнала в локальное naive-время панели."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            moment = datetime.strptime(text[:16], "%Y-%m-%d %H:%M")
+        except ValueError:
+            return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone().replace(tzinfo=None)
+    return moment
+
+
+def iso(moment: datetime | None) -> str:
+    return moment.isoformat(timespec="seconds") if moment else ""
+
+
+def next_daily(at: str, now: datetime) -> datetime | None:
+    match = re.match(r"^(\d{1,2}):(\d{2})$", (at or "").strip())
+    if not match:
+        return None
+    target = now.replace(hour=int(match.group(1)), minute=int(match.group(2)),
+                         second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return target
+
+
+WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+
+
+def next_weekly(spec: str, now: datetime) -> datetime | None:
+    match = re.match(r"^([A-Za-z]{2})\s+(\d{1,2}):(\d{2})$", (spec or "").strip())
+    if not match or match.group(1).upper() not in WEEKDAYS:
+        return None
+    target = now.replace(hour=int(match.group(2)), minute=int(match.group(3)),
+                         second=0, microsecond=0)
+    days = (WEEKDAYS[match.group(1).upper()] - now.weekday()) % 7
+    target += timedelta(days=days)
+    if target <= now:
+        target += timedelta(days=7)
+    return target
+
+
+def next_monthly(spec: str, now: datetime) -> datetime | None:
+    match = re.match(r"^(\d{1,2})\s+(\d{1,2}):(\d{2})$", (spec or "").strip())
+    if not match:
+        return None
+    day, hour, minute = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    for month_offset in range(0, 14):
+        year = now.year + (now.month - 1 + month_offset) // 12
+        month = (now.month - 1 + month_offset) % 12 + 1
+        try:
+            target = datetime(year, month, day, hour, minute)
+        except ValueError:
+            continue
+        if target > now:
+            return target
+    return None
+
+
+def next_run_for(job: dict, last: datetime | None, now: datetime) -> datetime | None:
+    if job.get("every_minutes"):
+        base = last or now
+        return base + timedelta(minutes=int(job["every_minutes"]))
+    if job.get("daily_at"):
+        return next_daily(str(job["daily_at"]), now)
+    if job.get("weekly"):
+        return next_weekly(str(job["weekly"]), now)
+    if job.get("monthly"):
+        return next_monthly(str(job["monthly"]), now)
+    return None
+
+
+# --------------------------------------------------------------- профили
+
+def section_items(text: str, headings: tuple[str, ...]) -> list[str]:
+    """Пункты первого найденного раздела «## heading»; продолжения склеиваются."""
+    lines = text.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        for heading in headings:
+            if stripped == f"## {heading}":
+                start = index + 1
+                break
+        if start is not None:
+            break
+    if start is None:
+        return []
+    items: list[str] = []
+    bullet = re.compile(r"^\s*(?:\d+[.)]|[-*+])\s+(.*)$")
+    for raw in lines[start:]:
+        if raw.strip().startswith("## "):
+            break
+        match = bullet.match(raw)
+        if match:
+            items.append(match.group(1).strip())
+        elif raw.strip() and items and raw.startswith((" ", "\t")):
+            items[-1] = f"{items[-1]} {raw.strip()}"
+    return items
+
+
+def parse_profile(text: str) -> dict:
+    title = ""
+    for line in text.splitlines():
+        if line.startswith("# "):
+            title = re.sub(r"^#\s+Роль:\s*", "", line).strip()
+            break
+    mission = ""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip().startswith("Миссия:"):
+            parts = [line.split("Миссия:", 1)[1].strip()]
+            for follow in lines[index + 1:]:
+                if not follow.strip():
+                    break
+                parts.append(follow.strip())
+            mission = " ".join(part for part in parts if part)
+            break
+    return {
+        "title": title,
+        "mission": mission,
+        "does": section_items(text, ("Что делает", "Цикл", "Ритм")),
+        "does_not": section_items(text, ("Чего не делает", "Чего не делать")),
+    }
+
+
+def load_agents(hub: Path) -> list[dict]:
+    office = read_json_value(hub / "agents" / "office.json")
+    if isinstance(office, dict):
+        office = office.get("agents") or []
+    if not isinstance(office, list):
+        office = []
+    agents = []
+    for entry in office:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        profile_path = hub / "agents" / str(entry.get("profile") or f"{entry['id']}.md")
+        text = read_text(profile_path)
+        parsed = parse_profile(text)
+        agents.append({
+            "id": str(entry["id"]),
+            "name": str(entry.get("name") or entry["id"]),
+            "role": str(entry.get("role") or ""),
+            "title": parsed["title"] or str(entry.get("role") or ""),
+            "room": str(entry.get("room") or ""),
+            "room_label": ROOM_LABELS.get(str(entry.get("room") or ""), ""),
+            "mission": parsed["mission"],
+            "does": parsed["does"],
+            "does_not": parsed["does_not"],
+            "profile": f"agents/{profile_path.name}",
+            "open": f"agents/{profile_path.name}",
+            "_text": " ".join([
+                str(entry.get("name") or ""), str(entry.get("role") or ""),
+                parsed["title"], parsed["mission"], *parsed["does"], *parsed["does_not"],
+            ]),
+            "_source": text,
+        })
+    return agents
+
+
+# --------------------------------------------------------------- навыки и знания
+
+def rank_docs(docs: list[dict], text: str, limit: int, min_score: float = 0.8) -> list[dict]:
+    """Ранжирование по IDF: редкие для репозитория слова весят больше общих."""
+    haystack = _tokens(text)
+    if not haystack or not docs:
+        return []
+    frequency: Counter = Counter()
+    for doc in docs:
+        frequency.update(doc["_tokens"])
+    total = max(len(docs), 1)
+    scored = []
+    for doc in docs:
+        score = 0.0
+        for token in doc["_tokens"] & haystack:
+            idf = math.log((total + 1) / (frequency[token] + 1))
+            if idf > 0:
+                score += idf
+        if score >= min_score:
+            scored.append((score, doc))
+    scored.sort(key=lambda pair: (-pair[0], pair[1].get("name") or pair[1].get("path") or ""))
+    return [doc for _, doc in scored[:limit]]
+
+
+def load_skill_docs(hub: Path) -> list[dict]:
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import skills as skills_lib  # локальный реестр навыков
+        skills = skills_lib.load_skills(hub / "skills")
+    except Exception:  # noqa: BLE001 — реестр навыков не должен ломать панель
+        return []
+    docs = []
+    for skill in skills:
+        text = " ".join([
+            skill["name"], skill.get("title", ""), skill["description"],
+            " ".join(skill.get("when", [])), " ".join(skill.get("tags", [])),
+        ])
+        # Явная привязка к ролям — поле agents во frontmatter навыка. Это не
+        # дублирование ролей, а метаданные самого навыка: кто его применяет.
+        meta, _ = skills_lib.parse_frontmatter(read_text(hub / "skills" / skill["rel"]))
+        owners = meta.get("agents") or []
+        if isinstance(owners, str):
+            owners = [part.strip() for part in owners.strip("[]").split(",") if part.strip()]
+        docs.append({
+            "name": skill["name"],
+            "title": skill.get("title", ""),
+            "description": skill["description"],
+            "level": skill["level"],
+            "cost": skill["cost"],
+            "path": "skills/" + skill["rel"].replace("\\", "/"),
+            "agents": [str(owner) for owner in owners],
+            "_tokens": _tokens(text),
+        })
+    return docs
+
+
+INDEX_ENTRY_RE = re.compile(r"^-\s+\[([^\]]+)\]\(([^)]+)\)\s+—\s+(.*)$")
+KNOWLEDGE_REF_RE = re.compile(r"knowledge/[A-Za-z0-9_./-]+\.md")
+
+
+def load_knowledge_docs(hub: Path) -> list[dict]:
+    text = read_text(hub / "knowledge" / "INDEX.md")
+    docs = []
+    for line in text.splitlines():
+        match = INDEX_ENTRY_RE.match(line.strip())
+        if not match:
+            continue
+        slug, rel, description = match.group(1), match.group(2), match.group(3)
+        path = hub / "knowledge" / rel
+        meta = hubio.parse_frontmatter(read_text(path))[0] if path.is_file() else {}
+        docs.append({
+            "name": slug,
+            "title": str(meta.get("title") or slug),
+            "type": str(meta.get("type") or ("howto" if str(rel).startswith("howto/") else "fact")),
+            "updated": str(meta.get("updated") or ""),
+            "description": description.strip(),
+            "path": f"knowledge/{rel}",
+            "_tokens": _tokens(f"{slug} {description} {meta.get('title', '')}"),
+        })
+    return docs
+
+
+def pick_docs(agent: dict, docs: list[dict], explicit: list[str], limit: int) -> list[dict]:
+    chosen: list[dict] = []
+    wanted = set(explicit)
+    for doc in docs:
+        if doc["path"] in wanted or doc.get("name") in wanted:
+            chosen.append(doc)
+    for doc in rank_docs(docs, agent["_text"], limit):
+        if doc not in chosen:
+            chosen.append(doc)
+    return chosen[:limit]
+
+
+# --------------------------------------------------------------- задачи и журнал
+
+def load_tasks(hub: Path) -> list[dict]:
+    tasks = []
+    directory = hub / "tasks"
+    if not directory.is_dir():
+        return tasks
+    for path in directory.glob("T-*.md"):
+        meta = hubio.parse_frontmatter(read_text(path))[0]
+        if not meta.get("id"):
+            continue
+        tasks.append({
+            "id": str(meta["id"]),
+            "title": str(meta.get("title") or ""),
+            "status": str(meta.get("status") or ""),
+            "project": str(meta.get("project") or ""),
+            "assignee": str(meta.get("assignee") or ""),
+            # Уровень нужен потребителям (офис Habblaud), чтобы скрывать названия
+            # карточек L2+ так же, как доска задач. Панель поле не использует.
+            "level": str(meta.get("level") or ""),
+            "created": str(meta.get("created") or ""),
+            "path": f"tasks/{path.name}",
+            "open": f"task context {meta['id']}",
+        })
+    tasks.sort(key=lambda item: (item.get("created") or "", item.get("id") or ""), reverse=True)
+    return tasks
+
+
+def load_journal(path: Path) -> list[dict]:
+    records = []
+    if not path.is_file():
+        return records
+    for line in read_text(path).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("action"):
+            records.append(record)
+    return records
+
+
+def history_label(action: str) -> str:
+    if action == "task.new":
+        return "создана"
+    if "RUNNING" in action:
+        return "в работу"
+    if "REVIEW" in action:
+        return "на проверку"
+    if "COMPLETED" in action or action == "task.завершена":
+        return "закрыта"
+    if "постановка согласована" in action:
+        return "согласована"
+    if "назначен исполнитель" in action:
+        return "назначен исполнитель"
+    if action.startswith("commit."):
+        return "коммит"
+    if action.startswith("plan.") or action.startswith("p."):
+        return "план"
+    if action == "doctor":
+        return "проверка среды"
+    if action.startswith("template."):
+        return "экспорт шаблона"
+    if action.startswith("backup."):
+        return "бэкап"
+    if action.startswith("watch."):
+        return "наблюдение"
+    return action
+
+
+def build_history(journal: list[dict], tasks: list[dict], now: datetime) -> dict[str, list[dict]]:
+    titles = {task["id"]: task["title"] for task in tasks}
+    cutoff = now - timedelta(days=HISTORY_DAYS)
+    histories: dict[str, list[dict]] = {}
+    for record in journal:
+        action = str(record.get("action") or "")
+        when = parse_dt(str(record.get("ts") or ""))
+        if when is None or when < cutoff:
+            continue
+        owner = ""
+        for pattern, agent_id in HISTORY_RULES:
+            if pattern in action:
+                owner = agent_id
+                break
+        if not owner:
+            continue
+        task = str(record.get("task") or "")
+        histories.setdefault(owner, []).append({
+            "ts": str(record.get("ts") or ""),
+            "at": iso(when),
+            "action": action,
+            "label": history_label(action),
+            "task": task,
+            "title": titles.get(task, ""),
+            "detail": str(record.get("detail") or ""),
+            "user": str(record.get("user") or ""),
+        })
+    for items in histories.values():
+        items.sort(key=lambda item: item["ts"], reverse=True)
+        del items[HISTORY_LIMIT:]
+    return histories
+
+
+# --------------------------------------------------------------- автодействия
+
+def parse_autotasks(text: str) -> list[dict]:
+    """Плоский список YAML без внешних зависимостей (как parse_subscriptions)."""
+    items: list[dict] = []
+    current: dict | None = None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("- "):
+            current = {}
+            items.append(current)
+            stripped = stripped[2:]
+        if current is None or ":" not in stripped:
+            continue
+        key, value = stripped.split(":", 1)
+        value = value.strip().strip('"').strip("'")
+        current[key.strip()] = value
+    return items
+
+
+def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
+    """Живой статус из артефактов; нет источника — честное «нет данных»."""
+    state = str(job.get("state") or "")
+    last: datetime | None = None
+    last_text = ""
+    detail = ""
+    status = "unknown"
+
+    if state == "panel-health":
+        data = read_json(hub / "storage" / "panel-health.json")
+        last = parse_dt(data.get("generated_at"))
+        sources = data.get("sources") or {}
+        errors = data.get("errors") or []
+        if last:
+            last_text = f"источников {len(sources)}" + (f", ошибок {len(errors)}" if errors else "")
+            status = "attention" if errors else "ok"
+            if (now - last).total_seconds() / 60 > float(job.get("stale_minutes") or 5):
+                status = "stale"
+            detail = "; ".join(str(item.get("error") or "") for item in errors[:3] if isinstance(item, dict))
+        else:
+            last_text = "нет panel-health.json"
+
+    elif state == "tasks-json":
+        data = read_json(hub / "storage" / "tasks.json")
+        last = parse_dt(data.get("generated_at"))
+        total = (data.get("tasks") or {}).get("total")
+        if last:
+            last_text = f"карточек {total}" if total is not None else "карточки обновлены"
+            status = "ok"
+            if (now - last).total_seconds() / 60 > float(job.get("stale_minutes") or 4):
+                status = "stale"
+        else:
+            last_text = "нет storage/tasks.json"
+
+    elif state == "backup-status":
+        data = read_json(hub / "storage" / "backup-status.json")
+        last = parse_dt(data.get("last_ok") or data.get("last_run") or data.get("updated"))
+        result = str(data.get("last_result") or "")
+        if last:
+            last_text = "копии обновлены" if result == "ok" else f"результат: {result or '?'}"
+            status = "ok" if result == "ok" else "attention"
+            max_age = float(job.get("max_age_hours") or 40)
+            if (now - last).total_seconds() / 3600 > max_age:
+                status = "attention"
+        else:
+            last_text = "нет backup-status.json"
+
+    elif state == "release-state":
+        data = read_json(hub / "storage" / "release-state.json")
+        last = parse_dt(data.get("created"))
+        if last:
+            last_text = f"{data.get('files', '?')} файлов · {data.get('zip') or 'архив'}"
+            status = "ok"
+            if (now - last).total_seconds() / 3600 > float(job.get("max_age_hours") or 40):
+                status = "attention"
+        else:
+            last_text = "нет release-state.json"
+
+    elif state == "model-watch":
+        path = hub / "storage" / "model-watch.json"
+        data = read_json(path)
+        checked = [parse_dt(value) for value in (data.get("last_checked") or {}).values()]
+        checked = [moment for moment in checked if moment]
+        last = max(checked) if checked else (parse_dt(data.get("updated")) or None)
+        if not last and path.is_file():
+            last = datetime.fromtimestamp(path.stat().st_mtime)
+        if last:
+            last_text = f"проверено источников {len(checked)}"
+            status = "ok"
+            if (now - last).total_seconds() / 3600 > float(job.get("max_age_hours") or 192):
+                status = "attention"
+        else:
+            last_text = "ещё не запускался"
+
+    elif state == "audit-log":
+        path = hub / str(job.get("log_path") or "docs/AUDIT-LOG.md")
+        if path.is_file():
+            last = datetime.fromtimestamp(path.stat().st_mtime)
+            last_text = "отчёт обновлён"
+            status = "ok"
+            if (now - last).total_seconds() / 3600 > float(job.get("max_age_hours") or 800):
+                status = "attention"
+        else:
+            last_text = "нет docs/AUDIT-LOG.md"
+
+    elif state == "habblaud-health":
+        data = read_json(hub / "storage" / "habblaud-home" / "guard.json")
+        last = parse_dt(data.get("updated"))
+        healthy = bool(data.get("healthy"))
+        action = str(data.get("action") or "")
+        error = str(data.get("last_error") or "")
+        if last:
+            last_text = "офис отвечает" if healthy else "офис не отвечает"
+            if action and action != "none":
+                last_text += f" · {action}"
+            status = "ok" if healthy else "attention"
+            if (now - last).total_seconds() / 60 > float(job.get("stale_minutes") or 8):
+                status = "stale"
+            detail = error
+        else:
+            last_text = "нет guard.json"
+
+    elif state == "version-check":
+        data = read_json(hub / "storage" / "version.json")
+        last = parse_dt(data.get("checked_at"))
+        current = str(data.get("current") or "")
+        latest = str(data.get("latest") or "")
+        error = str(data.get("error") or "")
+        if last:
+            if error:
+                last_text = "проверка не удалась"
+                status = "attention"
+                detail = error
+            elif data.get("update_available"):
+                last_text = f"доступно обновление {latest or '?'}"
+                status = "attention"
+            else:
+                last_text = f"обновлений нет · {current}" if current else "обновлений нет"
+                status = "ok"
+            if status == "ok" and (now - last).total_seconds() / 3600 > float(job.get("max_age_hours") or 18):
+                status = "stale"
+        else:
+            last_text = "нет storage/version.json"
+
+    elif state == "log-mtime":
+        path = hub / str(job.get("log_path") or "")
+        if path.is_file():
+            last = datetime.fromtimestamp(path.stat().st_mtime)
+            last_text = str(job.get("log_label") or "журнал обновлён")
+            status = "ok"
+            limit = job.get("stale_minutes")
+            if limit and (now - last).total_seconds() / 60 > float(limit):
+                status = "stale"
+            elif not limit and job.get("max_age_hours") and (
+                    now - last).total_seconds() / 3600 > float(job["max_age_hours"]):
+                status = "attention"
+        else:
+            last_text = "нет журнала запуска"
+
+    following = next_run_for(job, last, now)
+    return {
+        "id": str(job.get("id") or ""),
+        "name": str(job.get("name") or ""),
+        "agent": str(job.get("agent") or ""),
+        "what": str(job.get("what") or ""),
+        "when_text": str(job.get("when_text") or ""),
+        "schedule": {
+            "kind": ("interval" if job.get("every_minutes") else
+                     "daily" if job.get("daily_at") else
+                     "weekly" if job.get("weekly") else
+                     "monthly" if job.get("monthly") else "manual"),
+            "text": str(job.get("when_text") or ""),
+            "minutes": int(job["every_minutes"]) if job.get("every_minutes") else None,
+        },
+        "source": {
+            "kind": str(job.get("source_kind") or ""),
+            "script": str(job.get("source_script") or ""),
+            "note": str(job.get("source_note") or ""),
+        },
+        "status": status,
+        "status_label": STATUS_LABELS.get(status, status),
+        "last_run": iso(last),
+        "last_text": last_text,
+        "next_run": iso(following),
+        "next_text": str(job.get("when_text") or ""),
+        "detail": detail,
+        "check": str(job.get("check") or ""),
+        "open": "docs/BACKGROUND_TASKS.md",
+    }
+
+
+def load_autotasks(hub: Path) -> list[dict]:
+    text = read_text(hub / "config" / "autotasks.yaml")
+    return parse_autotasks(text)
+
+
+# --------------------------------------------------------------- сборка
+
+def build(hub: Path | None = None, now: datetime | None = None) -> dict:
+    hub = Path(hub) if hub else HUB
+    moment = (now or datetime.now()).replace(microsecond=0)
+
+    agents = load_agents(hub)
+    skill_docs = load_skill_docs(hub)
+    knowledge_docs = load_knowledge_docs(hub)
+    tasks = load_tasks(hub)
+    journal = load_journal(hub / "storage" / "journal.jsonl")
+    histories = build_history(journal, tasks, moment)
+    tasks_by_id = {task["id"]: task for task in tasks}
+
+    for agent in agents:
+        source = agent.pop("_source", "")
+        text = agent.pop("_text", "")
+        explicit_skills = re.findall(r"skills/([a-z0-9][a-z0-9-]*)", source)
+        explicit_knowledge = KNOWLEDGE_REF_RE.findall(source)
+        selected_skills = [
+            doc for doc in skill_docs
+            if agent["id"] in doc.get("agents", []) or doc["name"] in explicit_skills
+        ]
+        agent["skills"] = [
+            {key: doc[key] for key in ("name", "title", "description", "level", "cost", "path")}
+            for doc in selected_skills[:SKILLS_LIMIT]
+        ]
+        agent["knowledge"] = [
+            {key: doc[key] for key in ("name", "title", "type", "updated", "description", "path")}
+            for doc in pick_docs({"_text": text}, knowledge_docs, explicit_knowledge, KNOWLEDGE_LIMIT)
+        ]
+        zone = TASK_ZONES.get(agent["id"])
+        in_zone = [task for task in tasks if zone(task)] if zone else []
+        # «Последние» — задачи, где агент реально был задействован: его зона
+        # или явный исполнитель. Список шире открытых, чтобы в детали была
+        # видна не только текущая очередь, но и недавняя работа.
+        involved = [
+            task for task in tasks
+            if (zone and zone(task)) or task.get("assignee") == agent["id"]
+        ]
+        agent["tasks"] = {
+            "open": in_zone[:TASKS_LIMIT],
+            "recent": involved[:TASKS_LIMIT],
+            "total": len(in_zone),
+        }
+        agent["history"] = histories.get(agent["id"], [])
+
+    autotasks = []
+    for job in load_autotasks(hub):
+        item = autotask_status(job, hub, moment)
+        agent = next((entry for entry in agents if entry["id"] == item["agent"]), None)
+        item["agent_name"] = agent["name"] if agent else item["agent"]
+        autotasks.append(item)
+    for agent in agents:
+        agent["auto"] = [item["id"] for item in autotasks if item["agent"] == agent["id"]]
+
+    open_tasks = [task for task in tasks if task["status"] in OPEN_STATUSES]
+    week_ago = moment - timedelta(days=7)
+    events_7d = sum(1 for record in journal
+                    if (parse_dt(str(record.get("ts") or "")) or datetime.min) >= week_ago)
+    # «Нет данных» — не поломка: задание могло ещё ни разу не запускаться.
+    # Внимание — только реальные проблемы (ошибки источников, устаревшие данные).
+    attention = [item for item in autotasks if item["status"] in ("attention", "stale")]
+    unknown = [item for item in autotasks if item["status"] == "unknown"]
+    return {
+        "generated_at": iso(moment),
+        "schema": 1,
+        "summary": {
+            "agents": len(agents),
+            "auto_total": len(autotasks),
+            "auto_ok": sum(1 for item in autotasks if item["status"] == "ok"),
+            "auto_attention": len(attention),
+            "auto_unknown": len(unknown),
+            "open_tasks": len(open_tasks),
+            "events_7d": events_7d,
+        },
+        "agents": agents,
+        "autotasks": autotasks,
+    }
+
+
+def render_table(report: dict) -> str:
+    summary = report["summary"]
+    flags = " · ".join(part for part in (
+        f"внимание: {summary['auto_attention']}" if summary.get("auto_attention") else "",
+        f"нет данных: {summary.get('auto_unknown', 0)}" if summary.get("auto_unknown") else "",
+    ) if part) or "все в норме"
+    lines = [f"агентов: {summary['agents']} · "
+             f"автодействий: {summary['auto_total']} ({flags})", ""]
+    for agent in report["agents"]:
+        lines.append(f"{agent['name']:<12} {agent['role'][:52]}")
+        lines.append(f"  задачи: {agent['tasks']['total']} · навыки: {len(agent['skills'])}"
+                     f" · знания: {len(agent['knowledge'])} · события: {len(agent['history'])}")
+    lines.append("")
+    for item in report["autotasks"]:
+        lines.append(f"{item['status_label']:<10} {item['name']:<22} {item['agent_name']:<12}"
+                     f" {item['when_text']} · последний: {item['last_run'] or '—'}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 — консоль может не поддерживать reconfigure
+        pass
+    parser = argparse.ArgumentParser(description="Агенты, навыки и автодействия для панели")
+    parser.add_argument("--json", action="store_true", help="вывести JSON вместо таблицы")
+    parser.add_argument("--out", default=None,
+                        help="записать JSON в файл (например, storage/agents.json)")
+    args = parser.parse_args(argv)
+    report = build()
+    if args.out:
+        target = Path(args.out)
+        if not target.is_absolute():
+            target = HUB / target
+        hubio.write_json_atomic(target, report)
+    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else render_table(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

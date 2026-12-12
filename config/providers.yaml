@@ -1,0 +1,94 @@
+# Реестр провайдеров для выбора модели.
+#
+# Провайдер — источник моделей и денег: подписка, API-ключ, агрегатор, локально.
+# Реестр читает tools/catalog.py; добавление провайдера — правка этого файла и
+# тонкого адаптера, а не кода выбора.
+#
+# Поля:
+#   kind      — cli | api | aggregator | local
+#   billing   — plan | api | free | prepaid
+#   level_cap — максимальный уровень данных; L2+ наружу не уходит
+#   dlp       — gateway (через локальный шлюз) | direct (мимо шлюза)
+#   status    — active | pending-verification | pending-plan | check-noninteractive
+#   catalog_source — откуда берётся список моделей и цены
+#   limits_source  — где лежит живой остаток/окна
+#
+# Статус не active означает: модели провайдера в автовыбор не попадают, пока
+# владелец не подтвердит доступ, лимиты и уровень. Цены — config/prices.yaml,
+# не дублируются здесь.
+
+version: 1
+updated: 2026-12-11
+
+providers:
+  openai-codex:
+    kind: cli
+    billing: plan
+    level_cap: L1
+    dlp: direct
+    status: active
+    catalog_source: codex debug models
+    limits_source: storage/balances.json (codex-plan, оба окна)
+    checked_at: 2026-12-06
+    sources: [https://learn.chatgpt.com/docs/developer-commands?surface=cli, https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits]
+    note: Codex CLI по подписке ChatGPT; модель передаётся явно через -m. API-ключ — отдельный маршрут codex-api и отдельный биллинг, не включать автоматически.
+
+  deepseek-account:
+    kind: api
+    billing: api
+    level_cap: L1
+    dlp: gateway
+    status: active
+    catalog_source: config/models.yaml (GET /models, сверено 2026-11-29)
+    limits_source: storage/balances.json (deepseek), storage/budget.json
+    checked_at: 2026-11-29
+    sources: [https://api-docs.deepseek.com/quick_start/pricing]
+    note: API-ключ, деньги не сгорают; цена в config/prices.yaml.
+
+  opencode:
+    kind: cli
+    billing: free
+    level_cap: L0
+    dlp: direct
+    status: active
+    catalog_source: opencode models
+    limits_source: нет (бесплатный тир, SLA нет)
+    checked_at: 2026-11-29
+    sources: [https://opencode.ai]
+    note: Только L0; бесплатные тиры не включать в утверждённые L1.
+
+  zai:
+    kind: api
+    billing: plan
+    level_cap: L1
+    dlp: gateway
+    status: pending-plan
+    catalog_source: config/models.yaml (coding-эндпоинт)
+    limits_source: storage/balances.json (zai)
+    checked_at: 2026-11-29
+    sources: [https://z.ai/blog, https://api.z.ai]
+    note: Z.ai Coding Plan не оплачен (zai_enabled false); ключ авторизуется, но ресурс-пакета нет. После оплаты — status active, zai_enabled true, вернуть в approved_providers (routes.yaml) и сверить имена моделей. До пополнения в approved_providers не включать.
+
+  polza:
+    kind: aggregator
+    billing: prepaid
+    level_cap: L1
+    dlp: direct
+    status: active
+    catalog_source: Polza.AI API /v1/models (374 модели на момент проверки)
+    limits_source: storage/balances.json (polza, рублёвый кошелёк)
+    checked_at: 2026-12-11
+    sources: [https://polza.ai, https://polza.ai/api/v2/balance, https://polza.ai/api/v1/models]
+    note: Ключ проверен (374 модели). Утверждён для L1 и подключён к исполнению маршрутами polza/polza-sol через tools/worker_http.py — как Codex и OpenCode, мимо DLP-шлюза, поэтому только L1. Цен в списке моделей нет; имя модели фиксируется из ответа.
+
+  zcode:
+    kind: cli
+    billing: plan
+    level_cap: L1
+    dlp: direct
+    status: check-noninteractive
+    catalog_source: ZCode (каталог моделей Z.ai)
+    limits_source: tools/zcodecli.py — остаток плана из лога приложения ~/.zcode/v2/logs и журнал запросов ~/.zcode/cli/db/db.sqlite (storage/balances.json, zcode-plan)
+    checked_at: 2026-12-12
+    sources: [https://z.ai]
+    note: "Клиент Z.ai с подпиской на плане. Ядро CLI resources/glm/zcode.cjs умеет -p/--cwd/--mode, но одиночный запуск отвечает «Select a model»: подписочный провайдер получает авторизацию от работающего приложения ZCode, а вход zcode login zai требует хранилища учётных данных Windows. Остаток плана хаб берёт из ответа billing/balance в логе приложения (подарочные токены выходных действуют только внутри ZCode — эндпоинт подписки zcode.z.ai/api/v1/zcode-plan/anthropic по входу в аккаунт, не по API-ключу). Проверка: CLI не стартует в консоли — ищет zcode-builtin.json по путям resources/glm/provider и C:/config/provider, файл лежит в resources/config/provider; после обхода переменными окружения — снова «Select a model», подписочных провайдеров в CLI-каталоге нет. Делегирование через CLI невозможно; возможный путь — клиент zcode app-server (stdio) отдельной задачей."

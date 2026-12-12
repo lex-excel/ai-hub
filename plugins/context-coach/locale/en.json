@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Context coach",
+    "description": "Nudges the chat when the context reaches a threshold and a new chat with a handoff prompt is due"
+  }
+}

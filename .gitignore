@@ -1,0 +1,48 @@
+# Секреты и окружение — никогда не в Git
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# Runtime-состояние: журналы аудита, соль токенизации, локальные артефакты
+storage/
+backups/
+*.log
+*.db
+# Прогоны delegate и черновики: только локально (T-0131, T-0151)
+artifacts/
+tmp/
+.tmp/
+
+# Редакторы и локальные утилиты
+.obsidian/
+node_modules/
+
+# Локальные конфиги агентов ZCode (абсолютные пути этого ПК) — D-015
+.zcode/
+
+# Личный слой (T-0175): задачи, планы, знания и экземпляры проектов живут только
+# на устройстве и в Git не попадают. В репозитории остаются шаблоны и README.
+tasks/*
+!tasks/_TEMPLATE.md
+!tasks/README.md
+plans/*
+!plans/_TEMPLATE.md
+!plans/README.md
+knowledge/*
+!knowledge/INDEX.md
+projects/*
+!projects/_TEMPLATE/
+!projects/_TEMPLATE/**
+!projects/README.md
+
+# Сборка ИИ-офиса: пересобирается локально (npm run build) — в Git не входит
+integrations/habblaud/app/dist/
+
+# Конфиги этого устройства (T-0175): бренд, карта резервного копирования,
+# подписки и недельный лимит — личный слой. В репозитории только образцы
+# *.example.*; рабочие файлы создаёт установщик, мастер или своя правка.
+config/branding.json
+config/backup.json
+config/subscriptions.yaml
+config/budget.yaml

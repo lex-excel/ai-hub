@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Work panel",
+    "description": "API balances, Codex subscription limits, payment dates, the latest AI-Hub tasks and plans, open plans and spend analytics by task, API and model.",
+    "detail": "docs/DETAIL.md"
+  }
+}

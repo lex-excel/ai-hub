@@ -1,0 +1,5 @@
+# Единые переводы строк между Windows/Linux/macOS — важно для переносимости
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf

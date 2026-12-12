@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Dashboard alerts",
+    "description": "Collects blocked, failed and stale tasks and spending signals for the dashboard."
+  }
+}

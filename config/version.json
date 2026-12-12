@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "repo": "lex-excel/ai-hub",
+  "channel": "stable",
+  "api": "https://api.github.com",
+  "check_interval_hours": 6,
+  "version": "0.2.0"
+}

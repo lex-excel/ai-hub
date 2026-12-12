@@ -1,0 +1,17 @@
+{
+  "name": "Agents — ИИ-офис AI-Hub",
+  "short_name": "Agents",
+  "description": "ИИ-офис: кто работает, кто ждёт вашего ответа и что сделано.",
+  "lang": "ru",
+  "start_url": "/?app=1",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f1b28",
+  "theme_color": "#0474bc",
+  "icons": [
+    { "src": "/assets/brand/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/brand/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}
