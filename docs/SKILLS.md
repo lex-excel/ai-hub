@@ -44,8 +44,8 @@ agents: [conductor, analyst]
 показывает навык у тех агентов, чьи id перечислены, а не только по совпадению
 слов. Поле необязательное: навык без него остаётся в реестре и находится
 поиском, но в карточке агента не отображается. Значения — стабильные id из
-`agents/office.json` (`conductor`, `analyst`, `developer`, `technician`,
-`auditor`, `model-watch`, `backup`).
+`agents/office.json`. В frontmatter всегда используй ID (например,
+`creative-producer` для Креатора), а не отображаемое имя.
 
 ## Команды
 
@@ -126,6 +126,8 @@ python tools/skills.py discover "office docx" --limit 5 --json
 5. Если навык описывает новую процедуру — добавь ссылку в `docs/WORKFLOW.md`.
 
 Полная методика — `skills/skill-authoring/SKILL.md`.
+
+[Прикладные переносимые навыки и практики Claude/Codex](PORTABLE_SKILLS.md) — рецепты, локальные пробы и проверка без привязки к клиенту.
 
 ## Что взято из Hermes, а что нет
 

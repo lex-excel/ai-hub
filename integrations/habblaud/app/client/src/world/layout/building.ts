@@ -5,7 +5,7 @@ import { BLOCKED, FREE, SEAT, WalkGrid } from '../path/grid';
 import { furnitureBlocks, furnitureIsSeat } from './builder';
 import { layoutCafe, layoutLounge, layoutReception } from './core';
 import { layoutCorridor } from './corridor';
-import { layoutDirectors, layoutMeeting, PARKING, WEST_ENTRANCE } from './executive';
+import { layoutDirectors, PARKING, WEST_ENTRANCE } from './executive';
 import { buildingRect } from './geometry';
 import type { AreaLayout, SpotDef, TileRect } from './types';
 import { SMOKE_GRID_W, smokePaint, smokeSpots } from '../smoke/zone';
@@ -24,7 +24,7 @@ let coreCache: AreaLayout[] | null = null;
 
 /** Áreas fixas do núcleo (calculadas uma vez). */
 export function coreAreas(): AreaLayout[] {
-  return (coreCache ??= [layoutReception(), layoutDirectors(), layoutMeeting(), layoutCafe(), layoutLounge()]);
+  return (coreCache ??= [layoutReception(), layoutDirectors(), layoutCafe(), layoutLounge()]);
 }
 
 /** Marca na grade as células caminháveis de uma área, os bloqueios e os assentos. */

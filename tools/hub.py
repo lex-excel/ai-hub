@@ -607,7 +607,13 @@ def cmd_task_launch(a):
             sys.exit("Запуск доступен для согласованной карточки в очереди.")
         if meta.get("assignee") != "codex" or meta.get("level") not in {"L0", "L1"}:
             sys.exit("Для этого запуска назначьте Codex и проверьте допустимость данных L0–L1.")
-        project = check_project(meta.get("project", ""))
+        check_project(meta.get("project", ""))
+        import catalog
+        import dispatch
+
+        launch = dispatch.build_brief(a.task_id, effort=a.effort, effort_reason=a.effort_reason)["launch"]
+        if not launch["allow"] or launch["route"] != "standard":
+            sys.exit("Запуск Codex остановлен. " + ". ".join(launch["blockers"] or [launch["why"]]))
         codex = codexbin.find_codex()
         if not codex:
             sys.exit("Codex CLI не найден.")
@@ -622,7 +628,8 @@ def cmd_task_launch(a):
                 note="запуск отдельной сессии codex", new_status="RUNNING")
     try:
         with tempfile.TemporaryDirectory(prefix="ai-hub-codex-") as session_dir:
-            command = [codex, "--cd", session_dir]
+            command = [codex, "--cd", session_dir,
+                       *catalog.codex_args(launch["model"], launch["effort"])]
             if a.no_daemon:
                 command.append("--no-daemon")
             result = subprocess.run([*command, prompt], cwd=session_dir, check=False)
@@ -1863,6 +1870,8 @@ def main():
 
     launch = ts.add_parser("launch", help="запустить отдельную сессию Codex для задачи L0–L1")
     launch.add_argument("task_id")
+    launch.add_argument("--effort", choices=("low", "medium", "high"))
+    launch.add_argument("--effort-reason", default="")
     launch.add_argument("--no-daemon", action="store_true", help="работать без фонового сервера Codex")
     launch.set_defaults(func=cmd_task_launch)
 

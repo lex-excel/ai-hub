@@ -694,6 +694,7 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
         startedAt: Date.now(), status: state.status, permanent: true });
       created = true;
     }
+    office.refreshHubRoleLabel(id, profile.name, profile.role);
     // Сохранённая история восстанавливается в новом процессе до текущей работы.
     if (created) {
       for (const entry of history.list(profile.id)) {

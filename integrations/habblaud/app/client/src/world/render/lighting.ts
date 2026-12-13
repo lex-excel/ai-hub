@@ -254,7 +254,7 @@ export class Lighting {
   /** Áreas comuns e salas da diretoria usam luz por presença. Recepção e corredor ficam sempre acesos. */
   private presenceLit(vis: AreaVis): boolean {
     const kind = vis.layout.kind;
-    return kind === 'cafe' || kind === 'lounge' || kind === 'directors' || kind === 'meeting';
+    return kind === 'cafe' || kind === 'lounge' || kind === 'directors';
   }
 
   private someoneIn(r: { x: number; y: number; w: number; h: number }): boolean {

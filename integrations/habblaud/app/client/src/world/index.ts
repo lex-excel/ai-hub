@@ -20,7 +20,7 @@ import { Sim, type VisitLight } from './sim/sim';
 import { NO_INTENT, VISITOR_ID, visitorInfo, type VisitorIntent } from './sim/visitor';
 import { SoundCues } from './sound-cues';
 import { SMOKE_TILES } from './smoke/zone';
-import { MEETING_ID, PARKING } from './layout/executive';
+import { DIRECTORS_ID, PARKING } from './layout/executive';
 import { isHubTaskCharacter } from './sim/behavior';
 import { KINDS } from './social/gathering';
 
@@ -213,8 +213,8 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
         targets.set(ch.id, { name: tr(KINDS[ch.gathering.kind].label), agentId: ch.id, priority: 4 });
       }
     }
-    if (sim.executive.report && !targets.has(MEETING_ID)) {
-      targets.set(MEETING_ID, { name: 'Встреча с гостями', roomId: MEETING_ID, agentId: '', priority: 0 });
+    if (sim.executive.report && !targets.has(DIRECTORS_ID)) {
+      targets.set(DIRECTORS_ID, { name: 'Встреча в кабинете директоров', roomId: DIRECTORS_ID, agentId: '', priority: 0 });
     }
     const ordered = [...targets].sort(([, a], [, b]) => a.priority - b.priority);
     if (!ordered.length) return;

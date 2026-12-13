@@ -38,7 +38,8 @@ def decide(*, task: str, task_type: str, level: str,
            routes_config: dict | None = None,
            policy: dict | None = None,
            budget_state: Path | None = None,
-           budget_cap: float | None = None) -> dict:
+           budget_cap: float | None = None,
+           launch: bool = False, budget_report: dict | None = None) -> dict:
     reasons: list[str] = []
     result = {
         "task": task,
@@ -64,7 +65,7 @@ def decide(*, task: str, task_type: str, level: str,
     # 2. Маршрут: уровень, поставщик, ресурс Codex.
     route_decision = route_tool.decide(task_type, level, codex_used=codex_used,
                                        codex_quota=codex_quota, weight=weight,
-                                       config=routes_config)
+                                       config=routes_config, launch=launch)
     result["route"] = route_decision
     if not route_decision["allow"]:
         reasons.append("маршрут: " + route_decision["reason"])
@@ -73,7 +74,7 @@ def decide(*, task: str, task_type: str, level: str,
     if money is not None:
         check = budget_tool.check(money,
                                   path=budget_state or budget_tool.STATE,
-                                  cap=budget_cap)
+                                  cap=budget_cap, aggregate=launch, report=budget_report)
         result["budget"] = check
         if not check["allow"]:
             reasons.append("бюджет: " + check["reason"])

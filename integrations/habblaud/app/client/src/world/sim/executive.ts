@@ -1,7 +1,7 @@
 import type { AgentInfo } from '../../../../shared/types';
 import type { Appearance, ArtModule, Dir, HeldItem, Pose } from '../../art/api';
 import { TILE } from '../constants';
-import { DIRECTORS_ID, MEETING_ID, OFFICE_DOOR, PARKING, RECEPTION_GUEST, WEST_ENTRANCE } from '../layout/executive';
+import { DIRECTORS_ID, OFFICE_DOOR, PARKING, RECEPTION_GUEST, WEST_ENTRANCE } from '../layout/executive';
 import { RECEPTION_ID } from '../layout/core';
 import type { SpotDef } from '../layout/types';
 import { DESK_DISCUSSIONS, MEETING_AGENDAS, type Agenda, type Discussion, type OfficeScene } from './staff-scenes';
@@ -18,6 +18,9 @@ import {
 import { Character } from './character';
 import { ORCHESTRATOR_SCALE } from './orchestrator';
 import type { Sim } from './sim';
+
+declare const __LOCAL_OFFICE_CAST__: Partial<Record<'lead' | 'director' | 'reception', string>>;
+const displayNames = typeof __LOCAL_OFFICE_CAST__ === 'undefined' ? {} : __LOCAL_OFFICE_CAST__;
 
 type Point = { x: number; y: number };
 type Director = 0 | 1;
@@ -72,7 +75,7 @@ function makePerson(art: ArtModule, key: string, name: string, role: string,
 export class ExecutiveOffice {
   readonly cast = new Map<string, Character>();
   readonly directors: readonly [Character, Character];
-  readonly maxim: Character;
+  readonly receptionist: Character;
   readonly vehicles: ExecutiveVehicle[] = [
     { bay: 0, state: 'away', since: 0, color: '#191e28', suv: true },
     { bay: 1, state: 'away', since: 0, color: '#191e28', suv: true },
@@ -97,31 +100,31 @@ export class ExecutiveOffice {
 
   constructor(private readonly art: ArtModule, private readonly sim: Sim, private readonly rng = Math.random) {
     this.directors = [
-      makePerson(art, 'petr', 'Пётр', 'Директор · Оркестратор', 'm', 1878, {
+      makePerson(art, 'lead', displayNames.lead ?? 'Директор-оркестратор', 'Директор · Оркестратор', 'm', 1878, {
         skin: '#f7dcc4', hair: '#a97b52', eyes: '#3f7fbf', hairStyle: 'side_part', facialHair: 'none',
         topStyle: 'shirt_tie', top: '#232936', topAccent: '#8f2f3f',
         bottom: '#252a34', shoes: '#161a21', accessory: 'none', lanyard: '#d2a94f',
       }, DIRECTORS_ID, true),
-      makePerson(art, 'olga', 'Ольга', 'Директор', 'f', 4181, {
+      makePerson(art, 'director', displayNames.director ?? 'Директор', 'Директор', 'f', 4181, {
         skin: '#f3d3bb', hair: '#6b4a35', eyes: '#4b6b52', hairStyle: 'bob', facialHair: 'none',
         topStyle: 'jacket', top: '#4a5a6a', topAccent: '#d9c9b6',
         bottom: '#3a3f47', bottomStyle: 'skirt', accessory: 'earrings', accessoryColor: '#c9a76a', lanyard: null,
       }, DIRECTORS_ID, true),
     ];
-    this.maxim = makePerson(art, 'maxim', 'Максим', 'Помощник', 'm', 9397, {
+    this.receptionist = makePerson(art, 'reception', displayNames.reception ?? 'Ресепшен', 'Помощник', 'm', 9397, {
       skin: '#ffddc2', hair: '#8a5a33', eyes: '#4b7f5a', hairStyle: 'spiky', facialHair: 'none',
       topStyle: 'hoodie', top: '#e2a23f', topAccent: '#5b7fa6',
       bottom: '#4b6b8a', bottomStyle: 'pants', shoes: '#3b3b3b', accessory: 'none', lanyard: null,
     }, RECEPTION_ID, true);
     // Прежний состав личного офиса: директор крупнее всех, помощник — ребёнок.
     this.directors[0].visualScale = ORCHESTRATOR_SCALE;
-    this.maxim.visualScale = ASSISTANT_SCALE;
-    for (const ch of [...this.directors, this.maxim]) this.cast.set(ch.id, ch);
+    this.receptionist.visualScale = ASSISTANT_SCALE;
+    for (const ch of [...this.directors, this.receptionist]) this.cast.set(ch.id, ch);
     for (const ch of this.directors) ch.inside = true;
     const desk = this.spots('reception')[0];
-    this.maxim.placeAtTile(desk.tx, desk.ty);
-    this.maxim.dir = 'down';
-    this.maxim.setPose('read', 'papers');
+    this.receptionist.placeAtTile(desk.tx, desk.ty);
+    this.receptionist.dir = 'down';
+    this.receptionist.setPose('read', 'papers');
     this.timeline = this.day();
   }
 
@@ -257,8 +260,8 @@ export class ExecutiveOffice {
 
   private reception(): void {
     const spot = this.spots('reception')[0];
-    this.go(this.maxim, { x: spot.tx, y: spot.ty }, 'down', 'papers');
-    this.maxim.queue.push({ t: 'do', fn: () => this.maxim.setPose('read', 'papers') });
+    this.go(this.receptionist, { x: spot.tx, y: spot.ty }, 'down', 'papers');
+    this.receptionist.queue.push({ t: 'do', fn: () => this.receptionist.setPose('read', 'papers') });
   }
 
   private drive(bay: number, state: VehicleState): void {
@@ -283,7 +286,7 @@ export class ExecutiveOffice {
     }
     yield 0;
     for (const index of group) this.home(index);
-    this.speak(this.maxim, group.length === 2 ? 'Доброе утро! Папки уже на столах.' : 'С возвращением! Передам новые документы.', 'talk', 'papers', 'down');
+    this.speak(this.receptionist, group.length === 2 ? 'Доброе утро! Папки уже на столах.' : 'С возвращением! Передам новые документы.', 'talk', 'papers', 'down');
     yield 450;
   }
 
@@ -317,17 +320,17 @@ export class ExecutiveOffice {
   }
 
   private *rounds(): Scene {
-    const petr = this.directors[0];
+    const lead = this.directors[0];
     this.roundsActive = true;
     this.sim.directorRecall();
     yield* this.leaveOffice([0]);
-    const stops = this.sim.directorStops(petr);
+    const stops = this.sim.directorStops(lead);
     for (let i = 0; i < Math.min(2, stops.length); i++) {
       const { colleague, point, dir } = stops[(this.nextRoom + i) % stops.length];
       const [line, answer] = JOKES[this.joke++ % JOKES.length];
-      this.go(petr, point, dir);
+      this.go(lead, point, dir);
       yield 0;
-      this.speak(petr, line);
+      this.speak(lead, line);
       yield 1400;
       if (colleague?.mode === 'idle' && !colleague.officeScene && !colleague.leaving && Math.abs(colleague.tx - point.x) + Math.abs(colleague.ty - point.y) <= 3) {
         this.say(colleague, answer);
@@ -355,9 +358,9 @@ export class ExecutiveOffice {
     ];
     this.speak(olga, subjects[Math.floor(this.rng() * subjects.length)], 'read', 'papers');
     const colleague = this.sim.directorSummon(deskSide);
-    this.go(this.maxim, { x: other.tx, y: other.ty }, 'up', 'papers');
+    this.go(this.receptionist, { x: other.tx, y: other.ty }, 'up', 'papers');
     yield 0;
-    this.speak(this.maxim, 'Принёс последнюю версию отчёта.', 'talk', 'papers', 'up');
+    this.speak(this.receptionist, 'Принёс последнюю версию отчёта.', 'talk', 'papers', 'up');
     if (colleague && colleague.mode === 'idle' && colleague.tx === deskSide.tx && colleague.ty === deskSide.ty) {
       this.say(colleague, 'Открыл детали. Вот где накопилась очередь.');
     }
@@ -369,7 +372,7 @@ export class ExecutiveOffice {
   private *staffMeeting(): Scene {
     const agenda = MEETING_AGENDAS[this.nextAgenda % MEETING_AGENDAS.length];
     const room = this.sim.spots.group('meeting');
-    const discussion = this.discussion({ kind: 'meeting', title: agenda.title, roomId: MEETING_ID }, agenda, room, agenda.screen);
+    const discussion = this.discussion({ kind: 'meeting', title: agenda.title, roomId: DIRECTORS_ID }, agenda, room, agenda.screen);
     const first = discussion.next();
     if (first.done) return;
     this.nextAgenda++;
@@ -420,7 +423,7 @@ export class ExecutiveOffice {
       const guest = GUESTS[index];
       const ch = makePerson(this.art, 'guest-' + index, guest.name, guest.role, guest.look, 673 + index * 17, {
         topStyle: 'jacket', top: guest.top, topAccent: '#e7e2cf', lanyard: '#6291a8',
-      }, MEETING_ID);
+      }, DIRECTORS_ID);
       ch.inside = true;
       this.cast.set(ch.id, ch);
       return ch;
@@ -432,7 +435,7 @@ export class ExecutiveOffice {
     yield 0;
     for (const [i, ch] of visitors.entries()) this.go(ch, RECEPTION_GUEST[i], 'up');
     yield 0;
-    this.speak(this.maxim, 'Здравствуйте! Вас уже ждут. Переговорная справа от кабинета.', 'talk', 'papers', 'down');
+    this.speak(this.receptionist, 'Здравствуйте! Вас уже ждут. Проходите в кабинет директоров, к экрану.', 'talk', 'papers', 'down');
     this.speak(visitors[0], 'Спасибо, мы привезли материалы к встрече.', 'talk', 'papers', 'up');
     yield 200;
     yield* this.leaveOffice(host);
@@ -453,7 +456,7 @@ export class ExecutiveOffice {
     if (host.includes(0)) this.speak(this.directors[0], report === 'prototype'
       ? 'Прототипу уже можно давать имя. Голосуем после кофе!'
       : 'Договорились. Кофе оставим за рамками протокола.', 'talk');
-    this.speak(this.maxim, 'Зафиксировал договорённости и срок следующей встречи.', 'read', 'papers', 'down');
+    this.speak(this.receptionist, 'Зафиксировал договорённости и срок следующей встречи.', 'read', 'papers', 'down');
     yield 750;
     this.report = null;
     for (const index of host) this.home(index);

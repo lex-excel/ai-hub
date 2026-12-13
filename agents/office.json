@@ -42,6 +42,21 @@
     ]
   },
   {
+    "id": "creative-producer",
+    "name": "Креатор",
+    "profile": "creative-producer.md",
+    "source": "role",
+    "room": "work",
+    "role": "Отвечает за видео, презентации и визуальные материалы",
+    "activation": "stage",
+    "when": "Подключай по карточке для сценария, монтажа, веб-дизайна, слайдов, фото, обложек и оформления соцсетей.",
+    "types": [
+      "plan",
+      "summary",
+      "code-change"
+    ]
+  },
+  {
     "id": "technician",
     "name": "Техник",
     "profile": "technician.md",

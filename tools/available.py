@@ -147,6 +147,10 @@ def provider_entry(name: str, spec: dict, *, env: set[str],
         if name == "openai-codex":
             state = codex or {}
             sub = state.get("subscription") or {}
+            if sub.get("error"):
+                entry["reason"] = sub["error"]
+                entry["action"] = "сверить подтверждённую дату оплаты Codex"
+                return entry
             if sub.get("expired"):
                 entry["reason"] = f"подписка Codex истекла {sub.get('paid_until')}"
                 entry["action"] = "продлить подписку или перевести правки кода на другой маршрут"
@@ -270,6 +274,7 @@ def route_map(**kwargs) -> dict[str, dict]:
 
 def snapshot(*, level: str = "L1", env_path: Path = ENV_FILE,
              providers_path: Path = PROVIDERS, routes_path: Path = ROUTES,
+             subscriptions_path: Path | None = None,
              balances_path: Path = BALANCES, today: date | None = None,
              now: datetime | None = None, cli=_default_cli) -> dict:
     """Снимок доступности: провайдеры, маршруты и сводка."""
@@ -284,7 +289,7 @@ def snapshot(*, level: str = "L1", env_path: Path = ENV_FILE,
         routes_config = {"routes": {}, "approved_providers": [], "codex_paid_until": None}
 
     moment = today or date.today()
-    subscription = route_tool.subscription_state(routes_config.get("codex_paid_until"), moment)
+    subscription = route_tool.codex_subscription(routes_config, today, path=subscriptions_path)
     try:
         window = route_tool.codex_status(Path(balances_path), now=now)
     except (route_tool.RoutesError, OSError):

@@ -5,7 +5,7 @@ when: [провести задачу целиком, замкнутый конт
 tags: [orchestration, workflow, acceptance]
 level: L2
 cost: free
-agents: [conductor, orchestrator]
+agents: [conductor]
 ---
 
 # Навык: замкнутый контур на одной карточке (Фаза 1)
@@ -16,7 +16,7 @@ agents: [conductor, orchestrator]
 ## Когда применять
 
 Когда поручение нужно провести целиком в одной карточке T-XXXX и результат
-должен быть проверяемым, а не «на слово». Роль — [agents/orchestrator.md](../../agents/orchestrator.md).
+должен быть проверяемым, а не «на слово». Режим ведущей сессии — [agents/orchestrator.md](../../agents/orchestrator.md).
 
 ## Шаги
 

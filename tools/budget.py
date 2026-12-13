@@ -180,16 +180,42 @@ def _amounts(state: dict) -> tuple[Decimal, Decimal]:
 
 
 def check(amount: float, *, path: Path = STATE, cap: float | None = None,
-          moment: datetime | None = None) -> dict:
-    limit = cap if cap is not None else load_cap()
+          moment: datetime | None = None, aggregate: bool = False,
+          report: dict | None = None) -> dict:
+    limit = cap
     try:
+        limit = cap if cap is not None else load_cap()
         if not math.isfinite(amount) or amount < 0 or not math.isfinite(limit) or limit < 0:
             raise BudgetError("сумма и лимит должны быть конечными неотрицательными числами")
-        state = load_state(path, moment)
+        now = to_msk(moment)
+        state = load_state(path, now)
         spent, reserved = _amounts(state)
+        if aggregate:
+            import economy
+
+            if report is None:
+                try:
+                    report = economy.snapshot(now=now)
+                except (economy.EconomyError, OSError) as error:
+                    raise BudgetError("снимок расходов недоступен") from error
+            observed = (report.get("control") or {}).get("budget") or {}
+            amount_seen = observed.get("spent_rub")
+            start, _ = week_bounds(now)
+            if (not observed.get("spend_fresh") or observed.get("unknown_prices")
+                    or observed.get("week_start") != start.date().isoformat()
+                    or type(amount_seen) not in (int, float)
+                    or not math.isfinite(amount_seen) or amount_seen < 0):
+                raise BudgetError("нужен свежий полный снимок расходов за текущую неделю МСК")
+            # spend.py собирает DSH, Codex и ZCode. Прямые API-прогоны delegate
+            # идут отдельным журналом. Сверенную запись можно связать со сводкой.
+            separate, _ = _amounts({"entries": [entry for entry in state["entries"]
+                                               if entry.get("included_in_spend") is not True]})
+            spent = Decimal(str(amount_seen)) + separate
+            _, pending = _amounts({"entries": state.get("archive") or []})
+            reserved += pending
         used = float(spent + reserved)
         allow = spent + reserved + Decimal(str(amount)) <= Decimal(str(limit))
-    except (ArithmeticError, BudgetError, TypeError, ValueError) as error:
+    except (ArithmeticError, BudgetError, OSError, TypeError, ValueError) as error:
         return {"allow": False, "reason": str(error), "cap": limit, "used": None, "amount": amount}
     return {
         "allow": allow,
@@ -198,17 +224,19 @@ def check(amount: float, *, path: Path = STATE, cap: float | None = None,
         "cap": limit,
         "used": used,
         "amount": amount,
+        "left": float(Decimal(str(limit)) - spent - reserved),
         "week": state["week"],
     }
 
 
 def reserve(amount: float, task: str, note: str = "", *, path: Path = STATE,
             cap: float | None = None, moment: datetime | None = None,
-            part_id: str = "", run_id: str = "") -> dict:
+            part_id: str = "", run_id: str = "", aggregate: bool = False) -> dict:
     try:
         with budget_lock(path):
             now = to_msk(moment)
-            verdict = check(amount, path=path, cap=cap, moment=now)
+            verdict = check(amount, path=path, cap=None if aggregate else cap,
+                            moment=now, aggregate=aggregate)
             if not verdict["allow"]:
                 return verdict
             state = load_state(path, now)
@@ -233,7 +261,7 @@ def reserve(amount: float, task: str, note: str = "", *, path: Path = STATE,
 
 
 def settle(entry_id: str, actual: float, *, path: Path = STATE,
-           moment: datetime | None = None) -> dict:
+           moment: datetime | None = None, included_in_spend: bool = False) -> dict:
     if not math.isfinite(actual) or actual < 0:
         return {"allow": False, "reason": "расход должен быть конечным неотрицательным числом"}
     try:
@@ -246,6 +274,8 @@ def settle(entry_id: str, actual: float, *, path: Path = STATE,
                     return {"allow": False, "reason": f"запись {entry_id} уже закрыта"}
                 entry["status"] = "spent"
                 entry["actual"] = float(actual)
+                if included_in_spend:
+                    entry["included_in_spend"] = True
                 entry["settled_at"] = datetime.now(timezone.utc).isoformat()
                 save_state(state, path)
                 return {"allow": True, "reason": "расход зафиксирован", "entry": entry,
@@ -269,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     settle_cmd = sub.add_parser("settle")
     settle_cmd.add_argument("--id", required=True)
     settle_cmd.add_argument("--actual", type=float, required=True)
+    settle_cmd.add_argument("--included-in-spend", action="store_true",
+                            help="расход уже подтверждён строкой недельной сводки spend.py")
     for command in (check_cmd, reserve_cmd, settle_cmd):
         command.add_argument("--state", default=None)
 
@@ -282,11 +314,11 @@ def main(argv: list[str] | None = None) -> int:
                               "totals": totals(state)}, ensure_ascii=False))
             return 0
         if args.command == "check":
-            verdict = check(args.amount, path=path)
+            verdict = check(args.amount, path=path, aggregate=True)
         elif args.command == "reserve":
-            verdict = reserve(args.amount, args.task, args.note, path=path)
+            verdict = reserve(args.amount, args.task, args.note, path=path, aggregate=True)
         else:
-            verdict = settle(args.id, args.actual, path=path)
+            verdict = settle(args.id, args.actual, path=path, included_in_spend=args.included_in_spend)
     except BudgetError as error:
         print(json.dumps({"allow": False, "reason": str(error)}, ensure_ascii=False))
         return 3

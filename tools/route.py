@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 HUB = Path(__file__).resolve().parent.parent
 ROUTES = HUB / "config" / "routes.yaml"
+SUBSCRIPTIONS = HUB / "config" / "subscriptions.yaml"
 
 CLOUD = "cloud"
 LOCAL = "local"
@@ -201,7 +203,7 @@ def codex_status(balances_path: Path, now: datetime | None = None, *,
             stamp = stamp.replace(tzinfo=timezone.utc)
         age = int(round((moment - stamp).total_seconds() / 60))
         status["age_minutes"] = age
-        status["stale"] = age > int(stale_minutes)
+        status["stale"] = age < -1 or age > int(stale_minutes)
     status["stale"] = status["stale"] or stamp is None
 
     windows = fresh_windows(source.get("windows") or [], moment)
@@ -283,6 +285,48 @@ def subscription_state(paid_until: str | None, today: date | None = None) -> dic
     }
 
 
+def codex_subscription(config: dict, today: date | None = None, *,
+                       path: Path | None = None) -> dict:
+    """Срок доступа, подтверждённый локальной записью об оплате."""
+    from balances import parse_subscriptions
+
+    moment = today or datetime.now(timezone(timedelta(hours=3))).date()
+    path = path if path is not None else SUBSCRIPTIONS
+    dates = [config.get("codex_paid_until")]
+    try:
+        rows = parse_subscriptions(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        rows = []
+    except (OSError, UnicodeError):
+        return {"paid_until": None, "expired": False, "error": "срок Codex не читается"}
+    dates.extend(row.get("paid_until") for row in rows
+                 if str(row.get("provider") or "").lower() in ("openai", "openai-codex", "codex"))
+    values = {str(value).strip() for value in dates if value}
+    for value in values:
+        if not subscription_state(value, moment)["paid_until"]:
+            return {"paid_until": None, "expired": False, "error": "некорректная дата оплаты Codex"}
+    if len(values) != 1:
+        error = "конфликт дат оплаты Codex" if values else "срок оплаты Codex неизвестен"
+        return {"paid_until": None, "expired": False, "error": error}
+    return subscription_state(values.pop(), moment)
+
+
+def launch_config(config: dict, task_type: str, name: str) -> dict:
+    """Правило типа для выбранного маршрута, включая явно указанный резерв."""
+    rule = config["types"].get(task_type) or {}
+    spec = config["routes"].get(name) or {}
+    sharing = rule.get("provider") == spec.get("provider")
+    same_model = spec.get("model", "").split("/")[-1] == rule.get("model")
+    preferred = sharing and (same_model or (name == "standard" and rule.get("executor") == "codex"))
+    if (not rule or not spec or rule.get("executor") not in ("codex", "model")
+            or not (preferred or name == rule.get("fallback") or name in (rule.get("alternatives") or []))):
+        raise RoutesError(f"маршрут {name} не предусмотрен для типа {task_type}")
+    return {**config, "types": {**config["types"], task_type: {
+        **rule, "executor": "codex" if name == "standard" else "model",
+        "provider": spec["provider"], "billing": spec["billing"], "model": spec["model"],
+    }}}
+
+
 def decide(
     task_type: str,
     level: str,
@@ -293,6 +337,7 @@ def decide(
     gate_module=None,
     config: dict | None = None,
     today: date | None = None,
+    launch: bool = False,
 ) -> dict:
     """Возвращает решение по маршруту: allow, причина, исполнитель и приёмка.
 
@@ -377,18 +422,29 @@ def decide(
         # Подписка конечна: после оплаченного дня маршрут по подписке запрещён,
         # а не «упадёт на запуске». Решение владельца 2026-12-09 (T-0177):
         # продление отменено, действует до `codex_paid_until` включительно.
-        state = subscription_state(cfg.get("codex_paid_until"), today)
+        state = (codex_subscription(cfg, today) if launch
+                 else subscription_state(cfg.get("codex_paid_until"), today))
         decision["subscription"] = state
+        if state.get("error"):
+            decision["reason"] = state["error"]
+            return decision
         if state["expired"]:
             second = decision["fallback"]
             reason = (f"{key}: оплаченная подписка Codex закончилась "
-                      f"{state['paid_until']} (продление отменено) — маршрут "
+                      f"{state['paid_until']} — маршрут "
                       f"{executor} недоступен")
             if second:
                 reason += (f"; следующая ступень — маршрут {second['route']}"
                            f" ({second.get('billing') or '?'}: {second.get('model') or '—'})"
                            ", запуск только явным решением владельца")
             decision["reason"] = reason
+            return decision
+        quota = codex_quota or {}
+        window_values = [(quota.get(kind) or {}).get("used_percent") for kind in ("five_hour", "week")]
+        if launch and (quota.get("stale", True)
+                       or any(type(value) not in (int, float) or not math.isfinite(value)
+                              or not 0 <= value <= 100 for value in window_values)):
+            decision["reason"] = "для запуска нужны свежие данные обоих окон Codex"
             return decision
         pause_at = int(cfg["codex_pause_percent"])
         if resolved_weight == "light":
@@ -430,7 +486,7 @@ def decide(
             limit_text = blocked_limit if isinstance(blocked_limit, (int, float)) else pause_at
             if resolved_weight == "light":
                 reason = (f"окно Codex занято {shown}{label} (порог лёгких задач "
-                          f"{limit_text:g}%): пауза подписки, лёгкая задача идёт на дешёвый API")
+                          f"{limit_text:g}%): пауза подписки")
             else:
                 reason = (f"окно Codex занято {shown}{label} (порог {pause_at}%): "
                           "пауза, а не повтор")

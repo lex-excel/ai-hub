@@ -423,6 +423,16 @@ export class Office {
     this.markDirty();
   }
 
+  refreshHubRoleLabel(id: string, name: string, role: string): void {
+    // Только системные роли AI-Hub, не кастомные имена людей и сессий.
+    if (!id.startsWith('ai-hub-role-')) return;
+    const info = this.agents.get(id)?.info;
+    if (!info || (info.name === name && info.role === role)) return;
+    info.name = name;
+    info.role = role;
+    this.markDirty();
+  }
+
   setSchedule(id: string, schedule?: string): void {
     const info = this.agents.get(id)?.info;
     if (!info || info.schedule === schedule) return;

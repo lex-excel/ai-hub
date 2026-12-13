@@ -41,6 +41,7 @@ from pathlib import Path
 HUB = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HUB / "tools"))
 
+from budget import MSK  # noqa: E402
 from balances import (  # noqa: E402
     card_timestamp,
     closed_dates,
@@ -836,7 +837,7 @@ def aggregate_entries(entries: list[dict], cards: dict) -> dict:
     totals = empty_bucket()
 
     for entry in entries:
-        day = datetime.fromtimestamp(entry["at"]).strftime("%Y-%m-%d")
+        day = datetime.fromtimestamp(entry["at"], MSK).date().isoformat()
         add_entry(totals, entry)
         key = api_model_key(entry)
         bucket = by_api.setdefault(key, {
@@ -850,7 +851,9 @@ def aggregate_entries(entries: list[dict], cards: dict) -> dict:
                   entry, day)
         status = (cards.get(entry.get("task") or "", {}).get("status")) or "без задачи"
         add_dated(by_status.setdefault(status, {"status": status, **empty_bucket()}), entry, day)
-        add_entry(by_day.setdefault(day, {"day": day, **empty_bucket()}), entry)
+        day_bucket = by_day.setdefault(day, {"day": day, "unpriced_sessions": 0, **empty_bucket()})
+        add_entry(day_bucket, entry)
+        day_bucket["unpriced_sessions"] += bool(entry.get("unpriced"))
         if entry.get("task"):
             add_dated(by_task.setdefault(entry["task"], {"task": entry["task"], **empty_bucket()}),
                       entry, day)
@@ -886,7 +889,7 @@ def aggregate_entries(entries: list[dict], cards: dict) -> dict:
 
     days = []
     for item in sorted(by_day.values(), key=lambda x: x["day"]):
-        row = {"day": item["day"]}
+        row = {"day": item["day"], "unpriced_sessions": item["unpriced_sessions"]}
         row.update(finish_bucket(item))
         days.append(row)
 
@@ -920,7 +923,7 @@ def task_details(entries: list[dict], cards: dict) -> dict:
             "sessions": 0, "codex_5h": 0.0, "codex_week": 0.0, "tasks": set(),
             "by_api": {}, "list": [],
         })
-        day = datetime.fromtimestamp(entry["at"]).strftime("%Y-%m-%d")
+        day = datetime.fromtimestamp(entry["at"], MSK).date().isoformat()
         add_dated(item, entry, day)
         key = api_model_key(entry)
         api = item["by_api"].setdefault(key, {
@@ -983,10 +986,28 @@ def period_report(entries: list[dict], cards: dict, start: int) -> dict:
     return report
 
 
-def attribute_entries(entries: list[dict], links: dict, prices: dict) -> None:
+def confirmed_local_sessions(path: Path) -> set[str]:
+    """Подтверждённые владельцем локальные сессии, без удаления истории."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return set()
+    rows = data.get("confirmed_local_sessions") if isinstance(data, dict) else None
+    if not isinstance(rows, dict):
+        return set()
+    return {key for key, value in rows.items() if isinstance(value, dict)
+            and value.get("provider") == "ollama" and value.get("confirmed") is True}
+
+
+def attribute_entries(entries: list[dict], links: dict, prices: dict,
+                      local_sessions: set[str] | None = None) -> None:
     """Явная связь имеет приоритет над номером, найденным при разборе сессии."""
     for entry in entries:
         entry["task"] = link_for(entry.get("id") or "", links) or entry.get("task")
+        if (entry.get("source") == "dsh" and entry.get("api") == "ollama"
+                and entry.get("id") in (local_sessions or set())):
+            entry.update(billing="free", currency=None, money=None, unpriced=False)
+            continue
         price = prices.get(price_key(entry.get("model") or ""))
         if entry.get("billing") == "other" and price:
             entry["billing"] = "api"
@@ -1024,7 +1045,7 @@ def build(now: int | None = None, *, dsh_dir: Path = DSH_SESSIONS, codex_home: P
     entries += collect_codex(codex_home, cutoff, titles, cache)
     entries += collect_zcode(zcode_home, cutoff, cache)
     cache.save()
-    attribute_entries(entries, links, prices)
+    attribute_entries(entries, links, prices, confirmed_local_sessions(links_file))
     entries.sort(key=lambda item: item["at"])
 
     periods = {}

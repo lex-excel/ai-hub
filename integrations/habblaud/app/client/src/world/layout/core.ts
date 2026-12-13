@@ -11,7 +11,7 @@ export const LOUNGE_ID = 'core:lounge';
 
 /** Paredes do núcleo: tons claros e neutros (frios), com acabamentos diferentes por ambiente. */
 export const CORE_WALLS = {
-  reception: { base: '#e9e5dc', trim: '#a88e6c', pattern: 'wood_panel' } satisfies WallStyle,
+  reception: { base: '#efe0bf', trim: '#3b767c', pattern: 'wood_panel' } satisfies WallStyle,
   cafe: { base: '#eef0ee', trim: '#9aa6ad', pattern: 'plain' } satisfies WallStyle,
   cafeSplash: { base: '#d9dcdf', trim: '#8d969e', pattern: 'marble' } satisfies WallStyle,
   lounge: { base: '#e6e2ea', trim: '#8f8aa3', pattern: 'plain' } satisfies WallStyle,
@@ -24,9 +24,9 @@ export const ELEVATOR_CX = [3, 6.5] as const;
 export function layoutReception(): AreaLayout {
   const b = new AreaBuilder(RECEPTION_ID, 'reception', { x: 0, y: NORTH_Y, w: COL_W, h: ROOM_H });
   const wall = CORE_WALLS.reception;
-  b.floor('marble', 0, 0, 16, 12, 101);
-  b.rug(1.5, 2.2, 6.5, 2.6, '#3d5a80', 102);
-  b.rug(8.6, 6.4, 5.2, 3.2, '#b65f3a', 103);
+  b.floor('marble', 0, 0, 16, 12, 101, '#f6ecdb');
+  b.rug(1.5, 2.2, 6.5, 2.6, '#226f86', 102);
+  b.rug(8.6, 6.4, 5.2, 3.2, '#cb663c', 103);
   b.face(0.5, 15, wall);
   b.cap(0, 0, 0.5, 12, wall);
   b.cap(15.5, 0, 0.5, 12, wall);
@@ -40,6 +40,9 @@ export function layoutReception(): AreaLayout {
   b.wall('sign', 11, undefined, { order: 0.9 });
   b.wall('clock', 8.15, undefined, { order: 0.7 });
   b.wall('painting', 14.25, undefined, { order: 0.6 });
+  b.wall('poster', 1.45, 'rocket');
+  b.wall('poster', 12.85, 'cat');
+  b.rug(1.4, 6.1, 4.1, 3.4, '#5c5495', 104);
 
   b.furn('plant_tall', 1, 2, 'monstera', { order: 0.2 });
   b.furn('plant_tall', 14, 4, 'ficus', { order: 0.21 });
@@ -56,7 +59,9 @@ export function layoutReception(): AreaLayout {
   // banco de espera (olhando para baixo)
   const bench = b.furn('bench', 2, 7, undefined, { order: 0.5 });
   for (let i = 0; i < 2; i++) b.seat('bench', 'bench', 2 + i, 7, 'down', undefined, { noFurniture: true, furnitureId: bench });
-  b.furn('plant_small', 4, 7, 'fern', { order: 0.52 });
+  b.furn('plant_small', 4, 7, 'flower', { order: 0.52 });
+  b.furn('floor_lamp', 5, 7);
+  b.furn('plant_small', 14, 7, 'flower');
   b.furn('water_cooler', 1, 7, undefined, { order: 0.53 });
   b.spot('water', 1, 8, 'up', { dy: -3 });
 

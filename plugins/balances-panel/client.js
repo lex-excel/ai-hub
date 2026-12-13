@@ -149,8 +149,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 .ahp-tab:hover { background: rgba(128,128,128,.12); opacity: 1; }
 .ahp-tab[aria-selected="true"] { opacity: 1; border-bottom-color: #3b82c4; background: rgba(128,128,128,.08); }
 .ahp-tab:focus-visible { outline: 2px solid #3b82c4; outline-offset: -2px; }
-/* Переключатели внутри карточки: «ждут вас / в работе / последние» и
-   «планы / отложенные» вместо отдельных карточек (T-0187). */
+/* Переключатели списков и разделов карточки на рабочей панели. */
 .ahp-seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(128,128,128,.10); border: 1px solid rgba(128,128,128,.22); min-width: 0; }
 .ahp-seg-btn { display: inline-flex; align-items: center; flex: 1 1 auto; min-width: 0; background: transparent; color: inherit; border: 0; cursor: pointer; font: inherit; font-size: 11px; line-height: 1.25; padding: 3px 7px; border-radius: 6px; white-space: nowrap; opacity: .72; transition: background-color .12s ease, opacity .12s ease; }
 .ahp-seg-btn:hover { background: rgba(128,128,128,.14); opacity: 1; }
@@ -181,8 +180,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ['Передать или продолжить работу', 'Передача идёт по номеру задачи. В карточке сохраняются проверенные результаты, решения, оставшийся шаг и ограничения. Новый чат начинает с task context.', 'AGENTS.md', 'docs/MEMORY_STANDARD.md'],
       ]],
       ['Агенты и офис', [
-        ['Роли исполнителя', 'Аналитик формулирует задачу, Кондуктор ведёт цикл, Разработчик меняет код, Техник помогает с окружением, Аудитор проверяет результат.', 'docs/WORKFLOW.md', 'agents/office.json'],
-        ['Когда подключается специалист', 'Прямое обращение владельца, совпадение с условиями в реестре или обязательный регламент запускают профильную проверку.', 'docs/TEAM.md', 'agents/office.json'],
+        ['Роли исполнителя', 'Аналитик формулирует задачу, Кондуктор ведёт цикл, Разработчик меняет код, Техник помогает с окружением, Аудитор проверяет результат, Креатор ведёт видео и дизайн.', 'docs/WORKFLOW.md', 'agents/office.json'],
+        ['Когда подключается специалист', 'Прямое обращение владельца, совпадение с условиями в реестре или обязательный регламент запускают профильную проверку.', 'docs/WORKFLOW.md', 'agents/office.json'],
         ['Кто отвечает за направление', 'Качество порталов, путь данных и подбор ИИ-инструментов имеют свои профили. Резервные копии проверяет отдельный агент.', 'WORK.md', 'agents/office.json'],
         ['Делегирование', 'Бриф задаёт границы, уровень данных, маршрут, артефакт и проверку. Сухой прогон показывает команду, отдельный запуск выполняет её.', 'docs/DELEGATION.md', 'docs/RESULT-CONTRACT.md'],
         ['Что видно в офисе Agents', 'Три комнаты показывают управление, работу и контроль. Карточки и уникальные имена берутся из хаба, начало и итог вызовов специалистов попадают в ленту.', 'office/readme.md', 'docs/TEAM.md'],
@@ -204,7 +203,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ['Приоритет маршрута', 'Сначала сверяют допуск по данным и способность модели выполнить работу. Затем смотрят подписку, разрешённый бесплатный маршрут и API, учитывая окна и бюджет.', 'docs/MODEL_ROUTING.md', 'config/routes.yaml'],
         ['Бюджет и пороги', 'Перед платным вызовом проверяют сумму и доступный бюджет. Пороги пополнения напоминают о балансе. Недельный расход считается с понедельника по Москве.', 'docs/ECONOMY.md', 'config/budget.yaml'],
         ['Когда менять модель', 'К новой модели переходят по конкретному сигналу о качестве, доступе или лимите. Задачу передают по карточке и через допустимый маршрут.', 'docs/MODEL_ROUTING.md', 'docs/LEARNING.md'],
-        ['Мониторинг моделей', 'Model-watch сверяет возможности, доступность, тарифы и лимиты. Наблюдения становятся предложениями и проверяются в пилоте.', 'docs/MODEL_WATCH.md', 'agents/model-watch.md'],
+        ['Мониторинг моделей', 'Агент «ИИ-модели» сверяет возможности, доступность, тарифы и лимиты. Наблюдения становятся предложениями и проверяются в пилоте.', 'docs/MODEL_WATCH.md', 'agents/model-watch.md'],
       ]],
       ['Знания, навыки и Git', [
         ['Факты и предпочтения', 'Устойчивые указания, проверенный опыт и решения записывают в хаб. Актуализируют основной документ, удаляют дубли и указывают источник и проверку.', 'OPERATIONS.md', 'docs/MEMORY_STANDARD.md'],
@@ -982,20 +981,54 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           item.action ? h('div', { style: { ...muted, fontSize: 10.5, paddingLeft: 12 } }, item.action) : null)
       })
 
-      return h('div', { style: { display: 'grid', gap: 8, flexShrink: 0 } },
-        h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 } },
-          h('div', { style: sectionTitle }, 'Деньги'),
-          h('div', { style: { fontSize: 10.5, ...muted } }, 'остатки · лимиты · пополнение')),
+      const renewals = (economy && economy.renewals) || []
+      const paymentRows = renewals.map(item => {
+        const currency = String(item.currency || '').toUpperCase()
+        const unit = { KZT: '₸', RUB: '₽' }[currency] || currency
+        const amount = typeof item.amount === 'number'
+          ? `${Number(item.amount).toLocaleString('ru-RU')} ${unit}`.trim()
+          : ''
+        const cancelled = item.renewal === 'cancelled'
+        const leftText = typeof item.days_left === 'number'
+          ? (cancelled
+              ? (item.days_left < 0 ? 'закончилась' : item.days_left === 0 ? 'последний день' : `осталось ${item.days_left} дн.`)
+              : (item.days_left < 0 ? 'просрочено' : item.days_left === 0 ? 'сегодня' : `через ${item.days_left} дн.`))
+          : ''
+        const head = cancelled
+          ? `до ${isoDateText(item.paid_until)} · продление отменено`
+          : isoDateText(item.next_payment)
+        return h(MoneyRow, {
+          key: 'renewal-' + (item.name || item.next_payment || item.paid_until),
+          label: item.name || 'подписка',
+          value: [head, leftText, amount].filter(Boolean).join(' · '),
+          muted: true,
+          title: cancelled
+            ? `Продление отменено; подписка действует до ${item.paid_until || '—'} включительно.`
+            : `Следующий платёж ${item.next_payment || '—'}; сумма ${amount || 'не указана'}`,
+        })
+      })
+      const paymentsBody = paymentRows.length
+        ? h('div', { style: { display: 'grid', gap: 3, minWidth: 0 } }, paymentRows)
+        : h('div', { style: small }, 'Платежей в ближайшие дни нет')
+
+      const tabs = [
+        { key: 'budget', label: 'Бюджет', dot: '#3b82c4', title: 'Показать: недельный бюджет API и курсы' },
+        { key: 'balances', label: 'Остатки API', count: balances.length, dot: '#2e9e6b', title: 'Показать: остатки API и пополнения' },
+        { key: 'payments', label: 'Платежи', count: renewals.length, dot: '#7c5cff', title: 'Показать: платежи и продления' },
+      ]
+      const [tab, setTab] = React.useState('budget')
+      const balancesBody = h(React.Fragment, null,
         h('div', { style: cardStyle },
           h('div', { style: { ...sectionTitle, fontSize: 9.5, marginBottom: 3 } }, 'Остатки API'),
           balances.length
             ? h('div', { style: { display: 'grid', gap: 4 } }, balances)
             : h('div', { style: small }, 'нет данных об остатках'),
           zaiNote),
-        topupBlock,
+        topupBlock)
+      const budgetBody = h(React.Fragment, null,
         h('div', { style: cardStyle },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 } },
-            h('div', { style: { ...sectionTitle, fontSize: 9.5 } }, 'Бюджет и лимиты'),
+            h('div', { style: { ...sectionTitle, fontSize: 9.5 } }, 'Недельный бюджет API'),
             !disabled && typeof percent === 'number'
               ? h('span', { style: { fontSize: 10.5, ...muted } }, `${Math.round(percent)}%`)
               : null),
@@ -1023,26 +1056,32 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               : 'Курсы ЦБ ещё не собраны; пока используется ручной курс config/economy.yaml → rates',
           }, ratesHint)),
         warningRows.length ? h('div', { style: { display: 'grid', gap: 3 } }, warningRows) : null)
+      const body = tab === 'payments' ? paymentsBody : tab === 'balances' ? balancesBody : budgetBody
+      return h(PanelSection, { id: props.id, title: 'Экономика', dot: '#2e9e6b' },
+        h(SwitchTabs, {
+          tabs, value: tab, onChange: setTab, ariaLabel: 'Что показать в экономике',
+          controls: props.id + '-list',
+        }),
+        h('div', {
+          id: props.id + '-list', role: 'tabpanel',
+          'aria-label': tabs.find(item => item.key === tab)?.label,
+          style: { display: 'grid', gap: 5, minWidth: 0 },
+        }, body))
     }
 
     // ------------------------------------------------------------ Codex
 
-    // Один блок «Codex»: окна лимитов, очередь worker и ближайшие платежи
-    // подписки — это один сюжет подписки, поэтому переключатели вместо трёх
-    // отдельных карточек (T-0194). По образцу «Задач» и «Планов» (T-0187):
-    // клик, стрелки ←/→, Home/End и aria-selected.
+    // Окна Codex и ZCode и очередь Codex. Платежи находятся в экономике.
     function CodexBlock(props) {
       const economy = props.economy
       const report = props.report
       const codex = economy && economy.control ? economy.control.codex : null
-      const renewals = (economy && economy.renewals) || []
       const queue = props.queue
       const waiting = props.waiting || []
       const [tab, setTab] = React.useState('windows')
       const tabs = [
-        { key: 'windows', label: 'Окна', dot: '#7c5cff', title: 'Показать: окна лимитов Codex' },
+        { key: 'windows', label: 'Окна', dot: '#7c5cff', title: 'Показать: лимиты Codex и ZCode' },
         { key: 'queue', label: 'Очередь', count: waiting.length, dot: '#7c5cff', title: 'Показать: очередь Codex' },
-        { key: 'payments', label: 'Платежи', count: renewals.length, dot: '#7c5cff', title: 'Показать: ближайшие платежи' },
       ]
       const current = tabs.some(item => item.key === tab) ? tab : 'windows'
 
@@ -1157,33 +1196,6 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         zcodePlanViews,
         zcodeRows)
 
-      const paymentRows = renewals.map(item => {
-        const amount = typeof item.amount === 'number'
-          ? `${Number(item.amount).toLocaleString('ru-RU')} ${item.currency || ''}`.trim()
-          : ''
-        const cancelled = item.renewal === 'cancelled'
-        const leftText = typeof item.days_left === 'number'
-          ? (cancelled
-              ? (item.days_left < 0 ? 'закончилась' : item.days_left === 0 ? 'последний день' : `осталось ${item.days_left} дн.`)
-              : (item.days_left < 0 ? 'просрочено' : item.days_left === 0 ? 'сегодня' : `через ${item.days_left} дн.`))
-          : ''
-        const head = cancelled
-          ? `до ${shortDate(item.paid_until)} · продление отменено`
-          : shortDate(item.next_payment)
-        return h(MoneyRow, {
-          key: 'renewal-' + (item.name || item.next_payment || item.paid_until),
-          label: item.name || 'подписка',
-          value: [head, leftText, amount].filter(Boolean).join(' · '),
-          muted: true,
-          title: cancelled
-            ? `Продление отменено; подписка действует до ${item.paid_until || '—'} включительно.`
-            : `Следующий платёж ${item.next_payment || '—'}; сумма ${amount || 'не указана'}`,
-        })
-      })
-      const paymentsBody = paymentRows.length
-        ? h('div', { style: { display: 'grid', gap: 3, minWidth: 0 } }, paymentRows)
-        : h('div', { style: small }, 'Платежей в ближайшие дни нет')
-
       const queueBody = h('div', { style: { display: 'grid', gap: 3, minWidth: 0 } },
         queue ? h('div', { style: small }, props.updatedText
           ? `Обновлено ${props.updatedText} · ${props.ageMinutes} мин назад`
@@ -1217,25 +1229,22 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 
       const right = current === 'queue'
         ? (queue ? h('span', { style: small }, `ждут: ${waiting.length} · ${queue.lock ? 'занят' : 'свободен'}`) : null)
-        : current === 'payments'
-          ? (renewals.length ? h('span', { style: small }, `ближайшие ${renewals.length}`) : null)
-          : h('span', { style: small }, 'подписка')
-      const aria = current === 'queue' ? 'Codex: очередь' : current === 'payments' ? 'Codex: платежи' : 'Codex: окна'
+        : h('span', { style: small }, 'подписки')
+      const aria = current === 'queue' ? 'Codex: очередь' : 'Codex и ZCode: лимиты'
 
       return h(PanelSection, {
-        title: 'Codex',
+        title: 'Лимиты Codex и ZCode',
         dot: '#7c5cff',
-        ariaLabel: 'Codex: окна, очередь, платежи',
         right,
       },
         h(SwitchTabs, {
           tabs,
           value: current,
           onChange: setTab,
-          ariaLabel: 'Что показать в блоке Codex',
+          ariaLabel: 'Что показать в блоке лимитов и очереди',
         }),
         h('div', { role: 'tabpanel', 'aria-label': aria, style: { minWidth: 0 } },
-          current === 'queue' ? queueBody : current === 'payments' ? paymentsBody : windowBody))
+          current === 'queue' ? queueBody : windowBody))
     }
 
     // ------------------------------------------------------------ модели
@@ -2949,7 +2958,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     }
 
     // Переключатель внутри карточки: другой список в том же блоке — задачи
-    // (ждут вас · в работе · последние) и планы (открытые · отложенные · последние).
+    // и планы (ждут вас · открытые · последние), экономика, лимиты и очередь.
     // Управление как у вкладок: клик, стрелки ←/→, Home/End, aria-selected.
     function SwitchTabs(props) {
       const tabs = props.tabs || []
@@ -4016,14 +4025,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const recentPlansTotal = Number(recentPlanSource.total) || recentPlans.length
       // Планы, которые стоят именно из-за владельца: остальным нужен агент.
       const ownerPlans = plans.filter(item => item.waiting && item.waiting.on === 'owner')
-      const agentPlans = plans.length - ownerPlans.length
-      const plansLabel = !plans.length
-        ? 'нет'
-        : ownerPlans.length && agentPlans
-          ? `ждут вас: ${ownerPlans.length} · у агента: ${agentPlans}`
-          : ownerPlans.length
-            ? `ждут вас: ${ownerPlans.length}`
-            : `у агента: ${agentPlans}`
+      const activePlans = plans.filter(item => item.waiting?.on !== 'owner')
+      const ownerPlansTotal = Number(taskSource.plans?.owner_total) || ownerPlans.length
       const spendTasks = (spend && spend.tasks) || {}
       const economy = state.economy || null
       const rates = (economy && economy.control && economy.control.rates) || {}
@@ -4214,24 +4217,16 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         waitingTasks.length ? `${waitingTasks.length} на согласовании` : '',
         reviewTasks.length ? `${reviewTasks.length} на приёмке` : '',
       ].filter(Boolean).join(' · ')
-      // Один блок «Задачи» с переключателями сверху: ждут вас · в работе ·
-      // последние. Если есть задачи на решении, открыта их вкладка.
-      const taskTabs = []
-      if (ownerTasks.length) {
-        taskTabs.push({
-          key: 'waiting', label: 'Ждут вас', count: ownerTasks.length,
-          dot: OWNER_WAITING_COLOR, title: 'Показать: задачи, ждущие вашего решения',
-        })
-      }
-      taskTabs.push({
-        key: 'active', label: 'Открытые', count: activeTasks.length,
-        dot: '#3b82c4', title: 'Открытые задачи без согласования и приёмки',
-      })
-      taskTabs.push({
-        key: 'recent', label: 'Последние', count: recentTotal,
-        dot: '#2e9e6b', title: 'Показать: последние задачи',
-      })
-      const taskTabValue = taskTabs.some(tab => tab.key === taskTab) ? taskTab : taskTabs[0].key
+      // Вкладки задач и планов доступны даже при нулевом счётчике.
+      const taskTabs = [
+        { key: 'waiting', label: 'Ждут вас', count: ownerTasks.length,
+          dot: OWNER_WAITING_COLOR, title: 'Показать: задачи, ждущие вашего решения' },
+        { key: 'active', label: 'Открытые', count: activeTasks.length,
+          dot: '#3b82c4', title: 'Открытые задачи без согласования и приёмки' },
+        { key: 'recent', label: 'Последние', count: recentTotal,
+          dot: '#2e9e6b', title: 'Показать: последние задачи' },
+      ]
+      const taskTabValue = taskTabs.some(tab => tab.key === taskTab) ? taskTab : ownerTasks.length ? 'waiting' : 'active'
       const cards = new Map([...tasks, ...openTasks].map(item => [item.id, item]))
       const signals = attentionState(state.attention, cards, Boolean(taskSource.tasks || taskSource.open_tasks))
       const scopeOptions = [...new Set([...openTasks, ...plans, ...tasks, ...recentPlans, ...pausedPlans]
@@ -4243,27 +4238,20 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const taskEmptyText = taskTabValue === 'waiting' ? 'Задач, ждущих вашего решения, нет'
         : taskTabValue === 'recent' ? 'Задач пока нет'
         : 'Открытых задач нет'
-      // Планы: очередь решений, отложенные и архив последних — в одном блоке
-      // с переключателем. «Последние» устроены как у задач (T-0150): все планы,
-      // включая завершённые и отменённые, свежие сверху.
-      const planTabs = [{
-        key: 'open', label: 'Планы', count: plans.length,
-        dot: OWNER_WAITING_COLOR, title: 'Показать: открытые планы',
-      }]
-      if (pausedPlansTotal) {
-        planTabs.push({
-          key: 'paused', label: 'Отложенные', count: pausedPlansTotal,
-          dot: '#8a8a8a', title: 'Показать: отложенные планы',
-        })
-      }
-      planTabs.push({
-        key: 'recent', label: 'Последние', count: recentPlansTotal,
-        dot: '#2e9e6b', title: 'Показать: последние планы, включая завершённые и отменённые',
-      })
-      const planTabValue = planTabs.some(tab => tab.key === planTab) ? planTab : 'open'
-      const planSelection = planTabValue === 'paused' ? pausedPlans
+      // Как у задач: решения владельца отделены от остальных открытых.
+      // Отложенные остаются доступны отдельным списком внутри «Открытых».
+      const planTabs = [
+        { key: 'waiting', label: 'Ждут вас', count: ownerPlansTotal,
+          dot: OWNER_WAITING_COLOR, title: 'Планы, ждущие вашего решения' },
+        { key: 'open', label: 'Открытые', count: Math.max(activePlans.length, plansTotal - ownerPlansTotal),
+          dot: '#3b82c4', title: 'Открытые планы без решения владельца' },
+        { key: 'recent', label: 'Последние', count: recentPlansTotal,
+          dot: '#2e9e6b', title: 'Последние планы, включая завершённые и отменённые' },
+      ]
+      const planTabValue = planTabs.some(tab => tab.key === planTab) ? planTab : ownerPlansTotal ? 'waiting' : 'open'
+      const planSelection = planTabValue === 'waiting' ? ownerPlans
         : planTabValue === 'recent' ? recentPlans
-        : plans
+        : activePlans
       const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
       const searching = terms.length > 0 || Boolean(scope)
       const matches = rows => Array.from(new Map(rows.map(row => [row.id, row])).values()).filter(row => {
@@ -4280,14 +4268,12 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         if (name === 'owner') {
           if (!ownerWaiting) return
           if (ownerTasks.length) setTaskTab('waiting')
-          else { setPlanTab('open'); name = 'plans' }
+          else { setPlanTab('waiting'); name = 'plans' }
         }
         const target = ['work', 'owner'].includes(name) ? 'tasks' : name
         requestAnimationFrame(() => document.getElementById(panelId + '-' + target)?.scrollIntoView({ block: 'start' }))
       }
-      const planRowsTotal = planTabValue === 'paused' ? pausedPlansTotal
-        : planTabValue === 'recent' ? recentPlansTotal
-        : plansTotal
+      const planRowsTotal = planTabs.find(tab => tab.key === planTabValue).count
 
       return h('div', {
         className: 'ahp-board',
@@ -4388,7 +4374,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h(PanelSection, {
               id: panelId + '-tasks', title: 'Задачи',
               dot: '#3b82c4',
-              ariaLabel: 'Задачи: ждут вас, в работе, последние',
+              ariaLabel: 'Задачи: ждут вас, открытые, последние',
               right: h('button', {
                 type: 'button',
                 className: 'ahp-link',
@@ -4414,7 +4400,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               }, 'В работе · ' + workingTasks.length + '  ×  Показать все открытые'),
               h('div', { style: { ...muted, fontSize: 10.5 } }, tasksSourceLabel),
               folderNote ? h('div', { style: { ...muted, fontSize: 10.5 } }, folderNote) : null,
-              searching ? null : taskTabValue === 'waiting'
+              searching ? null : taskTabValue === 'waiting' && ownerTasks.length
                 ? h('div', { style: { ...muted, fontSize: 10.5 } },
                     `${ownerKindsHint} — решение за вами: согласовать или принять результат.`)
                 : taskTabValue === 'recent' && recentTotal > tasks.length
@@ -4464,12 +4450,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                 ariaLabel: 'Какие планы показать',
                 controls: `${uidRef.current}-plan-list`,
               }),
-              h('div', { style: { ...muted, fontSize: 10.5 } },
-                planTabValue === 'paused'
-                  ? 'Решение за вами: возобновить, отклонить или оставить на паузе.'
-                  : planTabValue === 'recent'
-                    ? `всего ${recentPlansTotal} ${pluralWord(recentPlansTotal, 'план', 'плана', 'планов')} · свежие сверху`
-                    : plansLabel),
+              !searching && planTabValue === 'recent'
+                ? h('div', { style: { ...muted, fontSize: 10.5 } },
+                    `всего ${recentPlansTotal} ${pluralWord(recentPlansTotal, 'план', 'плана', 'планов')} · свежие сверху`)
+                : null,
               h('div', {
                 id: `${uidRef.current}-plan-list`,
                 role: 'tabpanel',
@@ -4481,16 +4465,24 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                       key: 'plan-' + item.id, item, onOpen: openCard,
                     }))
                   : h('div', { style: { ...muted, fontSize: 11.5, padding: '1px 0' } },
-                      searching ? 'Совпадений нет' : planTabValue === 'paused' ? 'Отложенных планов нет'
+                      searching ? 'Совпадений нет' : planTabValue === 'waiting' ? 'Планов, ждущих вашего решения, нет'
                         : planTabValue === 'recent' ? 'Планов пока нет'
                         : 'Открытых планов нет')),
+              !searching && planTabValue === 'open' && pausedPlansTotal
+                ? h('details', { style: { minWidth: 0 } },
+                    h('summary', { style: { ...muted, fontSize: 10.5, cursor: 'pointer' } }, 'Отложенные: ' + pausedPlansTotal),
+                    h('div', { className: 'ahp-list' },
+                      pausedPlans.map(item => h(PlanRow, { key: 'paused-' + item.id, item, onOpen: openCard }))),
+                    pausedPlansTotal > pausedPlans.length
+                      ? h('div', { style: small }, `ещё ${pausedPlansTotal - pausedPlans.length} — в папке plans`)
+                      : null)
+                : null,
               !searching && planRowsTotal > planRowsToShow.length
                 ? h('div', { style: { ...muted, fontSize: 10.5, paddingLeft: 3 } },
                     `ещё ${planRowsTotal - planRowsToShow.length} — в папке plans`)
                 : null),
 
-            h('div', { id: panelId + '-budget', style: { ...small, fontWeight: 600 } }, 'Экономика'),
-            report && h(MoneyBlock, { report, economy }),
+            h(MoneyBlock, { id: panelId + '-budget', report, economy }),
             h('div', { id: panelId + '-quota', style: { ...small, fontWeight: 600 } }, 'Подписки и очередь'),
 
             h(CodexBlock, {

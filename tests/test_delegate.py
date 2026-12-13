@@ -38,13 +38,24 @@ class DelegateFixture(unittest.TestCase):
             (delegate.budget_tool, "STATE", self.root / "budget.json"),
         ):
             self.enterContext(patch.object(obj, name, value))
-        self.quota = self.enterContext(patch.object(delegate.route_tool, "codex_status", return_value={}))
+        self.enterContext(patch.object(delegate.route_tool, "SUBSCRIPTIONS", self.root / "subscriptions.yaml"))
+        delegate.route_tool.SUBSCRIPTIONS.write_text(
+            "- provider: openai\n  paid_until: 2099-01-01\n", encoding="utf-8")
+        self.enterContext(patch.object(delegate.economy, "snapshot", side_effect=lambda **kw: {
+            "control": {"budget": {"spent_rub": 0, "spend_fresh": True,
+                                   "week_start": delegate.budget_tool.week_bounds(kw.get("now"))[0].date().isoformat()}}
+        }))
+        self.enterContext(patch.object(delegate.budget_tool, "load_cap", return_value=100))
+        self.enterContext(patch.object(delegate.codexbin, "find_codex", return_value=sys.executable))
+        self.quota = self.enterContext(patch.object(delegate.route_tool, "codex_status", return_value={
+            "stale": False, "five_hour": {"used_percent": 10}, "week": {"used_percent": 80},
+        }))
         self.enterContext(patch.object(delegate.route_tool, "date", wraps=date)).today.return_value = date(2026, 12, 12)
 
 
 class PlanTests(DelegateFixture):
     def test_fast_plan(self):
-        plan = delegate.build_plan("T-0040", route_name="fast", task_type="code-change", budget_cap=100, money=1)
+        plan = delegate.build_plan("T-0040", route_name="fast", task_type="summary", budget_cap=100, money=1)
         self.assertEqual(plan["worker"], "opencode")
         self.assertEqual(plan["model"], "deepseek/deepseek-flash")
         self.assertEqual(plan["level"], "L1")
@@ -108,11 +119,11 @@ class PlanTests(DelegateFixture):
 
     def test_level_above_l1_rejected(self):
         with self.assertRaises(delegate.DelegateError):
-            delegate.build_plan("T-0040", route_name="fast", task_type="code-change",
+            delegate.build_plan("T-0040", route_name="fast", task_type="summary",
                                 level="L2")
 
     def test_part_is_in_prompt_and_meta(self):
-        plan = delegate.build_plan("T-0040", route_name="fast", task_type="code-change",
+        plan = delegate.build_plan("T-0040", route_name="fast", task_type="summary",
                                    budget_cap=100, money=1, part="Придумай 5 идей", part_id="ideas")
         self.assertIn("Придумай 5 идей", plan["prompt"])
         self.assertEqual(plan["part_id"], "ideas")
@@ -122,7 +133,7 @@ class PlanTests(DelegateFixture):
             delegate.build_plan("T-0040", route_name="fast")
 
     def test_dry_run_does_not_execute(self):
-        plan = delegate.build_plan("T-0040", route_name="fast", task_type="code-change", budget_cap=100, money=1)
+        plan = delegate.build_plan("T-0040", route_name="fast", task_type="summary", budget_cap=100, money=1)
         result = delegate.execute(plan, execute=False)
         self.assertFalse(result["executed"])
         self.assertFalse(delegate.budget_tool.STATE.exists())
@@ -149,7 +160,7 @@ class PlanTests(DelegateFixture):
     def test_paid_plan_requires_positive_estimate(self):
         for money in (None, 0):
             with self.subTest(money=money), self.assertRaisesRegex(delegate.DelegateError, "--money"):
-                delegate.build_plan("T-0040", route_name="fast", task_type="code-change",
+                delegate.build_plan("T-0040", route_name="fast", task_type="summary",
                                     budget_cap=100, money=money)
 
 
@@ -222,7 +233,7 @@ class PaidRunTests(DelegateFixture):
 
     def test_subscription_launch_does_not_open_budget(self):
         with patch.object(delegate.codexbin, "find_codex", return_value=sys.executable):
-            plan = delegate.build_plan("T-0040", route_name="standard", task_type="summary")
+            plan = delegate.build_plan("T-0040", route_name="standard", task_type="code-change")
         plan["command"] = [sys.executable, "-c", "print('ok')"]
         result = delegate.execute(plan, execute=True)
         self.assertTrue(result["ok"])
@@ -233,10 +244,10 @@ class PaidRunTests(DelegateFixture):
         meta.update(weight="light", type="code-change")
         meta["approved_scope"] = delegate.hub.scope_digest(meta, body)
         delegate.hub.write_task(self.task, meta, body)
-        plan = delegate.build_plan("T-0040", route_name="standard", task_type="summary",
+        plan = delegate.build_plan("T-0040", route_name="standard", task_type="infra",
                                    weight="heavy", part_id="review")
         self.assertEqual(plan["weight"], "light")
-        self.assertEqual(plan["type"], "summary")
+        self.assertEqual(plan["type"], "infra")
         self.assertEqual(plan["card_route"]["type"], "code-change")
         plan["weight"] = "heavy"
         with patch.object(delegate, "_execute") as launch:
@@ -245,10 +256,10 @@ class PaidRunTests(DelegateFixture):
             launch.assert_not_called()
 
     def test_light_subscription_uses_both_thresholds_and_rechecks_before_launch(self):
-        self.quota.return_value = {"five_hour": {"used_percent": 10}, "week": {"used_percent": 80}}
+        self.quota.return_value = {"stale": False, "five_hour": {"used_percent": 10}, "week": {"used_percent": 80}}
         with patch.object(delegate.codexbin, "find_codex", return_value=sys.executable):
-            plan = delegate.build_plan("T-0040", route_name="standard", task_type="summary", weight="light")
-        self.quota.return_value = {"five_hour": {"used_percent": 70}, "week": {"used_percent": 80}}
+            plan = delegate.build_plan("T-0040", route_name="standard", task_type="infra", weight="light")
+        self.quota.return_value = {"stale": False, "five_hour": {"used_percent": 70}, "week": {"used_percent": 80}}
         with patch.object(delegate, "_execute") as launch:
             with self.assertRaisesRegex(delegate.DelegateError, "пауза"):
                 delegate.execute(plan, execute=True)
@@ -331,7 +342,7 @@ class ProjectDirTests(unittest.TestCase):
 class ExecuteTests(DelegateFixture):
 
     def test_execute_writes_logs(self):
-        plan = delegate.build_plan("T-0040", route_name="fast", task_type="code-change", budget_cap=100, money=1)
+        plan = delegate.build_plan("T-0040", route_name="fast", task_type="summary", budget_cap=100, money=1)
         plan["command"] = [sys.executable, "-c", "print('ok')"]
         plan["timeout"] = 30
         result = delegate._execute(plan)
@@ -344,7 +355,7 @@ class ExecuteTests(DelegateFixture):
         self.assertIn("duration_sec", result)
 
     def test_execute_summarizes_json_stdout(self):
-        plan = delegate.build_plan("T-0040", route_name="fast", task_type="code-change", budget_cap=100, money=1)
+        plan = delegate.build_plan("T-0040", route_name="fast", task_type="summary", budget_cap=100, money=1)
         payload = json.dumps({"type": "item.completed",
                               "item": {"type": "agent_message", "text": "готово"},
                               "usage": {"total_tokens": 42}, "cost": 0.5})
@@ -357,7 +368,7 @@ class ExecuteTests(DelegateFixture):
         self.assertFalse(result["suspicious"])
 
     def test_empty_stdout_is_suspicious(self):
-        plan = delegate.build_plan("T-0040", route_name="fast", task_type="code-change", budget_cap=100, money=1)
+        plan = delegate.build_plan("T-0040", route_name="fast", task_type="summary", budget_cap=100, money=1)
         plan["command"] = [sys.executable, "-c", "pass"]
         plan["timeout"] = 30
         result = delegate._execute(plan)
@@ -378,7 +389,7 @@ class ExecuteTests(DelegateFixture):
         self.assertIn("прогон fast", kwargs["note"])
 
     def test_execute_records_failure(self):
-        plan = delegate.build_plan("T-0040", route_name="fast", task_type="code-change", budget_cap=100, money=1)
+        plan = delegate.build_plan("T-0040", route_name="fast", task_type="summary", budget_cap=100, money=1)
         plan["command"] = [sys.executable, "-c", "raise SystemExit(7)"]
         plan["timeout"] = 30
         result = delegate._execute(plan)
@@ -386,7 +397,7 @@ class ExecuteTests(DelegateFixture):
         self.assertEqual(result["exit"], 7)
 
     def test_execute_timeout(self):
-        plan = delegate.build_plan("T-0040", route_name="fast", task_type="code-change", budget_cap=100, money=1)
+        plan = delegate.build_plan("T-0040", route_name="fast", task_type="summary", budget_cap=100, money=1)
         plan["command"] = [sys.executable, "-c", "import time; time.sleep(3)"]
         plan["timeout"] = 1
         result = delegate._execute(plan)

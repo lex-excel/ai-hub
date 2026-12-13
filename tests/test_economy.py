@@ -431,6 +431,27 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn("budget-pressure", {item["code"] for item in result["warnings"]})
         self.assertEqual(result["budget"]["used"], 0.0)
 
+    def test_payable_budget_distinguishes_empty_week_and_unpriced_usage(self):
+        day = NOW.astimezone(budget.MSK).date().isoformat()
+        for rows in (None, [{"day": day, "money": {}, "unpriced_sessions": 1}]):
+            with self.subTest(rows=rows):
+                period = {"totals": {"money": {}, "sessions": 0 if rows is None else 1}}
+                if rows is not None:
+                    period["by_day"] = rows
+                self.spend.write_text(json.dumps({
+                    "generated_at": NOW.isoformat(), "periods": {"7": period},
+                }), encoding="utf-8")
+                result = economy.snapshot(now=NOW, config_path=self.config,
+                                          balances_path=self.balances, spend_path=self.spend,
+                                          budget_state_path=self.budget_state,
+                                          budget_config_path=self.budget_config,
+                                          subscriptions_path=self.subscriptions,
+                                          daily_rates_path=self.rates_daily)
+                weekly = result["control"]["budget"]
+                self.assertTrue(weekly["spend_fresh"])
+                self.assertEqual(weekly["spent_rub"], 0)
+                self.assertEqual(weekly["unknown_prices"], rows is not None)
+
     def test_exhausted_budget_marks_models(self):
         self.write_balances(NOW.isoformat(), deepseek=10.0, polza=1000)
         data = json.loads(self.balances.read_text(encoding="utf-8"))

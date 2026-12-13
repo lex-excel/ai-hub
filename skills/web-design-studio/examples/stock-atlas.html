@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Атлас запасов — пример веб-дизайна</title>
+<style>
+:root { --bg:#f5f3e9; --ink:#172827; --accent:#b94025; --paper:#fffcf0; --panel:#102b28; --light:#f5edd3; }
+* { box-sizing:border-box; }
+body { margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 system-ui,sans-serif; }
+main,header { width:min(100% - 2rem, 76rem);margin-inline:auto; }
+header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; padding-block:1.15rem; border-bottom:1px solid #a7a999; gap:.25rem 1rem; }
+header strong { font-weight:820; }
+header span { color:#4d5d52; }
+.hero { display:grid; gap:clamp(1.3rem,4vw,4rem); grid-template-columns:minmax(0,1.03fr) minmax(0,.97fr); align-items:center; padding-block:clamp(2rem,7vw,5.8rem); }
+h1,h2,p { margin-top:0; }
+h1 { font:700 clamp(2.5rem,6.5vw,6rem)/.99 Georgia,serif; letter-spacing:-.065em; margin-bottom:1.3rem; }
+h1 em { color:var(--accent); font-weight:500; }
+.lead { font-size:clamp(1rem,1.6vw,1.25rem);max-width:38ch; }
+.cta { display:inline-flex; min-height:48px;align-items:center; background:var(--panel);color:var(--light);padding:.65rem 1rem; text-decoration:none; font-weight:750; }
+.cta:hover { text-decoration:underline; }
+:focus-visible { outline:3px solid var(--accent);outline-offset:4px; }
+figure { margin:0;min-width:0;padding:clamp(1rem,3vw,2rem);color:var(--light);background:var(--panel); }
+figure p { font:700 clamp(1.7rem,3vw,2.9rem)/1.1 Georgia,serif; margin-bottom:1.3rem; }
+figure p strong { color:#f2bd73; }
+figcaption { color:#d8d9b8; margin-top:1.15rem; font-size:.875rem; }
+.zones { margin:0;padding:0; list-style:none; }
+.zones li { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:.75rem; padding:.55rem 0; }
+.zones b { font-variant-numeric:tabular-nums; }
+.scale { margin-top:.35rem;grid-column:1/-1;height:.35rem;background:#415950; }
+.scale::before { display:block;content:"";height:100%;width:var(--level);background:#c5d5ad; }
+.zones li:first-child .scale::before { background:#f2bd73; }
+section#stock { padding:1.35rem 0 3rem; border-top:1px solid #a7a999; }
+h2 { font:700 clamp(1.7rem,3vw,2.7rem)/1.15 Georgia,serif; margin-bottom:.65rem; }
+table { width:100%;border-collapse:collapse;overflow-wrap:anywhere; }
+th,td { text-align:left;padding:.58rem .2rem;border-bottom:1px solid #a7a999; }
+th:nth-child(2),td:nth-child(2) { text-align:right; white-space:nowrap; }
+th:nth-child(3),td:nth-child(3) { padding-left:.8rem; }
+@media (max-width:49rem) { .hero { grid-template-columns:minmax(0,1fr); } }
+</style>
+<header><strong>Атлас запасов</strong><span>Демонстрация · учебные данные</span></header>
+<main>
+<section class="hero" aria-labelledby="headline">
+<div><h1 id="headline">Где запас <em>на исходе?</em></h1>
+<p class="lead">Три зоны отгрузки на одном экране. Сначала вижу, где товара хватит меньше чем на два дня.</p>
+<a class="cta" href="#stock">Смотреть остатки</a></div>
+<figure aria-label="На сколько дней осталось товара">
+<p><strong>1 зона</strong> ниже порога</p>
+<ul class="zones">
+<li><span>Южная</span><b>1,4 дня</b><span class="scale" style="--level:23%" aria-hidden="true"></span></li>
+<li><span>Центральная</span><b>3,8 дня</b><span class="scale" style="--level:63%" aria-hidden="true"></span></li>
+<li><span>Северная</span><b>5,2 дня</b><span class="scale" style="--level:87%" aria-hidden="true"></span></li>
+</ul>
+<figcaption>Порог: два дня. Шкала: от нуля до шести дней.</figcaption>
+</figure>
+</section>
+<section id="stock" aria-labelledby="stock-heading">
+<h2 id="stock-heading">Остатки по зонам</h2>
+<table><thead><tr><th scope="col">Зона</th><th scope="col">Дней</th><th scope="col">Статус</th></tr></thead>
+<tbody><tr><td>Южная</td><td>1,4</td><td>Ниже порога</td></tr><tr><td>Центральная</td><td>3,8</td><td>В норме</td></tr><tr><td>Северная</td><td>5,2</td><td>В норме</td></tr></tbody></table>
+</section>
+</main>
+</html>

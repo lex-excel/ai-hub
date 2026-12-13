@@ -56,6 +56,8 @@ let currentPath = ''
 let pending = []
 const text = []
 const problems = []
+const tabsByGroup = new Map()
+let group = ''
 
 
 const remote = {
@@ -83,6 +85,17 @@ function render(node, key) {
     else Object.entries(style).forEach(([name, value]) => {
       if (value !== null && typeof value === 'object') problems.push(`style.${name} = объект ${JSON.stringify(value)}`)
     })
+  }
+  if (node.props.role === 'tablist') {
+    const parentGroup = group
+    group = node.props['aria-label']
+    tabsByGroup.set(group, new Map())
+    render(node.children, key)
+    group = parentGroup
+    return
+  }
+  if (node.props.role === 'tab' && tabsByGroup.has(group)) {
+    tabsByGroup.get(group).set(node.children.find(child => typeof child === 'string'), node.props)
   }
   if (node.type === 'fragment') { render(node.children, key); return }
   if (typeof node.type !== 'function') { render(node.children, key); return }
@@ -125,23 +138,99 @@ async function main() {
   if (!Balances) { console.log('Balances не найден'); process.exit(2) }
 
   const sessionId = 'stand'
-  for (let pass = 0; pass < 12; pass += 1) {
-    dirty = false
-    text.length = 0
-    pending = []
-    let tree
-    try { tree = Balances({ remote, sessionId }) } catch (error) { problems.push('Balances: ' + error.message) }
-    if (tree) render(tree, 'root')
-    const effects = pending.slice()
-    effects.forEach(fn => { try { fn() } catch (error) { problems.push('effect: ' + error.message) } })
-    await flush()
-    await flush()
-    if (!dirty) break
+  async function paint() {
+    for (let pass = 0; pass < 12; pass += 1) {
+      dirty = false
+      text.length = 0
+      tabsByGroup.clear()
+      pending = []
+      let tree
+      try { tree = Balances({ remote, sessionId }) } catch (error) { problems.push('Balances: ' + error.message) }
+      if (tree) render(tree, 'root')
+      const effects = pending.slice()
+      effects.forEach(fn => { try { fn() } catch (error) { problems.push('effect: ' + error.message) } })
+      await flush()
+      await flush()
+      if (!dirty) break
+    }
   }
+  await paint()
 
   const joined = text.filter(part => part.trim()).join(' ')
   console.log(`символов текста: ${joined.length}`)
   const expected = process.argv.slice(4)
+  if (expected[0] === '--task-tabs') {
+    expected.shift()
+    const groupName = 'Что показать в задачах'
+    const getTabs = () => tabsByGroup.get(groupName) || new Map()
+    const hasOwner = expected.shift() === 'owner'
+    const labels = ['Ждут вас', 'Открытые', 'Последние']
+    const check = (condition, message) => { if (!condition) problems.push(message) }
+    const active = () => [...getTabs()].find(([, p]) => p['aria-selected'] === 'true')?.[0]
+    check([...getTabs().keys()].join('|') === labels.join('|'), 'Вкладки задач должны совпадать с вкладками планов')
+    check(active() === (hasOwner ? labels[0] : labels[1]), 'Неверная вкладка задач по умолчанию')
+    const waiting = getTabs().get(labels[0])
+    check(waiting && !waiting.disabled && waiting['aria-disabled'] !== 'true', 'Вкладка Ждут вас должна быть доступна')
+    if (waiting) {
+      waiting.onClick()
+      await paint()
+      check(active() === labels[0], 'Клик не открыл Ждут вас')
+      check(text.includes(hasOwner ? 'Задача на приёмке' : 'Задач, ждущих вашего решения, нет'), 'Не показано нужное содержимое Ждут вас')
+      if (!hasOwner) check(!text.some(part => part.includes('решение за вами:')), 'При нуле видна подсказка о требуемом решении')
+      getTabs().get(labels[0])?.onKeyDown({ key: 'ArrowRight', preventDefault() {}, currentTarget: {} })
+      await paint()
+      check(active() === labels[1], 'Стрелка не вернула на Открытые')
+      check(text.includes('Проверка очереди'), 'Открытая задача не показана')
+    }
+  }
+  if (expected[0] === '--sections') {
+    expected.shift()
+    const plan = 'Какие планы показать'
+    const economy = 'Что показать в экономике'
+    const subscriptions = 'Что показать в блоке лимитов и очереди'
+    const expectTabs = (groupName, labels) => {
+      const names = [...(tabsByGroup.get(groupName) || []).keys()].join('|')
+      if (names !== labels.join('|')) problems.push(groupName + ': ' + names)
+    }
+    const assertText = (label, visible = true) => {
+      if (text.includes(label) !== visible) problems.push('видимость «' + label + '» должна быть ' + visible)
+    }
+    const select = async (groupName, label, keyboard) => {
+      const tabs = tabsByGroup.get(groupName)
+      const button = tabs?.get(label)
+      if (!button) { problems.push('нет вкладки ' + label); return }
+      if (keyboard) {
+        const active = [...tabs.values()].find(props => props['aria-selected'] === 'true')
+        active?.onKeyDown({ key: keyboard, preventDefault() {}, currentTarget: {} })
+      } else {
+        button.onClick()
+      }
+      await paint()
+      if (tabsByGroup.get(groupName)?.get(label)?.['aria-selected'] !== 'true') problems.push('не выбрана вкладка ' + label)
+    }
+    expectTabs(plan, ['Ждут вас', 'Открытые', 'Последние'])
+    expectTabs(economy, ['Бюджет', 'Остатки API', 'Платежи'])
+    expectTabs(subscriptions, ['Окна', 'Очередь'])
+    assertText('План решения')
+    assertText('План стенда', false)
+    await select(plan, 'Открытые')
+    assertText('План стенда')
+    assertText('План решения', false)
+    assertText('Отложенные: 1')
+    await select(plan, 'Последние', 'End')
+    assertText('План из архива')
+    assertText('Недельный бюджет API')
+    await select(economy, 'Остатки API')
+    assertText('Пополнять не нужно')
+    assertText('Недельный бюджет API', false)
+    await select(economy, 'Платежи')
+    assertText('Codex тестовая подписка')
+    assertText('VPS · demo.example')
+    assertText('19.12.2026 · через 1 дн. · 1 234 ₸')
+    await select(subscriptions, 'Очередь')
+    assertText('worker ещё не запускался')
+    assertText('Лимиты Codex и ZCode')
+  }
   for (const label of expected.length ? expected : ['Задачи', 'Планы']) {
     if (!text.includes(label)) problems.push('панель не показала: ' + label)
   }

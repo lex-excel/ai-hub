@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import unittest
+from contextlib import redirect_stdout
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from io import StringIO
 from unittest import mock
 
 HUB = Path(__file__).resolve().parent.parent
@@ -13,6 +17,7 @@ sys.path.insert(0, str(HUB / "tools"))
 import hubtest  # noqa: E402,F401  — изоляция временных каталогов (I-0035)
 
 import dispatch  # noqa: E402
+import delegate  # noqa: E402
 
 
 def fake_card(*, status="QUEUED", level="L1", task_type="code-change", title="Проверка брифа"):
@@ -20,7 +25,8 @@ def fake_card(*, status="QUEUED", level="L1", task_type="code-change", title="П
             "status": status, "level": level}
     if task_type:
         meta["type"] = task_type
-    body = "## Цель\nСделать проверку.\n\n## Критерии готовности\n- тест exit 0\n"
+    body = "## Обоснование\nЕсть воспроизводимый тест.\n\n## Цель\nСделать проверку.\n\n## Критерии готовности\n- тест exit 0\n"
+    meta["approved_scope"] = dispatch.hub.scope_digest(meta, body)
     return HUB / "tasks" / "T-9000.md", meta, body
 
 
@@ -112,15 +118,135 @@ class OfflineBrief(unittest.TestCase):
             dispatch, "_route_availability",
             return_value={name: {"available": True} for name in (*dispatch.CANDIDATE_ROUTES, "polza-sol")}))
         self.enterContext(mock.patch.object(dispatch.learn, "load_ledger", return_value=[]))
+        self.enterContext(mock.patch.object(
+            dispatch.route_tool, "SUBSCRIPTIONS", hubtest.RUN_DIR / "subscriptions.yaml"))
+        dispatch.route_tool.SUBSCRIPTIONS.write_text("- provider: openai\n  paid_until: 2099-01-01\n",
+                                                     encoding="utf-8")
+        self.enterContext(mock.patch.object(dispatch.budget_tool, "STATE", hubtest.RUN_DIR / "budget.json"))
+        self.enterContext(mock.patch.object(dispatch.budget_tool, "load_cap", return_value=100))
+        self.enterContext(mock.patch.object(dispatch.route_tool, "codex_status", return_value={
+            "stale": False, "five_hour": {"used_percent": 5}, "week": {"used_percent": 5},
+        }))
+
+    def budget(self, spent=0):
+        return {"spent_rub": spent, "spend_fresh": True,
+                "week_start": dispatch.budget_tool.week_bounds()[0].date().isoformat()}
 
 
 class BriefTests(OfflineBrief):
+    def test_codex_deadline_and_conflicts_block_without_fallback(self):
+        for legacy, paid_until, day, allowed, reason in (
+            ("", "2026-12-16", 16, True, ""),
+            ("", "2026-12-16", 17, False, "закончилась"),
+            ("", "", 16, False, "неизвестен"),
+            ("", "2026-12-XX", 16, False, "некорректная"),
+            ("2026-12-17", "2026-12-16", 16, False, "конфликт"),
+        ):
+            with self.subTest(legacy=legacy, paid_until=paid_until, day=day):
+                dispatch.route_tool.SUBSCRIPTIONS.write_text(
+                    f"- provider: openai\n  paid_until: {paid_until}\n  next_payment: 2026-12-20\n",
+                    encoding="utf-8")
+                cfg = {**dispatch.route_tool.load_config(), "codex_paid_until": legacy}
+                clock = dispatch.route_tool.codex_subscription
+                with mock.patch.object(dispatch.route_tool, "load_config", return_value=cfg), \
+                        mock.patch.object(dispatch.route_tool, "codex_subscription",
+                                          side_effect=lambda c, _: clock(c, date(2026, 12, day))), \
+                        mock.patch.object(dispatch, "_read", return_value=fake_card()):
+                    result = dispatch.build_brief("T-9000", include_economy=False)["launch"]
+                self.assertEqual(result["allow"], allowed)
+                self.assertEqual(result["route"], "standard" if allowed else None)
+                if reason:
+                    self.assertIn(reason, result["why"])
+
+    def test_budget_denies_brief_delegate_and_reserve_before_any_process(self):
+        budget = dispatch.budget_tool
+        card = fake_card(task_type="summary", level="L0")
+        snapshot = {"control": {"budget": self.budget(610.25)}}
+        with mock.patch.object(budget, "load_cap", return_value=1500), \
+                mock.patch.object(dispatch.economy_tool, "snapshot", return_value=snapshot), \
+                mock.patch.object(dispatch, "_read", return_value=card), \
+                mock.patch.object(dispatch.hub, "read_task", return_value=card[1:]), \
+                mock.patch.object(dispatch.hub, "get_task_path", return_value=card[0]), \
+                mock.patch.object(delegate, "project_dir", return_value=hubtest.RUN_DIR), \
+                mock.patch.object(delegate.subprocess, "Popen") as spawn:
+            launch = dispatch.build_brief("T-9000", money=1000)["launch"]
+            self.assertFalse(launch["allow"])
+            verdict = launch["limits"]["budget"]
+            self.assertFalse(verdict["allow"])
+            self.assertEqual(verdict["amount"], 1000)
+            self.assertAlmostEqual(verdict["left"], 889.75)
+            allowed = dispatch.build_brief("T-9000", money=1)["launch"]["limits"]["budget"]
+            self.assertTrue(allowed["allow"])
+            self.assertEqual(allowed["amount"], 1)
+            with redirect_stdout(StringIO()):
+                self.assertEqual(budget.main(["check", "--amount", "1000"]), 3)
+            with self.assertRaisesRegex(delegate.DelegateError, "бюджет"):
+                delegate.build_plan("T-9000", route_name="fast", task_type="summary", money=1000)
+            self.assertFalse(budget.reserve(1000, "T-9000", path=budget.STATE, aggregate=True)["allow"])
+            plan = delegate.build_plan("T-9000", route_name="fast", task_type="summary", money=1,
+                                       part="Одна строка публичного текста. Верни количество слов.",
+                                       part_id="l0-word-count")
+            dry = delegate.execute(plan)
+            self.assertFalse(dry["executed"])
+            self.assertNotIn("ok", dry)
+            self.assertEqual((dry["model"], dry["effort"]), ("deepseek/deepseek-flash", "low"))
+            self.assertIn("deepseek/deepseek-flash#low", dry["command"])
+            self.assertNotIn("--variant", dry["command"])
+            self.assertNotIn("--auto", dry["command"])
+            self.assertNotIn("Есть воспроизводимый тест", plan["prompt"])
+            spawn.assert_not_called()
+        self.assertFalse(budget.STATE.exists())
+
+    def test_budget_counts_only_separate_settlements_and_keeps_open_reservations(self):
+        budget = dispatch.budget_tool
+        state = {"week": budget.week_key(), "entries": [
+            {"status": "spent", "actual": 25, "included_in_spend": True},
+            {"status": "spent", "actual": 10},
+            {"status": "reserved", "amount": 5},
+        ], "archive": [{"status": "reserved", "amount": 3}]}
+        report = {"control": {"budget": self.budget(30)}}
+        with mock.patch.object(budget, "load_state", return_value=state):
+            result = budget.check(53, path=budget.STATE, aggregate=True, report=report)
+            self.assertEqual(result["used"], 48)
+            self.assertFalse(result["allow"])
+            report["control"]["budget"]["spend_fresh"] = False
+            self.assertFalse(budget.check(1, path=budget.STATE, aggregate=True, report=report)["allow"])
+
+    def test_interactive_launch_passes_brief_model_and_effort(self):
+        for weight, effort in (("light", "low"), ("heavy", "medium")):
+            card = fake_card(level="L0")
+            card[1].update(assignee="codex", weight=weight)
+            args = SimpleNamespace(task_id="T-9000", reference=dispatch.hub.task_ref(*card[1:]),
+                                   no_daemon=True, effort=None, effort_reason="")
+            with self.subTest(weight=weight), mock.patch.object(dispatch, "_read", return_value=card), \
+                    mock.patch.object(dispatch.economy_tool, "snapshot", return_value={}), \
+                    mock.patch.object(dispatch.hub, "get_task_path", return_value=card[0]), \
+                    mock.patch.object(dispatch.hub, "read_task", return_value=card[1:]), \
+                    mock.patch.object(dispatch.hub, "check_project"), \
+                    mock.patch.object(dispatch.hub, "task_write_lock"), \
+                    mock.patch.object(dispatch.hub, "_mutate"), \
+                    mock.patch.object(dispatch.hub, "finish_launched_session"), \
+                    mock.patch.object(delegate.codexbin, "find_codex", return_value="codex-fixture"), \
+                    mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                dispatch.hub.cmd_task_launch(args)
+                command = run.call_args.args[0]
+                self.assertEqual(command[3:8], ["-m", "gpt-6.2-sol", "-c",
+                                                f"model_reasoning_effort={effort}", "--no-daemon"])
+
+    def test_high_requires_reason(self):
+        with mock.patch.object(dispatch, "_read", return_value=fake_card()):
+            blocked = dispatch.build_brief("T-9000", include_economy=False, effort="high")["launch"]
+            ready = dispatch.build_brief("T-9000", include_economy=False, effort="high",
+                                         effort_reason="Независимая проверка согласованности миграции")["launch"]
+        self.assertFalse(blocked["allow"])
+        self.assertTrue(ready["allow"])
+        self.assertEqual(ready["effort"], "high")
+        self.assertIn("миграции", ready["why"])
     def test_subscription_ignores_budget_of_rejected_api(self):
-        economy = {"control": {"budget": {"left_rub": 0}, "codex": {"week": {"used_percent": 5}}},
+        economy = {"control": {"budget": self.budget(100)},
                    "warnings": [{"severity": "critical", "code": "budget-exhausted"}]}
-        with mock.patch.object(dispatch, "_read", return_value=fake_card(task_type="summary")), \
-                mock.patch.object(dispatch.economy_tool, "snapshot", return_value=economy), \
-                mock.patch("budget.load_cap", side_effect=AssertionError("API budget accessed")):
+        with mock.patch.object(dispatch, "_read", return_value=fake_card()), \
+                mock.patch.object(dispatch.economy_tool, "snapshot", return_value=economy):
             brief = dispatch.build_brief("T-9000", money=50)
         self.assertEqual(brief["selected_route"], "standard")
         self.assertEqual(brief["route"]["executor"], "codex")
@@ -144,7 +270,7 @@ class BriefTests(OfflineBrief):
         self.assertIsNone(brief["selected_route"])
 
     def test_api_forecast_is_not_authorization(self):
-        economy = {"control": {"budget": {"left_rub": 100}, "estimates": {"fast": {"rub": 1}}}}
+        economy = {"control": {"budget": self.budget(), "estimates": {"fast": {"rub": 1}}}}
         with mock.patch.object(dispatch, "_read", return_value=fake_card(task_type="summary")), \
                 mock.patch.object(dispatch.economy_tool, "snapshot", return_value=economy), \
                 mock.patch.object(dispatch.route_tool, "codex_status", return_value={}):
@@ -172,11 +298,11 @@ class BriefTests(OfflineBrief):
         self.assertFalse(brief["ready"])
         self.assertIsNone(brief["selected_route"])
 
-    def test_fallback_order_uses_billing_priority(self):
+    def test_available_alternatives_do_not_trigger_fallback(self):
         rows = [{"route": kind, "billing": kind, "allow": True} for kind in ("api", "free")]
-        for priority in (["free", "api"], ["api", "free"]):
-            selected, _, _ = dispatch._selection("L0", "card", "summary", None, rows, priority=priority)
-            self.assertEqual(selected, priority[0])
+        selected, _, ready = dispatch._selection("L0", "card", "summary", "fast", rows)
+        self.assertIsNone(selected)
+        self.assertFalse(ready)
 
     def test_brief_builds_route_and_skills(self):
         with mock.patch.object(dispatch, "_read", return_value=fake_card()):
@@ -199,6 +325,8 @@ class BriefTests(OfflineBrief):
         self.assertTrue(model["catalog_as_of"])
         self.assertTrue(model["fresh"])
         self.assertIn("candidates", model)
+        self.assertEqual((brief["launch"]["version"], brief["launch"]["allow"], brief["launch"]["model"],
+                          brief["launch"]["effort"]), (1, True, "gpt-6.2-sol", "medium"))
 
     def test_launch_status_matches_delegation(self):
         for status in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
@@ -245,9 +373,9 @@ class BriefTests(OfflineBrief):
         economy = {
             "ok": True, "topups": [], "warnings": [],
             "control": {
-                "budget": {"left_rub": 100.0},
+                "budget": self.budget(),
                 "codex": {
-                    "as_of": "2026-12-06T15:43:11+00:00", "stale": True,
+                    "as_of": "2026-12-06T15:43:11+00:00", "stale": False,
                     "stale_after_minutes": 10, "threshold_percent": 95,
                     "blocked": True, "blocked_window": "week",
                     "five_hour": {"used_percent": 10, "reset_at": "2026-12-06T19:09:52+00:00"},

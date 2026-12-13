@@ -51,6 +51,9 @@ TASK_ZONES = {
     "analyst": lambda item: item["status"] in ("PLANNING", "WAITING_APPROVAL"),
     "developer": lambda item: item["status"] == "RUNNING",
     "auditor": lambda item: item["status"] == "REVIEW",
+    "creative-producer": lambda item: (
+        item.get("assignee") == "creative-producer" and item["status"] in OPEN_STATUSES
+    ),
 }
 
 # Карта «шаг журнала → роль, которая его ведёт». Проверяется по порядку:

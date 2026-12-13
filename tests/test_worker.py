@@ -33,12 +33,12 @@ class WorkerTests(unittest.TestCase):
         stack.enter_context(patch.multiple(worker.hub, HUB=self.root, TASKS_DIR=self.tasks,
                                            STORAGE_DIR=self.storage))
         self.brief = {
-            "selected_route": "standard", "route": {"allow": True},
-            "quota": {"available": True, "blocked": False, "stale": True},
-            "preflight": {"allow": True},
+            "launch": {"version": 1, "allow": True, "route": "standard",
+                       "model": "gpt-6.2-sol", "effort": "medium"},
         }
         self.brief_exit = 0
-        self.delegate_results = [{"ok": True, "exit": 0, "run_dir": "artifacts/Codex run"}]
+        self.delegate_results = [{"ok": True, "executed": True, "exit": 0,
+                                  "run_dir": "artifacts/Codex run"}]
         self.commands = []
         self.cli = stack.enter_context(patch.object(worker.subprocess, "run", side_effect=self.run_cli))
 
@@ -103,10 +103,14 @@ class WorkerTests(unittest.TestCase):
 
         self.assertEqual(self.invoke("once")[0], 0)
         self.assertEqual(self.commands[0], ("dispatch.py", ["brief", "T-0008", "--type", "infra", "--json"]))
-        self.assertEqual(self.commands[2], ("delegate.py", [
-            "run", "T-0008", "--route", "standard", "--type", "infra",
-            "--execute", "--json", "--note-card",
-        ]))
+        script, args = self.commands[2]
+        self.assertEqual(script, "delegate.py")
+        self.assertEqual(args[:11], ["run", "T-0008", "--route", "standard", "--type", "infra",
+                                     "--model", "gpt-6.2-sol", "--effort", "medium", "--worker-attempt"])
+        self.assertRegex(args[11], r"^[0-9a-f]{32}$")
+        self.assertEqual(args[12], "--worker-scope")
+        self.assertRegex(args[13], r"^[0-9a-f]{64}$")
+        self.assertEqual(args[14:], ["--execute", "--json", "--note-card"])
         self.assertEqual(len(self.commands), 4)
         self.assertEqual([task["id"] for task in self.saved()["waiting"]], ["T-0007"])
 
@@ -114,15 +118,11 @@ class WorkerTests(unittest.TestCase):
         path = self.card(1)
         original = path.read_bytes()
         self.brief_exit = 3
-        variants = (
-            ("selected_route", "fast", "маршрут fast"),
-            ("route", {"allow": False}, "Маршрут standard запрещён"),
-            ("quota", {"available": True, "blocked": True}, "95%"),
-            ("quota", {"available": False}, "недоступны"),
-            ("preflight", {"allow": False, "reasons": ["Лимит"]}, "Лимит"),
-        )
-        for key, replacement, reason in variants:
-            with self.subTest(key=key, replacement=replacement), patch.dict(self.brief, {key: replacement}):
+        variants = ("Срок неизвестен", "Окно 95%", "Нужны свежие окна", "Лимит")
+        for reason in variants:
+            with self.subTest(reason=reason), patch.dict(self.brief["launch"], {
+                "allow": False, "blockers": [reason],
+            }):
                 code, stdout, _ = self.invoke("once")
                 self.assertEqual(code, 0)
                 self.assertIn(reason, stdout)
@@ -153,7 +153,8 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.saved()["waiting"], [])
 
     def test_delegate_refusal_blocks_without_retry(self):
-        for result in ({"ok": False, "exit": 7}, {"ok": False, "error": "Маршрут запрещён"}):
+        for result in ({"ok": False, "exit": 7}, {"ok": False, "error": "Маршрут запрещён"},
+                       {"ok": True, "executed": False, "exit": 0}):
             with self.subTest(result=result):
                 path = self.card(1)
                 self.commands.clear()
@@ -161,26 +162,55 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(self.invoke("once")[0], 2)
                 self.assertEqual(worker.hubio.read_card(path)[0]["status"], "BLOCKED")
                 self.assertEqual(self.saved()["last"]["status"], "BLOCKED")
-                self.assertIn(result.get("error", "exit=7"), self.commands[-1][1][-1])
+                self.assertIn(result.get("error", f"exit={result.get('exit')}"), self.commands[-1][1][-1])
                 self.assertEqual([script for script, _ in self.commands].count("delegate.py"), 1)
 
-    def test_retries_infrastructure_error_once(self):
+    def test_infrastructure_error_blocks_without_retry(self):
         for failure in (subprocess.TimeoutExpired("delegate.py", 1), OSError("недоступно"),
                         {"ok": False, "exit": None, "error": "таймаут"}):
             with self.subTest(failure=failure):
                 self.card(1)
                 self.commands.clear()
                 self.delegate_results = [failure, {"ok": True, "exit": 0, "run_dir": "artifacts/run"}]
-                self.assertEqual(self.invoke("once")[0], 0)
-                self.assertEqual(self.saved()["last"]["status"], "REVIEW")
-                self.assertEqual([script for script, _ in self.commands].count("delegate.py"), 2)
+                self.assertEqual(self.invoke("once")[0], 2)
+                self.assertEqual(self.saved()["last"]["status"], "BLOCKED")
+                self.assertEqual([script for script, _ in self.commands].count("delegate.py"), 1)
 
-    def test_second_timeout_blocks(self):
-        self.card(1)
-        self.delegate_results = [{"ok": False, "exit": None, "error": "таймаут"}] * 2
-        self.assertEqual(self.invoke("once")[0], 2)
-        self.assertEqual(self.saved()["last"]["error"], "таймаут")
-        self.assertEqual([script for script, _ in self.commands].count("delegate.py"), 2)
+    def test_interrupted_worker_does_not_repeat_a_launch(self):
+        for records_result in (True, False):
+            with self.subTest(records_result=records_result):
+                card = self.card(1)
+                self.card(2)
+
+                def interrupt(command, **kwargs):
+                    if Path(command[1]).name != "delegate.py":
+                        return self.run_cli(command, **kwargs)
+                    active = self.saved()["active"]
+                    meta, body = worker.hubio.read_card(card)
+                    run = self.root / "artifacts" / "T-0001" / "fixture" / "run.json"
+                    run.parent.mkdir(parents=True, exist_ok=True)
+                    worker.hubio.write_json_atomic(run, {
+                        "worker_attempt": active["attempt"] if records_result else "older-attempt",
+                        "task": "T-0001", "worker": "codex", "route": "standard",
+                        "executed": True, "ok": True, "exit": 0, "scope": worker.hub.scope_digest(meta, body),
+                    })
+                    raise KeyboardInterrupt
+
+                self.cli.side_effect = interrupt
+                with self.assertRaises(KeyboardInterrupt):
+                    self.invoke("once")
+                self.assertEqual(worker.hubio.read_card(card)[0]["status"], "RUNNING")
+                self.lock.touch()
+                stale = time.time() - worker.LOCK_MAX_AGE - 1
+                os.utime(self.lock, (stale, stale))
+                self.commands.clear()
+                self.cli.side_effect = self.run_cli
+                self.assertEqual(self.invoke("once")[0], 0 if records_result else 2)
+                status = "REVIEW" if records_result else "BLOCKED"
+                self.assertEqual(worker.hubio.read_card(card)[0]["status"], status)
+                self.assertEqual(self.saved()["last"]["status"], status)
+                self.assertEqual([script for script, _ in self.commands], ["hub.py"])
+                self.assertEqual(self.saved()["waiting"][0]["id"], "T-0002")
 
     def test_fresh_lock_excludes_second_worker(self):
         self.card(1)
@@ -212,7 +242,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(code, 0)
         data = json.loads(stdout)
         self.assertEqual(data, self.saved())
-        self.assertEqual(set(data), {"version", "updated_at", "waiting", "last", "lock"})
+        self.assertEqual(set(data), {"version", "updated_at", "waiting", "last", "lock", "active"})
         self.assertEqual(data["version"], 1)
         self.assertFalse(data["lock"])
         self.assertEqual(data["waiting"][0], {

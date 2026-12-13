@@ -174,7 +174,7 @@ class SnapshotTests(unittest.TestCase):
         env = root / ".env"
         env.write_text(f"DEEPSEEK_API_KEY={key}\n" if key else "", encoding="utf-8")
         return {"providers_path": providers, "routes_path": routes, "env_path": env,
-                "balances_path": root / "none.json"}
+                "balances_path": root / "none.json", "subscriptions_path": root / "subscriptions.yaml"}
 
     def test_expired_codex_makes_standard_unavailable(self):
         with tempfile.TemporaryDirectory() as tmp:

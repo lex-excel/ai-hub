@@ -138,7 +138,7 @@ export function hubSceneLines(reaction: HubReaction): HubSceneLines {
   }
 }
 
-/** Кто из директоров идёт: Пётр — решения, Ольга — сбои и проверка. */
+/** Кто из директоров идёт: первый — решения, второй — сбои и проверка. */
 export function directorFor(kind: HubReactionKind): 0 | 1 {
   return kind === 'approval' ? 0 : 1;
 }

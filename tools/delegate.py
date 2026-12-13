@@ -108,15 +108,6 @@ def resolve_weight(override: str | None, meta: dict, task_type: str) -> str:
     return _type_weight(task_type)
 
 
-def _select_model(task_type: str, level: str, route: str, weight: str) -> dict:
-    """Модель внутри маршрута по каталогу; каталог недоступен — модель маршрута."""
-    try:
-        return catalog_tool.choose(task_type, level, route=route, weight=weight)
-    except (catalog_tool.CatalogError, OSError) as error:
-        return {"selected": None, "effort": None, "catalog_as_of": None,
-                "why": f"каталог моделей недоступен: {error}", "warnings": [], "fallback": None}
-
-
 def _check_requested_model(model: str, route: str, level: str) -> None:
     """Явно запрошенная модель должна быть в каталоге и подходить маршруту."""
     wanted = model.strip()
@@ -132,8 +123,9 @@ def _check_requested_model(model: str, route: str, level: str) -> None:
         raise DelegateError(f"модель {wanted!r} относится к маршруту {card.get('route')}, а не {route}")
     if str(card.get("delegable")).strip().lower() not in ("true", "yes", "1"):
         raise DelegateError(f"модель {wanted!r} не делегируется")
-    if card.get("status") == "deprecated":
-        raise DelegateError(f"модель {wanted!r} устарела; выберите active или preview")
+    provider = data["providers"].get(card.get("provider")) or {}
+    if card.get("status") not in ("active", "preview") or provider.get("status") != "active":
+        raise DelegateError(f"модель {wanted!r} или её провайдер не доступны")
     rank = LEVEL_RANK.get((level or "").strip().upper(), 99)
     if LEVEL_RANK.get(card.get("level_cap"), 0) < rank:
         raise DelegateError(f"модель {wanted!r}: потолок уровня {card.get('level_cap')} ниже {level}")
@@ -141,16 +133,6 @@ def _check_requested_model(model: str, route: str, level: str) -> None:
         card, date.today(), int(data.get("freshness_days") or 30))
     if not fresh:
         raise DelegateError(f"модель {wanted!r} не проверена: {reason}")
-
-
-def _resolve_effort(override: str | None, selection: dict | None) -> str:
-    text = str(override or "").strip().lower()
-    if text:
-        if text not in EFFORTS:
-            raise DelegateError(f"усилие {text!r}: допустимо {', '.join(EFFORTS)}")
-        return text
-    effort = str((selection or {}).get("effort") or "").strip().lower()
-    return effort if effort in EFFORTS else ""
 
 
 def _section(body: str, heading: str) -> str:
@@ -259,19 +241,23 @@ def prompt_for(task_id: str, meta: dict, body: str, *, route_name: str,
     instructions = f"Перед работой прочитай общие правила AI-Hub: `{hub_rules}`.\n"
     if project_rules is not None and project_rules.is_file():
         instructions += f"Прочитай также инструкции проекта в хабе: `{project_rules}`.\n"
-    extra = f"\n## Часть работы (только она)\n{part.strip()}\n" if part.strip() else ""
+    read_only = task_type in ("summary", "plan", "code-review")
+    if read_only and part.strip():
+        scope_text = f"\n## Поручение\n{part.strip()}\n"
+    else:
+        scope_text = (f"\n## Цель\n{goal}\n\n## Требования\n{requirements}\n\n"
+                      f"## Критерии готовности\n{criteria}\n\n## Разрешено\n{allowed}\n")
+        if part.strip():
+            scope_text += f"\n## Часть работы (только она)\n{part.strip()}\n"
+    read_boundary = "- Записывай только согласованный отчёт в каталоге артефактов.\n" if read_only else ""
     out_dir = f"artifacts/{task_id}/{part_id}" if part_id.strip() else f"artifacts/{task_id}"
     return (
         f"Ты исполнитель AI-Hub. Работай в проекте {target}.\n"
         f"{instructions}"
         "Применяй правила рабочего каталога и границы поручения. Если общие правила недоступны, сообщи об этом до изменений.\n"
-        f"Карточка {task_id}: {meta.get('title', '')}.\n"
+        f"Карточка {task_id}.\n"
         f"Тип: {task_type}; уровень данных: {level}; маршрут: {route_name}.\n\n"
-        f"## Цель\n{goal}\n\n"
-        f"## Требования\n{requirements}\n\n"
-        f"## Критерии готовности\n{criteria}\n\n"
-        f"## Разрешено\n{allowed}\n"
-        f"{extra}\n"
+        f"{scope_text}\n"
         "## Границы\n"
         "- Не читай и не пересылай `.env`, `storage/`, `backups/`, ключи и токены.\n"
         "- Не меняй `security/`, политики, инструкции и чужие проекты.\n"
@@ -280,6 +266,7 @@ def prompt_for(task_id: str, meta: dict, body: str, *, route_name: str,
         "  Прямые правки карточки текущей задачи обнаруживаются после прогона и откатываются.\n"
         "- Не делай `git push` и не подключай новые внешние сервисы.\n"
         "- Работай только в границах проекта и согласованного объёма.\n\n"
+        f"{read_boundary}"
         "## Результат\n"
         f"Запиши отчёт и артефакты в `{out_dir}/`: `result.md` (что сделано,\n"
         "что проверено, что не сделано) и, если менял код, `result.json` по\n"
@@ -291,12 +278,15 @@ def prompt_for(task_id: str, meta: dict, body: str, *, route_name: str,
 def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
                level: str | None = None, money: float | None = None,
                worker: str | None = None, model: str | None = None,
-               effort: str | None = None, weight: str | None = None,
+               effort: str | None = None, effort_reason: str = "", weight: str | None = None,
                cwd: Path | None = None, timeout: int = 900,
                budget_cap: float | None = None, part: str = "",
-               part_id: str = "") -> dict:
+               part_id: str = "", worker_attempt: str = "", worker_scope: str = "") -> dict:
     path = hub.get_task_path(task_id)
     meta, body = hub.read_task(path)
+    scope = hub.scope_digest(meta, body)
+    if worker_attempt and scope != worker_scope:
+        raise DelegateError("постановка карточки изменилась после брифа worker")
     resolved_type = (task_type or "").strip().lower()
     if not resolved_type:
         raise DelegateError("нужен --type: без типа нельзя проверить маршрут")
@@ -306,6 +296,9 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
     if key not in ROUTES:
         raise DelegateError(f"неизвестный маршрут {route_name!r}; допустимо {', '.join(ROUTES)}")
     spec = ROUTES[key]
+    if (meta.get("type") in ("code-change", "infra") and spec["worker"] != "codex"
+            and resolved_type in ("summary", "plan", "code-review") and not (part.strip() and part_id.strip())):
+        raise DelegateError("для отдельного этапа чтения нужны границы --part и идентификатор --part-id")
 
     # Уровень данных: free — только L0; код/CLI мимо DLP — L0/L1.
     rank = LEVEL_RANK.get(resolved_level, 99)
@@ -324,17 +317,21 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
 
     # Вес задачи (P-0026): карточка важнее типа, неизвестный — heavy.
     resolved_weight = resolve_weight(weight, meta, resolved_type)
-    selection = _select_model(resolved_type, resolved_level, key, resolved_weight)
-    selected_model = spec["model"]
-    if selection.get("selected"):
-        selected_model = selection["selected"]
+    selection = catalog_tool.launch_choice(resolved_type, resolved_level, key, resolved_weight,
+                                           effort=None if worker_attempt else effort,
+                                           effort_reason=effort_reason)
+    selected_model = selection.get("selected")
+    if worker_attempt and (model != selected_model or effort != selection.get("effort")):
+        raise DelegateError("модель или усилие изменились после брифа worker")
     if model is not None:
         _check_requested_model(model, key, resolved_level)
         selected_model = model.strip()
         # Явный запрос модели — это смена выбора: причина должна остаться в плане.
         selection = {**selection, "selected": selected_model,
                      "why": (selection.get("why") or "") + "; модель задана явно (--model)"}
-    selected_effort = _resolve_effort(effort, selection)
+    selected_effort = selection.get("effort")
+    if not selected_model or not selected_effort:
+        raise DelegateError(selection["why"])
 
     cap = None
     if spec["billing"] == "api":
@@ -375,14 +372,14 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
                 "и нет codex.exe приложения ChatGPT; проверьте `py -3 -B tools/codexbin.py`")
         command = [executable, "-a", "never",
                    "-s", "workspace-write", "exec"]
-        if selected_model:
-            command.extend(["-m", selected_model])
-        if selected_effort:
-            command.extend(["-c", f"model_reasoning_effort={selected_effort}"])
+        command.extend(catalog_tool.codex_args(selected_model, selected_effort))
         command.extend(["--skip-git-repo-check", "-C", str(target), "--json", "-"])
     elif selected_worker == "opencode":
-        command = [shutil.which("opencode") or "opencode", "run", "-m", selected_model,
-                   "--auto", "--format", "json", prompt]
+        # OpenCode 2 uses the provider/model#variant selector; it has no --variant.
+        # Never pass --auto: explicit permission checks must remain in force.
+        command = [shutil.which("opencode") or "opencode", "run", "-m",
+                   f"{selected_model}#{selected_effort}" if selected_effort else selected_model,
+                   "--format", "json", prompt]
     else:
         # http-воркер (T-0151): один OpenAI-совместимый исполнитель для Polza и
         # Polza. Промпт идёт через stdin, ключ воркер читает из .env сам.
@@ -393,7 +390,7 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
 
     return {
         "task": task_id,
-        "scope": hub.scope_digest(meta, body),
+        "scope": scope,
         # Тип отдельного этапа может отличаться от типа родительской задачи.
         "card_route": {key: meta.get(key) for key in ("type", "weight")},
         "title": meta.get("title", ""),
@@ -401,6 +398,7 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
         "worker": selected_worker,
         "model": selected_model,
         "effort": selected_effort,
+        "effort_reason": effort_reason.strip() or None,
         "weight": resolved_weight,
         "model_selection": {field: selection.get(field) for field in
                             ("selected", "why", "effort", "fallback", "catalog_as_of",
@@ -414,6 +412,7 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
         "prompt": prompt,
         "part": part.strip(),
         "part_id": part_id.strip(),
+        "worker_attempt": worker_attempt or None,
         "preflight": decision,
         "artifacts": str(ARTIFACTS / task_id),
     }
@@ -422,28 +421,14 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
 def _route_preflight(task: str, key: str, task_type: str, level: str, *,
                      money: float | None, cap: float | None,
                      weight: str | None = None) -> dict:
-    spec = ROUTES[key]
     try:
         config = route_tool.load_config()
-        rule = config["types"].get(task_type)
-        if (rule and rule.get("executor") == "local") or PROVIDERS.get(key) == "local":
-            # Локальный контур: облачный провайдер не утверждается,
-            # гейт проверяет уровень отдельно (L1–L3; L4 запрещён).
-            if rule:
-                config["types"][task_type] = {
-                    **rule, "executor": "local", "provider": PROVIDERS[key],
-                    "model": spec["model"], "billing": spec["billing"],
-                }
-        elif rule and rule.get("executor") in ("codex", "model"):
-            config["types"][task_type] = {
-                **rule, "executor": "codex" if key == "standard" else "model",
-                "provider": PROVIDERS[key], "model": spec["model"], "billing": spec["billing"],
-            }
+        config = route_tool.launch_config(config, task_type, key)
         # Окна лёгкой задачи имеют разные пороги. Максимум теряет тип окна.
-        quota = route_tool.codex_status(BALANCES) if key == "standard" else None
+        quota = economy.codex_quota_snapshot(BALANCES) if key == "standard" else None
         decision = preflight.decide(task=task, task_type=task_type, level=level,
                                     money=money, codex_quota=quota, weight=weight,
-                                    budget_cap=cap, routes_config=config)
+                                    budget_cap=cap, routes_config=config, launch=True)
     except Exception as error:  # noqa: BLE001 — ошибка допуска запрещает запуск
         raise DelegateError(f"preflight: {error}") from error
     if not decision["allow"]:
@@ -674,6 +659,7 @@ def _execute(plan: dict) -> dict:
                 verdict = budget_tool.reserve(
                     budget["amount"], plan["task"], plan["route"],
                     cap=budget["cap"], path=budget_tool.STATE, part_id=part_id, run_id=run_id,
+                    aggregate=True,
                 )
                 if not verdict["allow"]:
                     result.update({"executed": False, "ok": False,
@@ -778,12 +764,15 @@ def main(argv: list[str] | None = None) -> int:
                          help="модель из каталога для этого маршрута (P-0026)")
         cmd.add_argument("--effort", default=None, choices=EFFORTS,
                          help="усилие reasoning для Codex: low | medium | high")
+        cmd.add_argument("--effort-reason", default="", help="основание для high")
         cmd.add_argument("--weight", default=None, choices=WEIGHTS,
                          help="вес задачи для порога окна Codex: light | heavy")
         cmd.add_argument("--cwd", default=None)
         cmd.add_argument("--timeout", type=int, default=900)
         cmd.add_argument("--part", default="", help="текст подзадачи: что делает именно этот исполнитель")
         cmd.add_argument("--part-id", default="", help="короткий id подзадачи для каталога артефактов")
+        cmd.add_argument("--worker-attempt", default="", help=argparse.SUPPRESS)
+        cmd.add_argument("--worker-scope", default="", help=argparse.SUPPRESS)
         cmd.add_argument("--json", action="store_true")
         if name == "run":
             cmd.add_argument("--execute", action="store_true",
@@ -795,9 +784,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         plan = build_plan(args.task_id, route_name=args.route, task_type=args.task_type,
                           level=args.level, money=args.money, worker=args.worker,
-                          model=args.model, effort=args.effort, weight=args.weight,
+                          model=args.model, effort=args.effort, effort_reason=args.effort_reason,
+                          weight=args.weight,
                           cwd=Path(args.cwd) if args.cwd else None,
-                          timeout=args.timeout, part=args.part, part_id=args.part_id)
+                          timeout=args.timeout, part=args.part, part_id=args.part_id,
+                          worker_attempt=args.worker_attempt, worker_scope=args.worker_scope)
         plan["note_card"] = bool(getattr(args, "note_card", False))
         if args.command == "plan":
             output = {k: v for k, v in plan.items() if k != "prompt"}

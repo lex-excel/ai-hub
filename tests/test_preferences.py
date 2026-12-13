@@ -34,7 +34,9 @@ class Preferences(unittest.TestCase):
     def test_choice(self):
         card = (Path("fake"), dict(id="T-9000", title="Тест", type="plan",
                 status="RUNNING", level="L1"), "## Цель\nПлан\n## Критерии готовности\n- Сроки")
-        with patch.object(dispatch, "_read", return_value=card):
+        with patch.object(dispatch, "_read", return_value=card), \
+                patch.object(dispatch, "_route_availability", return_value={}), \
+                patch.object(dispatch.route_tool, "codex_status", return_value={}):
             with patch.object(preferences, "read", return_value={}):
                 before = dispatch.build_brief("T-9000", include_economy=False)
             with patch.object(preferences, "read", return_value={"confirmed": ["Кратко"]}):

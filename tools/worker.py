@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -125,20 +126,12 @@ def preflight(task):
     if result.returncode not in (0, 3) or brief.get("ok") is False:
         detail = brief.get("error") or f"код {result.returncode}"
         raise WorkerError(f"dispatch brief: {detail}")
-    route = brief.get("route") or {}
-    quota = brief.get("quota") or {}
-    check = brief.get("preflight") or {}
-    if quota.get("blocked"):
-        return f"Достигнут порог квоты Codex ({quota.get('threshold_percent') or 95}%)"
-    if not quota.get("available"):
-        return "Данные о квоте Codex недоступны"
-    if brief.get("selected_route") != "standard":
-        return f"Выбран маршрут {brief.get('selected_route') or '—'}. {brief.get('why') or ''}".strip()
-    if not route.get("allow"):
-        return route.get("reason") or "Маршрут standard запрещён"
-    if not check.get("allow"):
-        return "; ".join(check.get("reasons") or []) or "Preflight запретил запуск"
-    return ""
+    launch = brief.get("launch") or {}
+    if launch.get("version") != 1 or launch.get("allow") is not True:
+        return None, ". ".join(launch.get("blockers") or ["Бриф не разрешает запуск"])
+    if launch.get("route") != "standard" or not launch.get("model") or not launch.get("effort"):
+        return None, "Для очереди нужен маршрут standard с моделью и усилием"
+    return launch, ""
 
 
 def set_status(task_id, reference, status, note):
@@ -149,10 +142,13 @@ def set_status(task_id, reference, status, note):
         raise WorkerError(f"{task_id}: переход в {status} отклонён: {detail}")
 
 
-def delegate_once(task):
+def delegate_once(task, launch, active):
     try:
-        result = run_cli("delegate.py", "run", task["id"], "--route", "standard",
-                         "--type", task["type"], "--execute", "--json", "--note-card")
+        result = run_cli("delegate.py", "run", task["id"], "--route", launch["route"],
+                         "--type", task["type"], "--model", launch["model"],
+                         "--effort", launch["effort"], "--worker-attempt", active["attempt"],
+                         "--worker-scope", active["ref"].partition(":")[2],
+                         "--execute", "--json", "--note-card")
     except (subprocess.TimeoutExpired, OSError) as error:
         return {"ok": False, "exit": None, "error": str(error)}
     try:
@@ -166,9 +162,31 @@ def outcome(task, status, run_dir=None, error=None):
             "at": timestamp()}
 
 
-def snapshot(waiting, last, locked):
+def snapshot(waiting, last, locked, active=None):
     return {"version": 1, "updated_at": timestamp(), "waiting": [task for task, _ in waiting],
-            "last": last, "lock": locked}
+            "last": last, "lock": locked, "active": active}
+
+
+def recover(active):
+    task_id = active["task"]
+    try:
+        meta, body = hub.read_task(hub.get_task_path(task_id))
+    except (FileNotFoundError, SystemExit):
+        return None
+    if meta.get("status") != "RUNNING" or hub.task_ref(meta, body) != active["ref"]:
+        return None
+    for path in (hub.HUB / "artifacts" / task_id).glob("*/run.json"):
+        result = hubio.read_json_or(path)
+        if (isinstance(result, dict) and result.get("worker_attempt") == active["attempt"]
+                and result.get("task") == task_id and result.get("scope") == hub.scope_digest(meta, body)
+                and result.get("route") == "standard" and result.get("worker") == "codex"
+                and result.get("executed") is True and result.get("ok") is True
+                and type(result.get("exit")) is int and result["exit"] == 0):
+            set_status(task_id, active["ref"], "REVIEW", f"Восстановлен результат Codex: {path}")
+            return outcome(task_id, "REVIEW", str(path.parent))
+    reason = "Исход прерванного запуска неизвестен. Сверьте последствия перед новым запуском."
+    set_status(task_id, active["ref"], "BLOCKED", reason)
+    return outcome(task_id, "BLOCKED", error=reason)
 
 
 def append_run_log(path, status, task_id, error):
@@ -201,11 +219,19 @@ def process_once(queue_path, lock_path, run):
 
         saved = hubio.read_json_or(queue_path) or {}
         last = saved.get("last")
+        active = saved.get("active")
         current = None
         waiting = []
         task_id = run_dir = None
         exit_code = 0
         try:
+            if active:
+                current = recover(active)
+                active = None
+                if current:
+                    run.update(current)
+                    hubio.write_json_atomic(queue_path, snapshot(eligible_tasks(), current, locked=False))
+                    return 2 if current["status"] == "BLOCKED" else 0
             waiting = eligible_tasks()
             if not waiting:
                 print("Очередь Codex пуста")
@@ -213,7 +239,7 @@ def process_once(queue_path, lock_path, run):
                 task, reference = waiting[0]
                 task_id = task["id"]
                 run["task"] = task_id
-                reason = preflight(task)
+                launch, reason = preflight(task)
                 if reason:
                     current = outcome(task_id, "QUEUED", error=reason)
                     print(f"{task_id} остаётся в очереди: {reason}")
@@ -221,16 +247,13 @@ def process_once(queue_path, lock_path, run):
                     current = outcome(task_id, "SKIPPED", error="Карточка изменилась после preflight")
                     print(f"{task_id}: {current['error']}")
                 else:
-                    hubio.write_json_atomic(queue_path, snapshot(waiting, last, locked=True))
+                    active = {"task": task_id, "ref": reference, "attempt": uuid.uuid4().hex}
+                    hubio.write_json_atomic(queue_path, snapshot(waiting, last, locked=True, active=active))
                     set_status(task_id, reference, "RUNNING", "Запуск фонового worker Codex")
 
-                    result = delegate_once(task)
-                    # CLI-отказ приходит без поля exit. Только явный null означает сбой запуска.
-                    if "exit" in result and result["exit"] is None:
-                        print(f"{task_id}: повтор после инфраструктурного сбоя")
-                        result = delegate_once(task)
+                    result = delegate_once(task, launch, active)
                     run_dir = result.get("run_dir")
-                    if result.get("ok") is True and result.get("exit") == 0:
+                    if result.get("executed") is True and result.get("ok") is True and result.get("exit") == 0:
                         note = f"Прогон Codex: {Path(run_dir) / 'run.json'}" if run_dir else "Прогон Codex завершён"
                         set_status(task_id, reference, "REVIEW", note)
                         current = outcome(task_id, "REVIEW", run_dir)
@@ -241,6 +264,7 @@ def process_once(queue_path, lock_path, run):
                         set_status(task_id, reference, "BLOCKED", reason)
                         current = outcome(task_id, "BLOCKED", run_dir, reason)
                         exit_code = 2
+                    active = None
                     print(f"{task_id} → {current['status']}" +
                           (f": {current['error']}" if current["error"] else ""))
             waiting = eligible_tasks()
@@ -250,13 +274,14 @@ def process_once(queue_path, lock_path, run):
             exit_code = 1
         if current:
             run.update(current)
-        hubio.write_json_atomic(queue_path, snapshot(waiting, current or last, locked=False))
+        hubio.write_json_atomic(queue_path, snapshot(waiting, current or last, locked=False, active=active))
         return exit_code
 
 
 def show_status(queue_path, lock_path, as_json):
     saved = hubio.read_json_or(queue_path) or {}
-    current = snapshot(eligible_tasks(), saved.get("last"), lock_is_fresh(lock_stat(lock_path)))
+    current = snapshot(eligible_tasks(), saved.get("last"), lock_is_fresh(lock_stat(lock_path)),
+                       active=saved.get("active"))
     current["updated_at"] = saved.get("updated_at")
     if as_json:
         print(json.dumps(current, ensure_ascii=False, indent=2))

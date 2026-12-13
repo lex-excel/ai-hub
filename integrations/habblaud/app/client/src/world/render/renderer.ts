@@ -27,7 +27,7 @@ import { brandSignSprite, carSprite, truckSprite, propSprite, shadowSprite } fro
 import { countBadge, fallbackIcon } from './shell-sprites';
 import { SmokeZoneFx } from './smokezone';
 import { drawExecutiveScreen, drawParkingMarks, parkingCars, type ParkingCar } from './executive';
-import { MEETING_ID } from '../layout/executive';
+import { DIRECTORS_ID } from '../layout/executive';
 import { decorateElevator, drawSeasonalLights, drawSeasonalWindow, seasonalCostume, seasonalFurniture } from './seasonal';
 import { buildAreaVis, furnitureSprites, opaqueBounds, paintShell, toWallVis, WALL_MARGIN, wallItemOrigin, wallSprites, type AreaVis, type FurnVis, type WallVis } from './scene';
 
@@ -711,7 +711,7 @@ export class Renderer {
         const o = wallItemOrigin(w, s.base);
         ctx.drawImage(s.base.canvas, o.x, o.y + rise);
         const r = s.base.rects?.tv;
-        if (vis.id === MEETING_ID) {
+        if (vis.id === DIRECTORS_ID) {
           if (r) drawExecutiveScreen(ctx, o.x + r.x, o.y + rise + r.y, r.w, r.h, this.sim.executive?.report ?? null);
           return;
         }

@@ -272,19 +272,13 @@ def _candidates(level: str, quota: dict | None, budget_left: float | None,
 
 
 def _selection(level: str, type_source: str, task_type: str | None,
-               preferred: str | None, candidates: list[dict], *,
-               priority: list[str] | None = None) -> tuple[str | None, str, bool]:
+               preferred: str | None, candidates: list[dict]) -> tuple[str | None, str, bool]:
     """Выбранный маршрут, обоснование и отдельная готовность выбора."""
-    order = priority or DEFAULT_BILLING_PRIORITY
-    ranking = {kind: i for i, kind in enumerate(order)}
-    allowed = [row["route"] for row in sorted(
-        candidates, key=lambda row: ranking.get(row.get("billing"), len(order))) if row.get("allow")]
-    selected = preferred if preferred in allowed else (allowed[0] if allowed else None)
+    allowed = {row["route"] for row in candidates if row.get("allow")}
+    selected = preferred if preferred in allowed else None
     if selected is None:
-        why = "ни один кандидат не проходит уровень, квоту и бюджет"
-    elif preferred and selected != preferred:
-        why = (f"тип {task_type} → {preferred}, но он недоступен; "
-               f"выбран {selected} как первый разрешённый")
+        why = next((row["reason"] for row in candidates if row["route"] == preferred),
+                   "для типа не указан маршрут запуска")
     else:
         why = (f"тип {task_type} → {preferred or selected}; "
                f"{selected} разрешён и не нарушает уровень, квоту и бюджет")
@@ -409,7 +403,8 @@ def _skills_for(meta: dict, body: str, task_type: str | None, limit: int) -> lis
 
 def build_brief(task_id: str, *, task_type: str | None = None, level: str | None = None,
                 money: float | None = None, skills_limit: int = 3,
-                include_economy: bool = True) -> dict:
+                include_economy: bool = True, effort: str | None = None,
+                effort_reason: str = "") -> dict:
     path, meta, body = _read(task_id)
     resolved_type, type_source = resolve_task_type(meta, body, task_type)
     card_level = (meta.get("level") or "UNKNOWN").strip().upper()
@@ -422,7 +417,7 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
     if include_economy:
         try:
             economy = economy_tool.snapshot()
-        except economy_tool.EconomyError as error:
+        except (economy_tool.EconomyError, budget_tool.BudgetError, OSError) as error:
             economy = {"ok": False, "warnings": [{"code": "economy-error", "severity": "critical",
                                                   "message": str(error), "action": ""}]}
 
@@ -430,11 +425,12 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
         routes_config = route_tool.load_config()
     except (route_tool.RoutesError, OSError):
         routes_config = None
-    threshold = (routes_config or {}).get("codex_pause_percent") or 95
     quota = quota_from_economy(economy)
-    if quota is None and include_economy:
-        quota = quota_from_economy({"control": {
-            "codex": route_tool.codex_status(BALANCES, threshold_percent=threshold)}})
+    if quota is None:
+        try:
+            quota = quota_from_economy({"control": {"codex": economy_tool.codex_quota_snapshot(BALANCES)}})
+        except (economy_tool.EconomyError, OSError, ValueError):
+            pass
     codex_used = quota.get("used_percent") if quota else None
     weight = resolve_weight(meta, resolved_type, routes_config)
 
@@ -444,15 +440,19 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
         try:
             decision = route_tool.decide(resolved_type, resolved_level,
                                          codex_used=codex_used, codex_quota=quota,
-                                         weight=weight, config=routes_config)
+                                         weight=weight, config=routes_config, launch=True)
         except (route_tool.RoutesError, preflight.columnpolicy.PolicyError,
                 Exception) as error:  # noqa: BLE001 — бриф не должен падать из-за правил
             decision = {"allow": False, "reason": f"маршрут не проверен: {error}"}
 
     economy_control = (economy or {}).get("control") or {}
-    budget_left = (economy_control.get("budget") or {}).get("left_rub")
+    budget_amount = money if money is not None and math.isfinite(money) and money > 0 else 0
+    budget = (budget_tool.check(budget_amount, path=budget_tool.STATE,
+                                aggregate=True, report=economy)
+              if economy is not None else {})
+    budget_left = budget.get("left")
     estimates = economy_control.get("estimates") or {}
-    if money is not None and money > 0:
+    if money is not None and math.isfinite(money) and money > 0:
         estimates = {**estimates, **{key: {"rub": money} for key, spec in
             ((routes_config or {}).get("routes") or {}).items() if spec.get("billing") == "api"}}
     preferred = delegation_hint(decision)
@@ -469,18 +469,8 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
             row.update(allow=False, reason="резерв только по явному решению")
         elif not (decision and decision.get("allow")):
             row.update(allow=False, reason=(decision or {}).get("reason") or "тип не проверен")
-        elif fallback and row["route"] != preferred:
-            row.update(allow=False, reason=f"для типа {resolved_type} резервом назначен {fallback}")
-        elif row["route"] == "standard" and preferred != "standard":
-            # При замене исполнителя меняются срок подписки и пороги окон.
-            rules = routes_config["types"]
-            override = {**rules[resolved_type], "executor": "codex", "provider": row["provider"],
-                        "billing": row["billing"]}
-            check = route_tool.decide(resolved_type, resolved_level, codex_quota=quota,
-                                      weight=weight, config={**routes_config, "types": {
-                                          **rules, resolved_type: override}})
-            if not check["allow"]:
-                row.update(allow=False, reason=check["reason"])
+        elif row["route"] != preferred:
+            row.update(allow=False, reason=f"для типа {resolved_type} предусмотрен {preferred or 'ручной выбор'}")
     learned = None
     eligible = {row["route"] for row in candidates if row["allow"]}
     if resolved_type and eligible:
@@ -489,34 +479,26 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
         except (learn.LearnError, OSError):
             learned = None
     selected_route, selection_why, selection_ready = _selection(
-        resolved_level, type_source, resolved_type, preferred, candidates, priority=priority)
+        resolved_level, type_source, resolved_type, preferred, candidates)
     selected = next((row for row in candidates if row["route"] == selected_route), None)
     paid = bool(selected and selected["billing"] == "api")
     if selected and resolved_type:
         # Как и при запуске, проверяем именно выбранного исполнителя. Оценка
         # расходов на запасной API не относится к подписке или бесплатному пути.
-        rules = routes_config["types"]
-        spec = routes_config["routes"][selected_route]
-        rule = {**rules[resolved_type], "executor": "codex" if selected_route == "standard" else "model",
-                "provider": spec["provider"], "billing": spec["billing"], "model": spec.get("model")}
         try:
+            launch_config = route_tool.launch_config(routes_config, resolved_type, selected_route)
             pf = preflight.decide(task=task_id, task_type=resolved_type,
                                   level=resolved_level, money=money if paid else None,
                                   codex_used=codex_used, codex_quota=quota, weight=weight,
-                                  routes_config={**routes_config, "types": {**rules, resolved_type: rule}})
+                                  routes_config=launch_config, launch=True, budget_report=economy)
             decision = pf.get("route") or decision
         except Exception as error:
             pf = {"allow": False, "reasons": [f"маршрут не проверен: {error}"]}
 
     model_selection = None
     if resolved_type and selected_route:
-        try:
-            model_selection = catalog_tool.choose(resolved_type, resolved_level,
-                                                  route=selected_route, weight=weight)
-        except (catalog_tool.CatalogError, OSError) as error:
-            model_selection = {"selected": None, "why": f"каталог моделей недоступен: {error}",
-                               "fresh": False, "candidates": [],
-                               "warnings": ["модель не выбрана: каталог недоступен"]}
+        model_selection = catalog_tool.launch_choice(resolved_type, resolved_level, selected_route, weight,
+                                                     effort=effort, effort_reason=effort_reason)
     elif resolved_type:
         model_selection = {"selected": None, "fresh": False, "candidates": [],
                            "why": "маршрут не выбран — модель не выбирается",
@@ -534,6 +516,8 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
     status = meta.get("status", "")
     if status not in RUNNABLE_STATUSES:
         blockers.append(f"статус {status or 'не задан'} — запуск возможен из QUEUED или RUNNING")
+    if meta.get("approved_scope") != hub.scope_digest(meta, body):
+        blockers.append("постановка карточки требует согласования")
     if not resolved_type:
         blockers.append("тип задачи не задан")
     elif type_source == "guessed":
@@ -610,7 +594,23 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
     if paid and critical_economy:
         blockers.append("недельный бюджет исчерпан или не читается")
     if not selected_route and resolved_level in ("L0", "L1"):
-        blockers.append("нет доступного исполнителя")
+        blockers.append(selection_why)
+    if selected_route and (not (model_selection or {}).get("selected")
+                           or not model_selection.get("effort")):
+        blockers.append((model_selection or {}).get("why") or "модель и усилие не определены")
+    model = model_selection or {}
+    brief["launch"] = {
+        "version": 1, "allow": bool(selected_route and not blockers),
+        "route": selected_route, "model": model.get("selected"), "effort": model.get("effort"),
+        "why": model.get("why") if selected_route else selection_why,
+        "blockers": blockers, "level": resolved_level, "weight": weight, "type": resolved_type,
+        "scope": hub.scope_digest(meta, body),
+        "limits": {"quota": quota if preferred == "standard" else None,
+                   "subscription": (decision or {}).get("subscription"),
+                   "budget": budget if paid or preferred == "fast" else None,
+                   "api_estimate_rub": money if preferred == "fast" and money is not None
+                   and math.isfinite(money) else None},
+    }
     brief["blockers"] = blockers
     brief["ready"] = not blockers
     brief["selection_ready"] = selection_ready and brief["ready"]
@@ -778,6 +778,8 @@ def main(argv: list[str] | None = None) -> int:
     brief.add_argument("--type", dest="task_type", default=None)
     brief.add_argument("--level", default=None)
     brief.add_argument("--money", type=float, default=None)
+    brief.add_argument("--effort", choices=("low", "medium", "high"))
+    brief.add_argument("--effort-reason", default="")
     brief.add_argument("--skills", type=int, default=3)
     brief.add_argument("--no-economy", action="store_true")
     brief.add_argument("--json", action="store_true")
@@ -894,7 +896,8 @@ def main(argv: list[str] | None = None) -> int:
 
         result = build_brief(args.task_id, task_type=args.task_type, level=args.level,
                              money=args.money, skills_limit=args.skills,
-                             include_economy=not args.no_economy)
+                             include_economy=not args.no_economy, effort=args.effort,
+                             effort_reason=args.effort_reason)
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:

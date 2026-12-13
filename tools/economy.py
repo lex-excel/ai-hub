@@ -692,6 +692,11 @@ def cost_estimates(spend_data: dict | None,
     return result
 
 
+def codex_quota_snapshot(path: Path, *, now: datetime | None = None, config: dict | None = None) -> dict:
+    settings = config if config is not None else load_config()
+    return route_tool.codex_status(path, now, stale_minutes=int(settings["balance_stale_minutes"]))
+
+
 def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
              balances_path: Path = BALANCES, spend_path: Path = SPEND,
              budget_state_path: Path = BUDGET_STATE,
@@ -877,11 +882,16 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
     week_start_day = week_start.date()
     week_end_day = (week_end - timedelta(days=1)).date()
     today_date = budget_tool.to_msk(moment).date()
-    rolling_rows = (((spend_data or {}).get("periods") or {}).get("7") or {}).get("by_day") or []
+    rolling = ((spend_data or {}).get("periods") or {}).get("7") or {}
+    rolling_rows = rolling.get("by_day")
+    rolling_totals = rolling.get("totals") or {}
+    if rolling_rows is None and rolling_totals.get("sessions") == 0 and rolling_totals.get("money") == {}:
+        rolling_rows = []
     week_rows = [row for row in rolling_rows
                  if isinstance(row, dict)
-                 and str(row.get("day") or "") >= week_start_day.isoformat()]
-    if spend_data is not None:
+                 and week_start_day.isoformat() <= str(row.get("day") or "") <= today_date.isoformat()] \
+        if isinstance(rolling_rows, list) else []
+    if isinstance(rolling_rows, list):
         api_week_rub, missing_rates, fallback_days = rub_by_days(week_rows, rates, daily)
     else:
         api_week_rub, missing_rates = 0.0, []
@@ -897,7 +907,14 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
               "оценка бюджета неполная",
               "добавить курс в config/economy.yaml → rates")
     # Без spend.json «0 из 1000» выглядел бы как настоящий ноль: честнее «нет данных».
-    spent_rub = None if (missing_rates or spend_data is None) else api_week_rub
+    spent_rub = None if (missing_rates or not isinstance(rolling_rows, list)) else api_week_rub
+    spend_as_of = _parse_time((spend_data or {}).get("generated_at"))
+    unknown_prices = any(row.get("unpriced_sessions") for row in week_rows)
+    if any("unpriced_sessions" not in row for row in week_rows):
+        unknown_prices |= any(item.get("code") == "unpriced-models"
+                              for item in (spend_data or {}).get("warnings", []))
+    spend_fresh = bool(spend_as_of and week_start <= spend_as_of <= moment
+                       and moment - spend_as_of <= timedelta(minutes=config["balance_stale_minutes"]))
     days_elapsed = max(1, min(7, (today_date - week_start_day).days + 1))
     days_left = max(0, (week_end_day - today_date).days)
     budget_rub = {
@@ -910,6 +927,8 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
         "days_elapsed": days_elapsed,
         "days_left": days_left,
         "spent_rub": spent_rub,
+        "spend_fresh": spend_fresh,
+        "unknown_prices": unknown_prices,
         "left_rub": None if spent_rub is None else round(cap - spent_rub, 2),
         "percent": (None if spent_rub is None or cap <= 0
                     else round(spent_rub / cap * 100, 1)),
@@ -939,8 +958,7 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
                   f"({spent_rub:g} из {cap:g} {config['currency']}, с {week_label}){tail}",
                   "сократить объём или выбрать более дешёвый маршрут")
 
-    codex_quota = route_tool.codex_status(
-        balances_path, moment, stale_minutes=int(config["balance_stale_minutes"]))
+    codex_quota = codex_quota_snapshot(balances_path, now=moment, config=config)
     codex_windows = codex_quota.get("windows") or []
     codex = codex_control(codex_windows, items, rates,
                           config["codex_weeks_per_month"], daily=daily, day=today_iso,

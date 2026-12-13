@@ -40,6 +40,19 @@ def snapshot(inp: int, out: int) -> dict:
     }}
 
 
+class ConfirmedLocalTests(unittest.TestCase):
+    def test_only_owner_confirmed_ollama_session_is_nonbillable(self):
+        base = {"source": "dsh", "api": "ollama", "billing": "other", "model": "qwen3:4b"}
+        local = dict(base, id="confirmed")
+        other = dict(base, id="different")
+        remote = dict(base, id="confirmed", api="other")
+        spend.attribute_entries([local, other, remote], {}, {}, {"confirmed"})
+        self.assertEqual(local["billing"], "free")
+        self.assertFalse(local["unpriced"])
+        self.assertTrue(other["unpriced"])
+        self.assertTrue(remote["unpriced"])
+
+
 class SinceFilterTests(unittest.TestCase):
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()

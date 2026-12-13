@@ -1553,7 +1553,7 @@ export class Sim {
     if (!colleague) return undefined;
     this.clearPlan(colleague);
     this.pushLeave(colleague, colleague.queue);
-    colleague.sayText = 'Ольга зовёт, возьму отчёт.';
+    colleague.sayText = 'Директор зовёт, возьму отчёт.';
     colleague.sayAt = this.now;
     colleague.sayUntil = this.now + 2300;
     colleague.queue.push({ t: 'go', tx: spot.tx, ty: spot.ty, dir: spot.dir, held: 'papers' },

@@ -14,9 +14,9 @@ version: 1
 # Приоритет оплаты (T-0135): сначала сгорающая подписка, затем free, затем деньги API.
 billing_priority: [plan, free, api]
 
-# Последний оплаченный день подписки Codex (ГГГГ-ММ-ДД) включительно. Пустое
-# значение — «срок неизвестен»: маршрут не блокируется, панель показывает
-# «неизвестно». Свой срок задайте здесь и в config/subscriptions.yaml.
+# Локальный срок задаётся в config/subscriptions.yaml (paid_until включительно).
+# Старое поле читается для совместимости. Если указаны две разные даты,
+# автоматический запуск остановится до сверки. Дату в общий слой не записываем.
 codex_paid_until: ""
 
 # Поставщики, утверждённые для L1 (config/routing.yaml: L1 cloud = allowed-approved).
@@ -107,6 +107,7 @@ types:
     provider: deepseek-account
     model: deepseek-flash
     billing: api
+    alternatives: [deep]
     acceptance: findings
     evidence: null
     note: "ревью без правки: список замечаний с файлом и строкой"
@@ -123,6 +124,7 @@ types:
     provider: deepseek-account
     model: deepseek-flash
     billing: api
+    alternatives: [free]
     acceptance: text
     evidence: null
     note: "сводка по заданным материалам, ссылки на источники"
@@ -131,6 +133,7 @@ types:
     provider: deepseek-account
     model: deepseek-flash
     billing: api
+    alternatives: [free, deep]
     acceptance: text
     evidence: null
     note: "план работ с этапами, проверками и рисками"

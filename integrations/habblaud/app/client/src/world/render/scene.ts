@@ -226,7 +226,9 @@ export function buildAreaVis(art: ArtModule, layout: AreaLayout, room: RoomState
   }
   if (layout.floorTint) tintFloor(fctx, px, layout.floorTint);
   for (const rug of layout.rugs) {
-    const color = seasonalRugColor(theme, rug.color);
+    // Keep the identity palettes of the redesigned rooms even with seasonal ornaments.
+    const ownPalette = layout.kind === 'reception' || layout.kind === 'directors';
+    const color = ownPalette ? rug.color : seasonalRugColor(theme, rug.color);
     try {
       art.drawRug(fctx, rug.x, rug.y, rug.w, rug.h, color, rug.seed);
     } catch {

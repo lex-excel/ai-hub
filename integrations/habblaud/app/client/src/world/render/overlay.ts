@@ -66,8 +66,7 @@ const OVERVIEW_PER_ROOM = 1;
 const OVERVIEW_TOTAL = 4;
 
 const CORE_NAMES: Record<string, string> = {
-  'core:directors': 'Директора',
-  'core:meeting': 'Переговорная',
+  'core:directors': 'Кабинет директоров',
   'core:recepcao': tr('Recepção'),
   'core:copa': tr('Copa'),
   'core:lounge': tr('Lounge'),
@@ -493,7 +492,7 @@ export class Overlay {
           this.place(ax, ay, w, h);
         }
       }
-      if (room ? readable : readable || (zoom >= 1.4 && vis.id !== 'core:directors' && vis.id !== 'core:meeting')) continue;
+      if (room ? readable : readable || (zoom >= 1.4 && vis.id !== 'core:directors')) continue;
       const cx = this.sx((r.x + r.w / 2) * TILE);
       const cy = this.sy(r.y * TILE + 6);
       if (cx < -200 || cx > vw + 200 || cy < -40 || cy > vh + 40) continue;

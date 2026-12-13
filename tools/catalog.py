@@ -377,6 +377,31 @@ def choose(task_type: str, level: str, *, route: str | None = None,
     return result
 
 
+def launch_choice(task_type: str, level: str, route: str, weight: str, *,
+                  effort: str | None = None, effort_reason: str = "") -> dict:
+    """Общий выбор для брифа и запуска. При устаревшем каталоге запуск ждёт."""
+    try:
+        result = choose(task_type, level, route=route, weight=weight)
+    except (CatalogError, OSError) as error:
+        return {"selected": None, "effort": None, "fresh": False, "candidates": [],
+                "why": f"каталог моделей недоступен: {error}", "warnings": []}
+    if effort and (route != "standard" or effort not in ("low", "medium", "high")):
+        return {**result, "effort": None, "why": "явное усилие low, medium или high доступно для Codex"}
+    chosen_effort = effort or result["effort"]
+    if chosen_effort == "high" and not effort_reason.strip():
+        return {**result, "effort": None,
+                "why": "high требует основания архитектуры или сложной независимой проверки (--effort-reason)"}
+    if chosen_effort != result["effort"]:
+        result["why"] += f". Явное усилие: {chosen_effort}"
+    if chosen_effort == "high":
+        result["why"] += f". Основание: {effort_reason.strip()}"
+    return {**result, "effort": chosen_effort}
+
+
+def codex_args(model: str, effort: str) -> list[str]:
+    return ["-m", model, "-c", f"model_reasoning_effort={effort}"]
+
+
 # ------------------------------------------------------------ CLI
 
 def _format(result: dict) -> str:
