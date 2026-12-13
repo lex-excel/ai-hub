@@ -117,6 +117,11 @@ export function layoutExterior(cols: number, smoke = false): ExteriorLayout {
     if (prop.x < 0 && prop.x >= px(PARKING.roadX - 1) && prop.y >= px(PARKING.y - 1) && prop.y < px(PARKING.y + PARKING.h + 1)) props.splice(i, 1);
   }
   props.push({ kind: 'lamp', x: px(drivewayRight), y: px(PARKING.y + 4.5), seed: 24 });
+  // Two small sets of flowerbeds mark the western frontage, away from corridor and parking paths.
+  for (const [x, y, seed] of [[-2.75, CORRIDOR_Y - 1.1, 801], [-1.45, CORRIDOR_Y - 1.1, 802],
+    [2.2, south + 0.55, 811], [3.2, south + 0.55, 812], [10.85, south + 0.55, 813], [11.85, south + 0.55, 814]] as const) {
+    props.push({ kind: 'flowers', x: px(x), y: px(y), seed });
+  }
   const streetY = px(south + 4);
   const streetH = px(5);
   return {

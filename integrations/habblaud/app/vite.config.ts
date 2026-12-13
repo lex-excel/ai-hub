@@ -8,7 +8,7 @@ const r = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 function loadOfficeCast(): Record<string, string> {
   try {
     const profile = JSON.parse(readFileSync(r('../../../storage/habblaud-home/office-cast.json'), 'utf8'));
-    return Object.fromEntries(['lead', 'director', 'reception'].flatMap((key) => {
+    return Object.fromEntries(['lead', 'director', 'reception', 'leadRole', 'directorRole', 'receptionRole'].flatMap((key) => {
       const value = profile?.[key];
       return typeof value === 'string' && value.trim() && value.length <= 60 ? [[key, value.trim()]] : [];
     }));

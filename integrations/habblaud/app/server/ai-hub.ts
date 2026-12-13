@@ -145,7 +145,7 @@ export async function readHubTaskBoard(path: string) {
     const header = data.split(/^---\r?$/m)[1] ?? '';
     const publishTitle = /^level: L[01]\s*$/m.test(header);
     const title = publishTitle ? unquote(/^title: (.*)$/m.exec(header)?.[1]?.trim()) : undefined;
-    const project = unquote(/^project: (.*?)\s*$/m.exec(header)?.[1]);
+    const project = publishTitle ? unquote(/^project: (.*?)\s*$/m.exec(header)?.[1]) : undefined;
     const section = data.match(/^## История[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? '';
     const history = [];
     const labels: Record<string, string> = {

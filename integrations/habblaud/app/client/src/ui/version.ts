@@ -120,6 +120,88 @@ export class UpdateToaster implements UiComponent {
   }
 }
 
+const HISTORY_ID = 'ui-office-history';
+const HISTORY_TITLE_ID = 'ui-office-history-title';
+const HISTORY_LIST_ID = 'ui-office-history-list';
+
+function historySearchText(value: string): string {
+  return value.toLocaleLowerCase('ru-RU').replace(/ё/g, 'е');
+}
+
+class OfficeHistoryDialog {
+  readonly el: HTMLDialogElement;
+  private readonly search: HTMLInputElement;
+  private readonly results: HTMLElement;
+  private readonly count: HTMLElement;
+  private readonly rows = officeHistory.map((group, index) => ({
+    searchable: historySearchText([group.title, group.date, group.isoDate, ...group.changes].join(' ')),
+    el: h('details', { class: 'ui-office-history__group', attrs: { open: index === 0 } },
+      h('summary', {},
+        h('span', { class: 'ui-office-history__heading' },
+          h('strong', { text: group.title }), h('time', { text: group.date, attrs: { datetime: group.isoDate } }))),
+      h('ul', {}, ...group.changes.map(change => h('li', { text: change })))),
+  }));
+
+  constructor(private readonly opener: HTMLButtonElement) {
+    this.search = h('input', {
+      class: 'ui-office-history__search', type: 'search',
+      attrs: { id: HISTORY_ID + '-search', 'aria-controls': HISTORY_LIST_ID, placeholder: 'Например, ZCode или 11.12.2026', autocomplete: 'off' },
+      on: { input: () => this.filter() },
+    });
+    this.count = h('p', { class: 'ui-office-history__count', role: 'status' });
+    this.results = h('div', { class: 'ui-office-history__list', attrs: { id: HISTORY_LIST_ID } },
+      ...this.rows.map(row => row.el));
+    this.el = h('dialog', {
+      class: 'ui-office-history', attrs: { id: HISTORY_ID, 'aria-labelledby': HISTORY_TITLE_ID },
+      on: {
+        close: () => {
+          this.opener.setAttribute('aria-expanded', 'false');
+          if (this.opener.isConnected) this.opener.focus({ preventScroll: true });
+        },
+        keydown: event => {
+          event.stopPropagation();
+          // Search inputs can consume the first Escape to clear their value.
+          if (event.key === 'Escape' && !event.isComposing) {
+            event.preventDefault();
+            this.el.close();
+          }
+        },
+      },
+    },
+      h('div', { class: 'ui-office-history__panel' },
+        h('header', { class: 'ui-office-history__header' },
+          h('h2', { text: 'История изменений', attrs: { id: HISTORY_TITLE_ID } }),
+          h('button', { type: 'button', class: 'ui-btn ui-btn--sm', text: 'Закрыть', on: { click: () => this.el.close() } })),
+        h('div', { class: 'ui-office-history__tools' },
+          h('label', { text: 'Поиск по версиям и изменениям', attrs: { for: this.search.id } }),
+          this.search,
+          this.count),
+        this.results));
+  }
+
+  show(): void {
+    if (this.el.open) return;
+    this.search.value = '';
+    this.filter();
+    this.el.showModal();
+    this.opener.setAttribute('aria-expanded', 'true');
+    this.search.focus({ preventScroll: true });
+  }
+
+  private filter(): void {
+    const terms = historySearchText(this.search.value).trim().split(/\s+/).filter(Boolean);
+    let visible = 0;
+    this.rows.forEach(({ searchable, el }, index) => {
+      const match = terms.every(term => searchable.includes(term));
+      setHidden(el, !match);
+      if (match) visible++;
+      el.open = (terms.length > 0 && match) || (!terms.length && index === 0);
+    });
+    setText(this.count, visible ? 'Показано версий: ' + visible + ' из ' + this.rows.length : 'Ничего не найдено');
+    this.results.scrollTop = 0;
+  }
+}
+
 /** Seção "Sobre" das configurações. */
 export class AboutGroup {
   readonly el: HTMLElement;
@@ -154,19 +236,20 @@ export class AboutGroup {
       ),
     );
     this.repo = h('a', { class: 'ui-link-btn', text: tr('Código no GitHub'), attrs: { target: '_blank', rel: 'noopener noreferrer' } });
+    const historyBtn = h('button', {
+      class: 'ui-btn ui-btn--sm', type: 'button', text: 'История изменений',
+      attrs: { 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-controls': HISTORY_ID },
+      on: { click: () => history.show() },
+    });
+    const history = new OfficeHistoryDialog(historyBtn);
     this.el = h(
       'div',
       { class: 'ui-set-group ui-about', attrs: { id: 'ui-about' } },
       h('h3', { text: tr('Sobre'), tabIndex: -1 }),
       h('div', { class: 'ui-about__head' }, h('span', { class: 'ui-about__name' }, `${BRAND} `, this.name), this.checkBtn),
       this.status,
-      h('div', { class: 'ui-office-history' },
-        h('h4', { text: 'История изменений' }),
-        ...officeHistory.map(group => h('section', { class: 'ui-office-history__group' },
-          h('div', { class: 'ui-office-history__heading' }, h('strong', { text: group.title }), h('time', { text: group.date, attrs: { datetime: group.isoDate } })),
-          h('ul', {}, ...group.changes.map(change => h('li', { text: change }))),
-        )),
-      ),
+      h('div', { class: 'ui-about__history' }, historyBtn),
+      history.el,
       this.fresh,
       this.repo,
     );

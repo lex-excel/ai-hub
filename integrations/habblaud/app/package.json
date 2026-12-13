@@ -1,6 +1,6 @@
 {
   "name": "habblaud",
-  "version": "1.19.2-united",
+  "version": "1.20.0-united",
   "private": true,
   "description": "Escritório virtual animado que mostra, em tempo real, o que seus agentes do Claude Code estão fazendo.",
   "license": "MIT",

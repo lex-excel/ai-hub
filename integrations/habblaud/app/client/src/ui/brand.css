@@ -230,11 +230,38 @@
   filter: none;
 }
 
-/* История индивидуальных версий офиса */
-.ui-office-history { margin-top: 16px; border-top: 1px solid var(--ui-line); padding-top: 12px; }
-.ui-office-history h4 { margin: 0 0 12px; font-size: 14px; }
-.ui-office-history__group + .ui-office-history__group { margin-top: 14px; }
-.ui-office-history__heading { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+/* Отдельное окно истории версий; панель настроек остаётся за ним. */
+.ui-about__history { margin-top: 10px; }
+.ui-office-history {
+  box-sizing: border-box;
+  width: min(44rem, calc(100vw - 24px));
+  max-height: min(44rem, calc(100dvh - 24px));
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 12px;
+  background: var(--ui-bg-solid);
+  color: var(--ui-text);
+  box-shadow: 0 24px 72px rgba(0, 0, 0, .44);
+}
+.ui-office-history::backdrop { background: rgba(0, 8, 18, .65); }
+.ui-office-history__panel { display: grid; grid-template-rows: auto auto minmax(0, 1fr); max-height: min(44rem, calc(100dvh - 26px)); }
+.ui-office-history__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--ui-line); }
+.ui-office-history__header h2 { margin: 0; font-size: 16px; }
+.ui-office-history__tools { display: grid; gap: 6px; padding: 12px 16px 8px; }
+.ui-office-history__tools label { color: var(--ui-text); font-size: 12px; font-weight: 600; }
+.ui-office-history__search { box-sizing: border-box; width: 100%; appearance: auto; padding: 7px 10px; border: 1px solid var(--ui-line-strong); border-radius: 7px; background: var(--ui-bg-soft); color: var(--ui-text); font: inherit; }
+.ui-office-history__search::placeholder { color: var(--ui-muted); }
+.ui-office-history__count { min-height: 1.2em; margin: 0; color: var(--ui-muted); font-size: 12px; }
+.ui-office-history__list { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 16px; }
+.ui-office-history__group { border-top: 1px solid var(--ui-line); padding: 8px 0; }
+.ui-office-history__group summary { cursor: pointer; }
+.ui-office-history__group summary::marker { color: var(--ui-accent); }
+.ui-office-history__search:focus-visible,
+.ui-office-history__group summary:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+.ui-office-history__heading { display: inline-flex; width: calc(100% - 20px); flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.ui-office-history__heading strong { overflow-wrap: anywhere; }
 .ui-office-history__heading time { color: var(--ui-muted); font-size: 11px; white-space: nowrap; }
-.ui-office-history ul { margin: 6px 0 0; padding-left: 18px; color: var(--ui-muted); line-height: 1.5; }
+.ui-office-history ul { margin: 6px 0 0; padding-left: 24px; color: var(--ui-muted); line-height: 1.5; }
 .ui-office-history li + li { margin-top: 3px; }

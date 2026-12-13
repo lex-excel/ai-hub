@@ -19,7 +19,7 @@ import { Character } from './character';
 import { ORCHESTRATOR_SCALE } from './orchestrator';
 import type { Sim } from './sim';
 
-declare const __LOCAL_OFFICE_CAST__: Partial<Record<'lead' | 'director' | 'reception', string>>;
+declare const __LOCAL_OFFICE_CAST__: Partial<Record<'lead' | 'director' | 'reception' | 'leadRole' | 'directorRole' | 'receptionRole', string>>;
 const displayNames = typeof __LOCAL_OFFICE_CAST__ === 'undefined' ? {} : __LOCAL_OFFICE_CAST__;
 
 type Point = { x: number; y: number };
@@ -50,6 +50,27 @@ const JOKES = [
   ['Хотел выспаться в выходные. Сосед купил перфоратор.', 'Зато теперь у тебя есть будильник на всю неделю.'],
   ['Коллеги, у нас праздник. В принтере снова есть бумага!', 'Только вслух об этом при принтере не говори.'],
 ] as const;
+
+type VignetteActor = 'lead' | 'director' | 'reception';
+type VignetteLine = readonly [VignetteActor, string];
+
+/** Decorative dialogue only: never an input to the task feed or an agent's status. */
+const VIGNETTES: readonly (readonly VignetteLine[])[] = [
+  [['reception', 'Кто оставил на стойке рисунок ракеты?'],
+   ['lead', 'Оставь его здесь. Пусть сегодня будет талисманом.']],
+  [['director', 'В кабинете темновато. Откроем жалюзи?'],
+   ['reception', 'Только не все сразу, а то как в кино!']],
+  [['lead', 'У бонсая новый лист. Смотри!'],
+   ['director', 'Кажется, ему здесь нравится.']],
+  [['reception', 'Нашёл кружку с космонавтом. Чья она?'],
+   ['director', 'Поставь рядом с ракетой. Будет целый экипаж.']],
+  [['lead', 'У входа сегодня пахнет цветами.'],
+   ['reception', 'Это потому что клумбы тоже хотят внимания.']],
+];
+
+export function officeVignette(turn: number): readonly VignetteLine[] {
+  return VIGNETTES[turn % VIGNETTES.length];
+}
 
 const GUESTS = [
   { name: 'Марина', role: 'Логистика', look: 'f', top: '#8b4a5b' },
@@ -94,26 +115,27 @@ export class ExecutiveOffice {
   private pairAt: number | null = null;
   private nextPair = 0;
   private nextAgenda = 0;
+  private nextVignette = 0;
   private now = 0;
   private joke = 0;
   private nextRoom = 0;
 
   constructor(private readonly art: ArtModule, private readonly sim: Sim, private readonly rng = Math.random) {
     this.directors = [
-      makePerson(art, 'lead', displayNames.lead ?? 'Директор-оркестратор', 'Директор · Оркестратор', 'm', 1878, {
+      makePerson(art, 'lead', displayNames.lead ?? 'Директор', displayNames.leadRole ?? 'Директор', 'm', 1878, {
         skin: '#f7dcc4', hair: '#a97b52', eyes: '#3f7fbf', hairStyle: 'side_part', facialHair: 'none',
-        topStyle: 'shirt_tie', top: '#232936', topAccent: '#8f2f3f',
+        topStyle: 'shirt_tie', top: '#26324c', topAccent: '#2f998f',
         bottom: '#252a34', shoes: '#161a21', accessory: 'none', lanyard: '#d2a94f',
       }, DIRECTORS_ID, true),
-      makePerson(art, 'director', displayNames.director ?? 'Директор', 'Директор', 'f', 4181, {
+      makePerson(art, 'director', displayNames.director ?? 'Директор', displayNames.directorRole ?? 'Директор', 'f', 4181, {
         skin: '#f3d3bb', hair: '#6b4a35', eyes: '#4b6b52', hairStyle: 'bob', facialHair: 'none',
-        topStyle: 'jacket', top: '#4a5a6a', topAccent: '#d9c9b6',
+        topStyle: 'jacket', top: '#805062', topAccent: '#e5c398',
         bottom: '#3a3f47', bottomStyle: 'skirt', accessory: 'earrings', accessoryColor: '#c9a76a', lanyard: null,
       }, DIRECTORS_ID, true),
     ];
-    this.receptionist = makePerson(art, 'reception', displayNames.reception ?? 'Ресепшен', 'Помощник', 'm', 9397, {
+    this.receptionist = makePerson(art, 'reception', displayNames.reception ?? 'Ресепшен', displayNames.receptionRole ?? 'Помощник', 'm', 9397, {
       skin: '#ffddc2', hair: '#8a5a33', eyes: '#4b7f5a', hairStyle: 'spiky', facialHair: 'none',
-      topStyle: 'hoodie', top: '#e2a23f', topAccent: '#5b7fa6',
+      topStyle: 'hoodie', top: '#e7a748', topAccent: '#369594',
       bottom: '#4b6b8a', bottomStyle: 'pants', shoes: '#3b3b3b', accessory: 'none', lanyard: null,
     }, RECEPTION_ID, true);
     // Прежний состав личного офиса: директор крупнее всех, помощник — ребёнок.
@@ -220,9 +242,9 @@ export class ExecutiveOffice {
     const lines = hubSceneLines(reaction);
     this.go(lead, stop.point, stop.dir, 'papers');
     yield 0;
-    this.speak(lead, lines.lead, 'talk', 'papers');
+    this.speak(lead, lines.lead, 'talk', 'papers', undefined, 'hub');
     yield 950;
-    this.say(stop.ch, lines.answer);
+    this.say(stop.ch, lines.answer, 'hub');
     stop.ch.chatEmoji = emojiFor(reaction.kind);
     stop.ch.chatUntil = this.now + 3200;
     yield 2300;
@@ -232,12 +254,12 @@ export class ExecutiveOffice {
     yield 1600;
   }
 
-  private speak(ch: Character, text: string, pose: Pose = 'talk', held: HeldItem = 'none', dir?: Dir): void {
-    ch.queue.push({ t: 'do', fn: () => this.say(ch, text) }, { t: 'act', pose, held, dir, ms: 3400 });
+  private speak(ch: Character, text: string, pose: Pose = 'talk', held: HeldItem = 'none', dir?: Dir, source: 'scene' | 'hub' = 'scene'): void {
+    ch.queue.push({ t: 'do', fn: () => this.say(ch, text, source) }, { t: 'act', pose, held, dir, ms: 3400 });
   }
 
-  private say(ch: Character, text: string): void {
-    ch.sayText = text;
+  private say(ch: Character, text: string, source: 'scene' | 'hub' = 'scene'): void {
+    ch.sayText = source === 'hub' ? text : 'Сценка · ' + text;
     ch.sayAt = this.now;
     ch.sayUntil = this.now + 3500;
   }
@@ -472,6 +494,29 @@ export class ExecutiveOffice {
     yield 2400;
   }
 
+  private *vignette(): Scene {
+    const cast = { lead: this.directors[0], director: this.directors[1], reception: this.receptionist };
+    const scene = officeVignette(this.nextVignette++);
+    if (scene.some(([who]) => cast[who].inside)) return;
+    const receptionScene = scene.some(([who]) => who === 'reception');
+    const visitor = receptionScene ? scene.find(([who]) => who !== 'reception')?.[0] : undefined;
+    if (visitor === 'lead' || visitor === 'director') {
+      this.go(cast[visitor], RECEPTION_GUEST[0], 'up');
+      yield 0;
+    }
+    for (const [who, line] of scene) {
+      const actor = cast[who];
+      const { pose, held } = actor;
+      this.speak(actor, line);
+      yield 0;
+      actor.setPose(pose, held);
+    }
+    if (visitor === 'lead' || visitor === 'director') {
+      this.home(visitor === 'lead' ? 0 : 1);
+      yield 0;
+    }
+  }
+
   private *day(): Scene {
     yield* this.arrive([0]);
     yield 2900;
@@ -480,6 +525,8 @@ export class ExecutiveOffice {
     yield 2500;
     for (let day = 0; ; day++) {
       const variant = day % 3;
+      yield* this.vignette();
+      yield 1700;
       yield* this.rounds();
       yield 8500;
       yield* this.staffMeeting();

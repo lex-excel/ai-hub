@@ -11413,6 +11413,12 @@ html.is-replay #world {
   background: #242b39;
   font: inherit;
 }
+.hub-pulse { border: 1px solid #46526a; border-radius: 12px; padding: .85rem; background: #20283a; margin-block: .8rem; }
+.hub-pulse__head, .hub-pulse__filters, .hub-pulse__recent { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
+.hub-pulse__filters, .hub-pulse__recent { margin-top: .6rem; }
+.hub-pulse small, .hub-tasks > p { color: #bec9dd; }
+.hub-pulse .ui-btn[aria-pressed="true"] { background: #a7e6d8; border-color: #a7e6d8; color: #14282b; }
+.hub-pulse .ui-btn:focus-visible, .hub-tasks summary:focus-visible { outline: 2px solid #ffd586; outline-offset: 3px; }
 .hub-tasks summary { cursor: pointer; overflow-wrap: anywhere; }
 .hub-tasks__group { padding: .65rem 0; border-bottom: 1px solid #384158; }
 .hub-tasks__group > summary { font-weight: 650; }
