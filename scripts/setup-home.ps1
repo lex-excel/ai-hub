@@ -1,4 +1,4 @@
-﻿# AI-Hub — установка домашнего экземпляра (идемпотентная).
+﻿# AI-Hub — установка экземпляра на текущем ПК (идемпотентная).
 #
 # Использование:
 #   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1
