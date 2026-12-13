@@ -33,6 +33,11 @@ $settings = @{
     PORT = [string]$Port
     DATA_DIR = $data
     AI_HUB = $hub
+    # Локальный запуск показывает отчёт собственного backup.py.
+    # У развёртывания через сетевой адрес сохраняется схема публикации.
+    BACKUP_MODE = if ($env:HABBLAUD_BACKUP_MODE) { $env:HABBLAUD_BACKUP_MODE }
+        elseif (-not $env:HABBLAUD_BIND_HOST -or $env:HABBLAUD_BIND_HOST -in @('127.0.0.1', 'localhost', '::1')) { 'local' }
+        else { 'published' }
     LANG = 'ru'
     CLAUDE = '0'
     # Источники сессий: в шапке офиса видны лимиты аккаунтов и остатки API.

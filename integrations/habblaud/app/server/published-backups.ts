@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HubProfile } from './ai-hub';
 import type { Office } from './model/office';
+import { localBackupPath, localBackupView, readLocalBackup } from './local-backups';
 
 interface Run { id: string; kind: string; status: string; started: number; finished?: number }
 interface Snapshot { publishedAt: number; heartbeat?: number; runs: Run[] }
@@ -43,6 +44,20 @@ function runTitle(run: Run): string {
 }
 
 export function readBackupHistory(path: string, offset: number) {
+  const local = localBackupPath(process.env.HABBLAUD_AI_HUB);
+  if (local) {
+    const result = readLocalBackup(local);
+    const finishedAt = result?.lastRun;
+    return {
+      tasks: finishedAt && offset === 0 ? [{
+        id: 'local-backup-' + finishedAt, task: 'Локальные копии · последний запуск',
+        startedAt: undefined, finishedAt,
+        status: result.result === 'ok' ? 'done' : 'error',
+        summary: localBackupView(result).title, messages: [],
+      }] : [],
+      nextOffset: null,
+    };
+  }
   let runs: Run[];
   try {
     runs = (JSON.parse(readFileSync(path, 'utf8')) as Snapshot).runs;
@@ -73,14 +88,28 @@ const STALE_BACKUP_MS = 36 * 3_600_000;
 
 export function observePublishedBackups(office: Office, path: string, cwd = process.env.HABBLAUD_AI_HUB ?? '', profile?: HubProfile, roomId?: string): void {
   const id = backupAgentId;
+  const local = localBackupPath(cwd);
   office.addMain({ id, displayName: profile?.name ?? 'Бэкапы', account: 'office', sessionId: id,
     cwd, roomId, role: profile?.role ?? 'Резервное копирование', startedAt: 0, status: 'offline',
-    journaled: true, hubProfile: true, schedule: profile?.schedule });
+    journaled: true, hubProfile: true, schedule: local ? undefined : profile?.schedule });
   const seen = new Set<string>();
   let previous = '';
   let last: Snapshot | undefined;
   let problemSince: number | undefined = 0;  // первое состояние применяется сразу
   function refresh() {
+    if (local) {
+      const view = localBackupView(readLocalBackup(local));
+      office.setStatus(id, view.status, view.status === 'waiting' ? view.title : undefined);
+      const agent = office.get(id);
+      if (!agent) return;
+      office.applyTranscript(id, { title: view.title, stats: agent.stats, tasks: [], lastAt: view.lastRun });
+      if (view.title !== previous) {
+        previous = view.title;
+        office.addActivity(id, { id: 'local-backup-state-' + Date.now(), kind: 'other', icon: '💾',
+          text: view.title, at: Date.now() }, true, { feed: true });
+      }
+      return;
+    }
     try { last = JSON.parse(readFileSync(path, 'utf8')); } catch { /* файл не читается — решаем по последнему удачному снимку */ }
     const snapshot = last;
     const now = Date.now();
@@ -103,7 +132,7 @@ export function observePublishedBackups(office: Office, path: string, cwd = proc
       : 'Резервные копии · нет данных';
     const status = offline ? 'offline' : running ? 'working' : stale ? 'waiting' : 'idle';
     const title = !offline ? (running ? 'Копирование · №' + running.id : stale ? staleTitle : 'На связи · задач нет')
-      : problem === 'pc' ? 'рабочий ПК не отвечает · сессия выключена или ПК спит' + (signal ? ' · снимок ' + signal : '')
+      : problem === 'pc' ? 'Нет свежего снимка рабочего контура' + (signal ? ' · снимок ' + signal : '')
       : 'Агент бэкапов не на связи · последний сигнал ' + (signal || 'неизвестно');
     office.setStatus(id, status);
     const agent = office.get(id);
