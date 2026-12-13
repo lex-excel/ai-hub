@@ -4,7 +4,6 @@ import type { HelpSection } from './context';
 import { h, iconButton, prefersReducedMotion } from './dom';
 import { ICONS } from './icons';
 import { SHELL_STAGES, STATUS_LABEL } from './model';
-import { CODEX_LIVE_HINT } from './provider';
 import { createUsageSetup, richText } from './usage';
 import { createAccountChip, updateAccountChip } from './widgets';
 import { tr } from '../../../shared/i18n';
@@ -60,9 +59,7 @@ const GITHUB_HELP: [string, string][] = [
 const CODEX_HELP: string[] = [
   tr('Cada projeto aberto no Codex (no terminal ou no app) vira uma sala: a mesma do Claude Code naquela pasta, e os dois dividem a sala.'),
   tr('Os agentes do Codex têm o chip da conta vazado (só a borda na cor da conta) e o selo CODEX na etiqueta e nos detalhes.'),
-  tr('{0} Sem os hooks, o escritório lê os arquivos de sessão do Codex: cada passo aparece quando termina.', [CODEX_LIVE_HINT]),
-  tr('Aprovar pelo escritório: no Codex, a aprovação só aparece no terminal depois que você responder aqui ou o prazo acabar (alguns segundos). Não há “não perguntar de novo” nem “interromper”, e recusar pede um motivo.'),
-  tr('Mensagens: entram na fila da sessão e viram o próximo prompt quando o Codex terminar o que está fazendo (até ~10 s). Com o Habblaud no Docker, deixe `npm run codex:bridge` rodando; no modo Node funciona sozinho.'),
+  'Без живых событий офис читает локальные журналы Codex: изменения появляются по мере их записи.',
   tr('Perguntas do Codex são respondidas no próprio Codex.'),
   tr('Uso: vem dos arquivos de sessão do Codex, sem instalar nada, e só se renova enquanto alguma sessão roda (por isso o cartão mostra a idade, ex.: “há 12 min”). “sem cota” quer dizer sem cota nem créditos para usar agora.'),
   tr('Meu dia: o Codex conta tokens, mas não grava custo.'),
@@ -82,13 +79,11 @@ const INTRO =
 const SHORTCUTS: [string[], string][] = [
   [['/'], tr('Buscar agente, projeto ou conta')],
   [['F'], tr('Seguir o agente selecionado')],
-  [['T'], tr('Abrir ou fechar o terminal do agente selecionado')],
-  [['Ctrl+F'], tr('Com o terminal em foco: buscar na conversa (⌘F no Mac); Enter e Shift+Enter navegam')],
   [['L'], tr('Abrir ou fechar o timelapse do dia')],
-  [['P'], tr('Ir até o próximo pedido de permissão ou pergunta para responder pelo escritório')],
+  [['P'], 'Перейти к ожидающему агенту; отвечать в исходном приложении'],
   [['M'], tr('Meu dia: para onde foi o tempo (trabalhando, esperando você...)')],
   [['O', '0'], tr('Visão geral do prédio')],
-  [['Esc'], tr('Fechar a busca do terminal, depois o terminal; depois, a gaveta e a seleção')],
+  [['Esc'], 'Закрыть открытое окно или детали'],
   [['['], tr('Mostrar ou ocultar o painel lateral')],
   [[']'], tr('Mostrar ou ocultar o feed de atividade')],
   [['?'], tr('Abrir esta ajuda')],
@@ -143,18 +138,8 @@ export class HelpDialog {
             h('li', { text: tr('Arraste o escritório para mover a câmera e use a rolagem do mouse (ou pinça) para dar zoom.') }),
             h('li', { text: tr('Clique em um personagem ou sala para ver os detalhes; duplo clique aproxima a câmera.') }),
             h('li', { text: tr('Passe o mouse sobre um personagem para ver o que ele está fazendo.') }),
-            h('li', {
-              text: tr('Nos detalhes de um agente, “Abrir terminal” mostra a conversa da sessão como no Claude Code (ou no Codex), ao vivo (precisa do acesso local, bind 127.0.0.1).'),
-            }),
-            h('li', {
-              text: tr('Com o plugin habblaud-mensagens (npm run mod:install), dá para mandar mensagens ao agente principal pelos detalhes dele ou pela caixa no rodapé do terminal: o texto entra na sessão como se você o tivesse digitado. Enter manda, Shift+Enter quebra a linha.'),
-            }),
-            h('li', {
-              text: tr('No terminal: busca (lupa ou Ctrl/⌘+F), filtro “Tudo / Só prompts / Sem ferramentas” e um botão de copiar em cada entrada. O relógio da barra superior abre o histórico das sessões dos últimos 7 dias, inclusive as já encerradas.'),
-            }),
-            h('li', {
-              text: tr('Com o mod do Habblaud instalado (npm run mod:install, que inclui o plugin de permissões), quem “pede permissão” mostra nos detalhes o comando ou a edição e os botões Aprovar, Recusar e Responder no terminal; quem faz uma pergunta mostra as opções (e um “Outro” para escrever) para responder por aqui. O diálogo continua no terminal: vale o que você responder primeiro.'),
-            }),
+            h('li', { text: 'ИИ-офис показывает, что происходит. Задачи ставьте и ведите в рабочей панели Harness; запросы подтверждайте в исходном приложении.' }),
+            h('li', { text: 'В «Задачах» откройте «Пульс AI-Hub» или историю карточки. Реплики с 🎬 принадлежат мини-историям, а не рабочей ленте.' }),
           ),
           shortcuts,
         ),

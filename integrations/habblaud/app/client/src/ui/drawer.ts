@@ -43,18 +43,12 @@ import {
   taskProgress,
   visibleShells,
 } from './model';
-import { access } from '../net/access';
-import { PermissionCard } from './permission';
 import { canRenameRoom } from './roomrename';
 import { activeSchedule } from '../../../shared/office-schedule';
-import { accountChipLabel, accountProvider, CODEX_LIVE_HINT, codexApprovalLabel, providerOf } from './provider';
-import { ptyControllable } from './ptyapi';
+import { accountChipLabel, accountProvider, codexApprovalLabel, providerOf } from './provider';
 import { createAgentRow, updateAgentRow } from './rows';
 import { SocialSection } from './social';
-import { TERMINAL_UNAVAILABLE_HINT, type TerminalControl } from './terminal';
 import { Movable } from './movable';
-import type { PtyControl } from './pty';
-import { richText } from './usage';
 import {
   createAccountChip,
   createDeepSeekMark,
@@ -213,7 +207,6 @@ class AgentView {
   private accProv: HTMLElement;
   private accEmail: HTMLElement;
   /** Dica dos hooks do Codex (ao vivo e aprovar pelo escritório), na gaveta de um agente do Codex. */
-  private codexHint: HTMLElement;
   private roomBtn: HTMLButtonElement;
   private roomName: HTMLElement;
   private gone: HTMLElement;
@@ -222,11 +215,6 @@ class AgentView {
   private statusSince: HTMLElement;
   private followBtn: HTMLButtonElement;
   private termBtn: HTMLButtonElement;
-  private termLabel: HTMLElement;
-  private termIcon: HTMLElement;
-  /** Por que o terminal não abre: no celular não há hover para ler o title, então o toque mostra o motivo aqui. */
-  private termWhy: HTMLElement;
-  private termWhyTimer: ReturnType<typeof setTimeout> | null = null;
   private deepseek = createDeepSeekMark();
   private alert: HTMLElement;
   private alertText: HTMLElement;
@@ -236,10 +224,6 @@ class AgentView {
    */
   private alertQuestions: HTMLElement;
   private alertQuestionsKey = '';
-  /** Dica de como responder as perguntas por aqui (o plugin de permissões). */
-  private alertAnswerHint: HTMLElement;
-  /** Pedido de permissão (ou pergunta) para responder por aqui (substitui o alerta genérico enquanto existe). */
-  private perm: PermissionCard;
   private shellBox: HTMLElement;
   private shellText: HTMLElement;
   private shellMood: HTMLElement;
@@ -274,13 +258,8 @@ class AgentView {
   private sessionValue: HTMLElement;
   private linesPlus: HTMLElement;
   private linesMinus: HTMLElement;
-  private termRo: HTMLElement;
 
-  constructor(
-    private ctx: UiContext,
-    private terminal: TerminalControl,
-    private pty: PtyControl,
-  ) {
+  constructor(private ctx: UiContext) {
     this.avatar = createAvatarPlaceholder('lg');
     this.name = h('h2', { class: 'ui-hero__name' });
     this.role = h('span', { class: 'ui-role' });
@@ -317,31 +296,22 @@ class AgentView {
       h('span', { class: 'ui-status__actions' }, this.followBtn, centerBtn),
     );
 
-    // Terminal: a conversa da sessão como o Claude Code mostra, ao vivo (só com acesso local).
-    this.termLabel = h('span', { class: 'ui-term-cta__label', text: tr('Abrir terminal') });
-    const termIcon = this.termIcon = h('span', { class: 'ui-term-cta__icon', attrs: { 'aria-hidden': 'true' } });
-    termIcon.innerHTML = ICONS.terminal;
-    this.termBtn = h(
-      'button',
-      { class: 'ui-btn ui-term-cta', type: 'button', attrs: { 'aria-pressed': 'false' }, on: { click: () => this.toggleTerminal() } },
-      termIcon,
-      this.termLabel,
-      (this.termRo = h('span', { class: 'ui-term-cta__ro', text: tr('ao vivo') })),
-      h('kbd', { class: 'ui-kbd', text: 'T', attrs: { 'aria-hidden': 'true' } }),
-    );
-
-    this.termWhy = h('p', { class: 'ui-term-cta__why', hidden: true, attrs: { role: 'status' } });
+    const historyIcon = h('span', { class: 'ui-term-cta__icon', attrs: { 'aria-hidden': 'true' } });
+    historyIcon.innerHTML = ICONS.clock;
+    this.termBtn = h('button', {
+      class: 'ui-btn ui-term-cta', type: 'button', hidden: true,
+      on: { click: () => this.openWorkHistory() },
+    }, historyIcon, h('span', { class: 'ui-term-cta__label', text: 'История работы' }));
 
     this.alertText = h('p', { class: 'ui-alert__text' });
     this.alertQuestions = h('div', { class: 'ui-ask', hidden: true });
-    this.alertAnswerHint = h('p', { class: 'ui-ask__answer-hint', hidden: true, text: tr('Com o plugin habblaud-permissoes (npm run mod:install), dá para responder as perguntas por aqui.') });
     const alertIcon = h('span', { class: 'ui-alert__icon', attrs: { 'aria-hidden': 'true' } });
     alertIcon.innerHTML = ICONS.hand;
     this.alert = h(
       'div',
       { class: 'ui-alert', role: 'alert', hidden: true },
       alertIcon,
-      h('div', {}, h('strong', { class: 'ui-alert__title', text: tr('Precisa de você') }), this.alertText, this.alertQuestions, this.alertAnswerHint),
+      h('div', {}, h('strong', { class: 'ui-alert__title', text: tr('Precisa de você') }), this.alertText, this.alertQuestions),
     );
 
     // Esperando o shell: caixa de status (com a fase da espera no escritório) e a lista de comandos rodando.
@@ -372,7 +342,6 @@ class AgentView {
     // No celular a caixa fica presa no rodapé da gaveta enquanto a conversa rola (styles.css, .ui-sec--msg).
     this.msgSec.el.classList.add('ui-sec--msg');
     this.social = new SocialSection(ctx);
-    this.perm = new PermissionCard(ctx);
 
     this.tasksBar = createProgress(tr('Progresso das tarefas'));
     const tasksList = h('ul', { class: 'ui-tasks' });
@@ -413,7 +382,6 @@ class AgentView {
       ['bg', tr('Execução')],
     ]);
     const statsSec = section(tr('Estatísticas'), this.stats.el);
-    this.codexHint = h('p', { class: 'ui-codex-hint', hidden: true }, ...richText(CODEX_LIVE_HINT));
 
     this.el = h(
       'div',
@@ -424,9 +392,7 @@ class AgentView {
       this.gone,
       statusRow,
       this.termBtn,
-      this.termWhy,
       this.alert,
-      this.perm.el,
       this.shellBox,
       this.shellsSec.el,
       nowSec.el,
@@ -437,7 +403,6 @@ class AgentView {
       this.teamSec.el,
       this.timelineSec.el,
       statsSec.el,
-      this.codexHint,
     );
   }
 
@@ -503,30 +468,13 @@ class AgentView {
     return replaying ? at : undefined;
   }
 
-  /** Abre (ou fecha) o terminal deste agente; desligado sem acesso local ou depois que ele saiu. */
-  toggleTerminal(): void {
-    if (this.id && this.hasWorkHistory()) {
-      const taskId = /^ai-hub-task-(T-\d+)$/i.exec(this.id)?.[1];
-      const roleId = /^ai-hub-role-[a-z0-9-]+$/i.test(this.id) ? this.id : undefined;
-      if (taskId) showHubTasks(taskId);
-      else if (roleId) showRoleHistory(roleId, this.ctx.store.replaying);
-      else showWorkHistory(this.id, this.ctx.store.replaying && !this.last?.journaled);
-      return;
-    }
-    if (!this.id) return;
-    if (this.termBtn.getAttribute('aria-disabled') === 'true') {
-      // No celular não há hover para ler a dica: o toque mostra o motivo embaixo do botão.
-      const why = this.termBtn.title;
-      setText(this.termWhy, why);
-      setHidden(this.termWhy, false);
-      this.ctx.announce(why);
-      if (this.termWhyTimer) clearTimeout(this.termWhyTimer);
-      this.termWhyTimer = setTimeout(() => setHidden(this.termWhy, true), 8_000);
-      return;
-    }
-    setHidden(this.termWhy, true);
-    if (this.ctx.terminals) this.ctx.terminals.toggle(this.id, this.termBtn);
-    else this.terminal.toggle(this.id, this.termBtn);
+  private openWorkHistory(): void {
+    if (!this.id || !this.hasWorkHistory()) return;
+    const taskId = /^ai-hub-task-(T-\d+)$/i.exec(this.id)?.[1];
+    const roleId = /^ai-hub-role-[a-z0-9-]+$/i.test(this.id) ? this.id : undefined;
+    if (taskId) showHubTasks(taskId);
+    else if (roleId) showRoleHistory(roleId, this.ctx.store.replaying);
+    else showWorkHistory(this.id, this.ctx.store.replaying && !this.last?.journaled);
   }
 
   private showTimeline(n: number): void {
@@ -592,13 +540,12 @@ class AgentView {
     const following = this.ctx.world.getOptions().followSelected;
     setAttr(this.followBtn, 'aria-pressed', String(following));
     this.followBtn.classList.toggle('is-on', following);
-    this.renderTerminalButton(!!live, this.hasWorkHistory());
+    setHidden(this.termBtn, !this.hasWorkHistory());
     this.hub.sync(this.id);
 
     // Alerta.
     const waiting = a.status === 'waiting' && !!live;
-    this.perm.render(live);
-    setHidden(this.alert, !waiting || this.perm.visible);
+    setHidden(this.alert, !waiting);
     if (waiting) {
       const accName = account?.name ?? a.account;
       // Codex: "Vá ao Codex (Conta X)"; sem repetir quando a conta já se chama "Codex".
@@ -608,12 +555,6 @@ class AgentView {
     // Perguntas do AskUserQuestion (só leitura): o Codex não pergunta pelo escritório.
     const asking = waiting && !codex && a.activity?.kind === 'ask' ? a.activity : undefined;
     this.renderQuestions(asking);
-    // Sem o pedido no escritório: dá para responder por aqui com o plugin (só com a trava local, como o cartão). O Codex
-    // não responde perguntas pelo escritório.
-    const answerable =
-      !codex && !!asking?.questions?.length && !this.perm.visible && !this.ctx.store.mock && !!this.ctx.store.snapshot?.meta.terminal && access().permissions;
-    setHidden(this.alertAnswerHint, !answerable);
-
     // Esperando o shell.
     setHidden(this.shellBox, !wait);
     if (wait) {
@@ -688,7 +629,6 @@ class AgentView {
     this.renderStats(a, now);
 
     // Codex: como ter o ao vivo e as aprovações por aqui (o servidor ainda não diz se os hooks dele estão ligados).
-    setHidden(this.codexHint, !codex || a.kind !== 'main' || !live || this.ctx.store.replaying);
   }
 
   /** Lista as perguntas pendentes com as opções, só para leitura (sem o pedido no escritório, a resposta é no Claude Code). */
@@ -720,60 +660,6 @@ class AgentView {
 
   private hasWorkHistory(): boolean {
     return !!this.ctx.store.snapshot?.meta.workHistory;
-  }
-
-  private renderTerminalButton(live: boolean, history: boolean, provider = providerOf(this.last)): void {
-    const icon = history ? ICONS.clock : ICONS.terminal;
-    if (this.termIcon.dataset.icon !== icon) {
-      this.termIcon.dataset.icon = icon;
-      this.termIcon.innerHTML = icon;
-    }
-    if (history) {
-      setAttr(this.termBtn, 'aria-disabled', null);
-      setAttr(this.termBtn, 'aria-pressed', null);
-      this.termBtn.classList.remove('is-disabled', 'is-on');
-      setHidden(this.termWhy, true);
-      setText(this.termRo, '');
-      setText(this.termLabel, 'История работы');
-      setTitle(this.termBtn, 'Открыть историю работы');
-      return;
-    }
-    const router = this.ctx.terminals;
-    const available = (router ? router.available : !!this.ctx.store.snapshot?.meta.terminal) && access().terminal;
-    const open = (router ? router.openAgentId : this.terminal.agentId) === this.id;
-    // Interativo: o Claude Code roda aqui (pty) ou roda noutro terminal e dá para assumir pela janela.
-    const readOnly = !!this.ctx.store.snapshot?.meta.terminal;
-    const kind = !this.id ? '' : router?.interactive(this.id) ? 'interativo' : !readOnly && this.pty.enabled && ptyControllable(this.last) ? 'em outro terminal' : 'ao vivo';
-    setText(this.termRo, kind === 'interativo' ? tr('interativo') : kind === 'ao vivo' ? tr('ao vivo') : kind ? tr('em outro terminal') : '');
-    // aria-disabled (e não disabled): o botão continua focável e a dica do porquê aparece no hover.
-    const enabled = open || (available && live);
-    if (enabled) setHidden(this.termWhy, true);
-    setAttr(this.termBtn, 'aria-disabled', enabled ? null : 'true');
-    this.termBtn.classList.toggle('is-disabled', !enabled);
-    setAttr(this.termBtn, 'aria-pressed', String(open));
-    this.termBtn.classList.toggle('is-on', open);
-    setText(this.termLabel, open ? tr('Fechar terminal') : tr('Abrir terminal'));
-    setTitle(
-      this.termBtn,
-      open
-        ? tr('Fechar o terminal (T)')
-        : !available
-          ? this.ctx.store.replaying
-            ? tr('Sem terminal no timelapse: a conversa é a de agora, não a do momento reproduzido.')
-            : this.ctx.store.snapshot?.meta.terminal && access().remote
-              ? tr('O terminal não está liberado no acesso remoto (HABBLAUD_REMOTE_ALLOW).')
-              : TERMINAL_UNAVAILABLE_HINT
-          : !live
-            ? tr('O agente já saiu do escritório.')
-            : kind === 'ao vivo'
-              ? tr('Ver a conversa desta sessão como no {0}, ao vivo{1} (T)', [
-                  provider === 'codex' ? 'Codex' : tr('terminal do Claude Code'),
-                  this.pty.enabled && ptyControllable(this.last) ? tr('; "Assumir daqui" continua nela aqui') : '',
-                ])
-              : kind === 'interativo'
-                ? tr('Abrir o terminal desta sessão, que roda aqui no Habblaud (T)')
-                : tr('Abrir o terminal: a sessão roda em outro terminal; dá para assumir daqui (T)'),
-    );
   }
 
   private renderStats(a: AgentInfo, now: number): void {
@@ -860,15 +746,8 @@ class RoomView {
   private tasks: KeyedList<{ task: TaskItem; owner: string; key: string }>;
   private feed: KeyedList<FeedItem>;
   private feedSec: ReturnType<typeof section>;
-  private newBtn: HTMLButtonElement;
-  private newMsg: HTMLElement;
 
-  constructor(
-    private ctx: UiContext,
-    private pty: PtyControl,
-  ) {
-    this.newBtn = h('button', { class: 'ui-btn', type: 'button', text: tr('Nova sessão'), title: tr('Abre um Claude Code novo nesta pasta, num terminal interativo'), on: { click: () => this.newSession() } });
-    this.newMsg = h('p', { class: 'ui-actions__msg is-error', role: 'status', hidden: true });
+  constructor(private ctx: UiContext) {
     this.swatch = h('span', { class: 'ui-room-hero__swatch', attrs: { 'aria-hidden': 'true' } });
     this.name = h('h2', { class: 'ui-hero__name' });
     // Lápis: o mesmo campo do botão direito na sala (ui/roomrename.ts), aberto embaixo do nome.
@@ -928,8 +807,7 @@ class RoomView {
         h('div', { class: 'ui-hero__text' }, h('div', { class: 'ui-room-hero__title' }, this.name, this.renameBtn), h('span', { class: 'ui-copy-row' }, this.path, copyButton(() => this.last?.path ?? '', tr('Copiar caminho')))),
       ),
       this.gone,
-      h('div', { class: 'ui-status' }, accsEl, h('span', { class: 'ui-status__actions' }, this.newBtn, centerBtn)),
-      this.newMsg,
+      h('div', { class: 'ui-status' }, accsEl, h('span', { class: 'ui-status__actions' }, centerBtn)),
       this.agentsSec.el,
       this.tasksSec.el,
       this.feedSec.el,
@@ -938,19 +816,6 @@ class RoomView {
 
   get roomId(): string {
     return this.id;
-  }
-
-  /** Sessão nova na pasta da sala, na conta de quem estiver nela (ou na padrão). */
-  private newSession(): void {
-    const r = this.last;
-    if (!r) return;
-    // Só conta do Claude Code (nem Codex nem demo); sem nenhuma na sala, o servidor usa a padrão.
-    const account = (this.ctx.store.snapshot?.agents ?? []).find((a) => a.roomId === r.id && ptyControllable(a))?.account;
-    setHidden(this.newMsg, true);
-    this.pty.newSession(r.path, account).catch((err: Error) => {
-      setText(this.newMsg, tr('Não deu: {0}', [err.message]));
-      setHidden(this.newMsg, false);
-    });
   }
 
   open(id: string): void {
@@ -977,7 +842,6 @@ class RoomView {
     }
     setHidden(this.gone, !!live);
     setHidden(this.renameBtn, !live || !canRenameRoom(this.ctx, r.id));
-    setHidden(this.newBtn, !this.pty.enabled);
 
     const snap = this.ctx.store.snapshot;
     const agents = (snap?.agents ?? []).filter((a) => a.roomId === r.id);
@@ -1012,13 +876,9 @@ export class Drawer implements UiComponent {
   /** Avisado quando a gaveta é solta ou volta ao lugar (a área livre do escritório muda). */
   onLayoutChange: (() => void) | null = null;
 
-  constructor(
-    private ctx: UiContext,
-    terminal: TerminalControl,
-    pty: PtyControl,
-  ) {
-    this.agentView = new AgentView(ctx, terminal, pty);
-    this.roomView = new RoomView(ctx, pty);
+  constructor(private ctx: UiContext) {
+    this.agentView = new AgentView(ctx);
+    this.roomView = new RoomView(ctx);
     this.heading = h('span', { class: 'ui-drawer__kind' });
     const close = iconButton(ICONS.close, tr('Fechar detalhes (Esc)'), () => ctx.select(null));
     this.body = h('div', { class: 'ui-drawer__body' });

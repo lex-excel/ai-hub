@@ -1,7 +1,6 @@
 // Barra superior: marca, conexão, contadores, uso por conta e botões de controle.
 import { access } from '../net/access';
 import { showHubTasks } from './hub-tasks';
-import { SpawnPanel } from './spawn';
 import type { UiComponent, UiContext } from './context';
 import { h, iconButton, setAttr, setHidden, setText, setTitle, setVariant } from './dom';
 import { showsTimeline } from './features';
@@ -10,7 +9,7 @@ import { ICONS } from './icons';
 import { BRAND_MARK_ICON } from './brand-art';
 import { computeCounters, shellLine, shellWaitIn, shellWaitingAgents, waitingAgents, type Counters } from './model';
 import { TIMELAPSE_ICONS } from './timelapse';
-import { focusPermission, nextPermissionAgent, permissionAgents } from './permission';
+import { focusPermission, nextPermissionAgent } from './permission';
 import { UsageCards } from './usage';
 import { VersionChip } from './version';
 import { wordmark } from './widgets';
@@ -54,8 +53,6 @@ export class TopBar implements UiComponent {
   readonly settingsBtn: HTMLButtonElement;
   /** Abre a janela do Habblaud World (ao lado de Configurações); a janela decide quando ele aparece. */
   readonly worldBtn: HTMLButtonElement;
-  private readonly spawnBtn: HTMLButtonElement;
-  private readonly spawnPanel: SpawnPanel;
   /** Grupo dos botões de painéis (feed, Habblaud World, configurações, ajuda); o histórico entra aqui (ui/index.ts). */
   readonly panelGroup: HTMLElement;
 
@@ -116,11 +113,6 @@ export class TopBar implements UiComponent {
     this.worldBtn.hidden = true;
     this.settingsBtn = iconButton(ICONS.settings, tr('Configurações'), () => ctx.toggleSettings());
     this.settingsBtn.setAttribute('aria-haspopup', 'dialog');
-    this.spawnPanel = new SpawnPanel(ctx);
-    ctx.root.append(this.spawnPanel.el);
-    this.spawnBtn = iconButton(ICONS.newAgent, tr('Novo agente: começa uma sessão do Claude Code no computador'), () => this.spawnPanel.toggle(this.spawnBtn), 'ui-btn-spawn');
-    this.spawnBtn.setAttribute('aria-haspopup', 'dialog');
-    this.spawnBtn.hidden = true;
     this.version = new VersionChip(ctx, this.settingsBtn);
     this.status = h('div', { class: 'ui-topbar__status' }, this.pill, this.version.el, this.demoBadge);
     this.watchBtn = ctx.world.watchScene ? h('button', {
@@ -139,7 +131,6 @@ export class TopBar implements UiComponent {
     const panelGroup = h(
       'div',
       { class: 'ui-btn-group', role: 'group', attrs: { 'aria-label': tr('Painéis') } },
-      this.spawnBtn,
       this.timelapseBtn,
       this.feedBtn,
       h('button', { class: 'ui-btn', type: 'button', text: 'Задачи', on: { click: () => showHubTasks() } }),
@@ -219,20 +210,11 @@ export class TopBar implements UiComponent {
     const waiting = this.counters.get('waiting')!.el as HTMLButtonElement;
     waiting.classList.toggle('is-active', c.waiting > 0);
     waiting.disabled = c.waiting === 0;
-    // Pedidos que dá para responder por aqui (hook de permissão: permissões e perguntas): a dica diz quantos.
-    const answerable = permissionAgents(snap?.agents ?? []).length;
-    waiting.classList.toggle('has-answer', answerable > 0);
-    setTitle(
-      waiting,
-      answerable
-        ? tr('{0}. {1} para responder por aqui: clique para ir até {2} (P).', [WAITING_HINT, answerable === 1 ? tr('1 pedido (permissão ou pergunta) dá') : tr('{0} pedidos (permissões ou perguntas) dão', [answerable]), answerable === 1 ? tr('ele') : tr('cada um')])
-        : tr('{0}. Clique para ir até o primeiro.', [WAITING_HINT]),
-    );
+    setTitle(waiting, WAITING_HINT + '. Ответьте в исходном приложении.');
     this.renderShells(c.shells, now);
 
     this.usage.render();
     this.version.render();
-    setHidden(this.spawnBtn, !access().spawn || store.mock || store.replaying);
 
     this.sidebarBtn.setAttribute('aria-pressed', String(this.ctx.isPanelOpen('sidebar')));
     this.feedBtn.setAttribute('aria-pressed', String(this.ctx.isPanelOpen('feed')));

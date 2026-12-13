@@ -145,7 +145,7 @@ Get-Content "$env:USERPROFILE\.dsh\profiles\desktop\package.json"
 ## 5. ИИ-офис
 
 Офис лежит в `integrations/habblaud`. Данные офиса создаются на месте и в репозиторий
-не входят.
+не входят. Офис показывает состояние и историю. Для постановки и ведения задач используйте рабочую панель Harness; терминала и запуска сессий в офисе нет.
 
 ```powershell
 Push-Location integrations\habblaud\app

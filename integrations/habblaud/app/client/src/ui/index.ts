@@ -2,7 +2,7 @@
 // Recebe o OfficeStore (dados) e o WorldApi (canvas) e monta: barra superior com uso por conta,
 // barra lateral, gaveta de detalhes, feed, avisos, configurações, ajuda e estados de carregamento/vazio.
 // DOM incremental: os snapshots (até ~5/s) só marcam a UI como "suja"; tudo é reconciliado uma vez por quadro.
-import { access, onAccessChange } from '../net/access';
+import { onAccessChange } from '../net/access';
 import '@fontsource/pixelify-sans/400.css';
 import '@fontsource/pixelify-sans/500.css';
 import '@fontsource/pixelify-sans/600.css';
@@ -12,7 +12,7 @@ import './brand.css'; // united: тема AI-Hub (белая шапка, фир�
 
 import type { OfficeStore } from '../net/store';
 import type { Selection, WorldApi } from '../world/api';
-import type { PanelName, TerminalRouter, UiComponent, UiContext } from './context';
+import type { PanelName, UiComponent, UiContext } from './context';
 import { DayLauncher } from './daystats-launcher';
 import { eventKey } from './keys';
 import { showHubTasks } from './hub-tasks';
@@ -21,8 +21,6 @@ import { h } from './dom';
 import { Drawer } from './drawer';
 import { FeedPanel } from './feed';
 import { HelpDialog } from './help';
-import { HistoryPopover } from './history';
-import { Deliveries } from './deliveries';
 import { HoverTip } from './hovertip';
 import { hasRunningShells } from './model';
 import { hasCodexPermission } from './provider';
@@ -34,8 +32,6 @@ import { loadPrefs, safeLocalStorage, savePrefs, worldOptionsFrom, type UiPrefs 
 import { SettingsPopover } from './settings';
 import { Sidebar } from './sidebar';
 import { SoundControl } from './sound';
-import { TERMINAL_UNAVAILABLE_HINT, TerminalPanel } from './terminal';
-import { PtyPanel } from './pty';
 import { TimelapsePlayer } from './timelapse';
 import { Toasts } from './toasts';
 import { UpdateToaster } from './version';
@@ -172,8 +168,6 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
     toggleWorld: () => worldDialog.toggle(topbar.worldBtn),
     openAbout: () => settings.showAbout(topbar.settingsBtn),
     toggleTimelapse() {
-      // O terminal mostra a conversa de agora: não combina com o dia reproduzido.
-      if (!timelapse.isOpen && terminal.isOpen) terminal.close();
       timelapse.toggle();
     },
     isTimelapseOpen: () => timelapse.isOpen,
@@ -184,54 +178,11 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
   const notifier = new Notifier(ctx, sound.board);
   topbar = new TopBar(ctx);
   sidebar = new Sidebar(ctx);
-  // Terminal interativo (Claude Code de verdade, dentro do navegador): abrir, assumir e encerrar sessões.
-  const pty = new PtyPanel(ctx);
-  const terminal = new TerminalPanel(ctx, pty);
-  // Histórico de sessões (terminal): botão no grupo dos painéis da barra superior.
-  const history = new HistoryPopover(ctx, terminal);
-  topbar.panelGroup.prepend(history.button);
-  // Terminal do agente: o interativo se a sessão roda aqui; senão o de leitura, com "Assumir daqui" para
-  // continuar nesta janela (sem o de leitura, o interativo mostra o aviso de "em outro terminal").
-  pty.onShow = () => terminal.close();
-  const router: TerminalRouter = {
-    get openAgentId() {
-      return pty.isOpen ? pty.agentId : terminal.agentId;
-    },
-    get available() {
-      return pty.enabled || (!!store.snapshot?.meta.terminal && !store.replaying);
-    },
-    interactive: (id) => !!pty.ptyOf(id),
-    get interactiveEnabled() {
-      return pty.enabled;
-    },
-    newSession: (cwd, account) => pty.newSession(cwd, account),
-    open(id, opener) {
-      const readOnly = !!store.snapshot?.meta.terminal && !store.replaying;
-      if (pty.ptyOf(id) || (pty.enabled && !readOnly && ctx.agent(id)?.kind === 'main')) pty.openAgent(id);
-      else {
-        pty.close();
-        terminal.open(id, opener);
-      }
-    },
-    toggle(id, opener) {
-      if (router.openAgentId === id) {
-        pty.close();
-        terminal.close();
-      } else router.open(id, opener);
-    },
-  };
-  ctx.terminals = router;
-  // Entregas: o que os agentes terminaram (primeiro botão do grupo: é o que mais se usa pelo celular).
-  const deliveries = new Deliveries(ctx, terminal);
-  topbar.panelGroup.prepend(deliveries.button);
-  // Links com ?agent= / ?delivery= (abrem o agente ou a entrega ao carregar).
   const openLink = (url: URL) => {
     const agent = url.searchParams.get('agent');
-    const delivery = url.searchParams.get('delivery');
-    if (!agent && !delivery) return;
+    if (!agent) return;
     const go = () => {
-      if (delivery) void deliveries.openById(delivery);
-      else if (agent && ctx.agent(agent)) ctx.select({ type: 'agent', id: agent }, { focus: true });
+      if (ctx.agent(agent)) ctx.select({ type: 'agent', id: agent }, { focus: true });
     };
     if (store.snapshot) go();
     else {
@@ -243,7 +194,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
     if (url.search && location.search === url.search) window.history.replaceState(null, '', location.pathname);
   };
   if (typeof location !== 'undefined') openLink(new URL(location.href));
-  drawer = new Drawer(ctx, terminal, pty);
+  drawer = new Drawer(ctx);
   const feed = new FeedPanel(ctx);
   const toasts = new Toasts(ctx);
   const updateToaster = new UpdateToaster(ctx, (n) => toasts.push(n));
@@ -268,8 +219,6 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
       const on = inCity();
       root.classList.toggle('is-city', on);
       if (on) {
-        if (terminal.isOpen) terminal.close();
-        if (pty.isOpen) pty.close();
         if (ctx.isNarrow() && panels.sidebar) ctx.togglePanel('sidebar', false);
       }
       invalidate();
@@ -299,7 +248,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
   const scrim = h('div', { class: 'ui-scrim', attrs: { 'aria-hidden': 'true' }, on: { click: () => ctx.togglePanel('sidebar', false) } });
 
   root.classList.add('ui-root');
-  root.append(timelapse.vignette, topbar.el, sidebar.el, scrim, feed.el, drawer.el, terminal.el, pty.el, timelapse.el, timelapse.badge, toasts.el, banner.el, update.el, empty.el, popups.el, tip.el, settings.el, worldDialog.el, history.el, deliveries.el, help.el, renamer.el, live, splash.el);
+  root.append(timelapse.vignette, topbar.el, sidebar.el, scrim, feed.el, drawer.el, timelapse.el, timelapse.badge, toasts.el, banner.el, update.el, empty.el, popups.el, tip.el, settings.el, worldDialog.el, help.el, renamer.el, live, splash.el);
   area = new FreeArea(world, { root, topbar: topbar.el, sidebar: sidebar.el, drawer: drawer.el, feed: feed.el }, () => ({
     sidebar: panels.sidebar,
     feed: panels.feed,
@@ -308,7 +257,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
   }));
   drawer.onLayoutChange = () => applyLayout();
 
-  const components: UiComponent[] = [topbar, sidebar, drawer, terminal, pty, history, deliveries, feed, toasts, settings, empty, banner, tip, notifier, splash, timelapse, sound, day, updateToaster, worldDialog, popups, worldChip];
+  const components: UiComponent[] = [topbar, sidebar, drawer, feed, toasts, settings, empty, banner, tip, notifier, splash, timelapse, sound, day, updateToaster, worldDialog, popups, worldChip];
   if (scene) components.push(scene);
   root.append(worldSocial.el);
   components.push(worldSocial);
@@ -407,7 +356,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
     // Na cidade os atalhos do escritório ficam desligados: Esc fecha o cartão aberto ou volta ao escritório.
     if (inCity()) {
       if (e.key === 'Escape') {
-        if (help.isOpen || settings.isOpen || worldDialog.isOpen || history.isOpen || document.querySelector('dialog[open], :not(dialog)[aria-modal="true"]')) return;
+        if (help.isOpen || settings.isOpen || worldDialog.isOpen || document.querySelector('dialog[open], :not(dialog)[aria-modal="true"]')) return;
         e.preventDefault();
         if (!city?.escape()) scene?.close();
       } else if (eventKey(e) === '?' && !isTypingTarget(e.target) && !help.isOpen) {
@@ -417,12 +366,8 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
       return;
     }
     if (e.key === 'Escape') {
-      if (help.isOpen || settings.isOpen || worldDialog.isOpen || history.isOpen) return; // diálogo/popover tratam o próprio Esc
-      // O terminal flutua sobre tudo: fecha primeiro (a busca dele, depois ele; a gaveta continua aberta).
-      if (terminal.isOpen) {
-        terminal.escape();
-        e.preventDefault();
-      } else if (ctx.isNarrow() && panels.sidebar) {
+      if (help.isOpen || settings.isOpen || worldDialog.isOpen) return; // diálogo/popover tratam o próprio Esc
+      if (ctx.isNarrow() && panels.sidebar) {
         ctx.togglePanel('sidebar', false);
         e.preventDefault();
       } else if (selection) {
@@ -447,11 +392,6 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
         if (selection?.type === 'agent') drawer.toggleFollow();
         else ctx.announce(tr('Selecione um agente para seguir.'));
         break;
-      case 't':
-      case 'T':
-        e.preventDefault();
-        toggleTerminal();
-        break;
       case 'l':
       case 'L':
         if (store.mock) break;
@@ -460,11 +400,11 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
         break;
       case 'p':
       case 'P': {
-        // Próximo pedido de permissão ou pergunta para responder pelo escritório (só leva até ele: nunca aprova).
+        // Перейти к агенту, ожидающему действия в исходном клиенте.
         e.preventDefault();
         const next = nextPermissionAgent(store.snapshot?.agents ?? [], selection?.type === 'agent' ? selection.id : undefined);
         if (next) focusPermission(ctx, next.id);
-        else ctx.announce(tr('Nenhum pedido de permissão ou pergunta para responder agora.'));
+        else ctx.announce('Нет ожидающих запросов.');
         break;
       }
       case 'o':
@@ -486,20 +426,6 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
         ctx.togglePanel('feed');
         break;
     }
-  }
-
-  /**
-   * Atalho T: abre a janela de terminal do agente selecionado (ver `router`) ou fecha a que estiver aberta.
-   */
-  function toggleTerminal(): void {
-    const id = selection?.type === 'agent' ? selection.id : null;
-    if (id !== null && pty.enabled && ctx.agent(id)?.kind === 'main') return router.toggle(id);
-    if (id === null && pty.isOpen) return pty.close();
-    if (terminal.isOpen && (id === null || terminal.agentId === id)) terminal.close();
-    else if (id === null) ctx.announce(tr('Selecione um agente para abrir o terminal.'));
-    else if (!store.snapshot?.meta.terminal || !access().terminal) ctx.announce(`${TERMINAL_UNAVAILABLE_HINT}.`);
-    else if (!ctx.agent(id)) ctx.announce(tr('O agente já saiu do escritório.'));
-    else terminal.open(id);
   }
 
   // ---------------------------------------------------------------- início
