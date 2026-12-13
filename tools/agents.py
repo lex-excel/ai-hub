@@ -594,6 +594,19 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
         else:
             last_text = "ещё не запускался"
 
+    elif state == "doc-audit":
+        data = read_json(hub / "storage" / "doc-audit.json")
+        last = parse_dt(data.get("checked_at"))
+        findings = data.get("findings")
+        if last and isinstance(findings, list):
+            status = "attention" if findings else "ok"
+            last_text = f"находок: {len(findings)}" if findings else "расхождений не обнаружено"
+            detail = "; ".join(str(item) for item in findings[:3])
+            if not findings and (now - last).total_seconds() / 3600 > float(job.get("max_age_hours") or 40):
+                status = "stale"
+        else:
+            last_text = "нет результата проверки документации"
+
     elif state == "audit-log":
         path = hub / str(job.get("log_path") or "docs/AUDIT-LOG.md")
         if path.is_file():

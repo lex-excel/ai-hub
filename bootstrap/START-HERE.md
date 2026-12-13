@@ -73,10 +73,13 @@ powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -InstallProfile
 Скажите агенту, куда складывать копии, либо сделайте это сами:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\backup-home.ps1 -Root "<ваш каталог копий>"
+python tools\backup.py setup --dest "<локальный каталог вне проекта>"
+python tools\backup.py run
+python tools\backup.py check --deep
 ```
 
-Копия включает все четыре части продукта. Регламент и восстановление —
+Если настроенный `config/backup.json` уже есть, не перезаписывайте его.
+Копия включает настроенные части продукта. Регламент и восстановление —
 [docs/BACKUP-AND-RESTORE.md](../docs/BACKUP-AND-RESTORE.md).
 
 ## 7. Отдать агенту первый промт

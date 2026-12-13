@@ -12,7 +12,7 @@
 | Windows 10/11 | установщик и планировщик задач на PowerShell | — |
 | Python | CLI хаба, тесты, проверка версии | 3.10+ в `PATH` |
 | Git | получение версии и история экземпляра | любая актуальная |
-| Node.js | ИИ-офис (сборка и запуск) | 20+ |
+| Node.js | ИИ-офис (сборка и запуск) | 22.12+ |
 | DeepSeek Harness | рабочая панель и профиль `desktop` | актуальная версия приложения |
 
 Хаб работает и на Linux/macOS (`scripts/setup.sh`), но профиль Harness и офис в этой
@@ -44,10 +44,11 @@ powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1
 4. приводит пользовательские файлы инструкций установленных клиентов к стандарту хаба
    (`python tools\client_instructions.py --apply`, D-036): в них появляется блок, который
    направляет агента к `AGENTS.md` хаба;
-5. создаёт каталоги `storage/`, `backups/` (в Git не попадают);
+5. готовит служебные каталоги (они вне Git); рабочие копии задаются отдельно в `config/backup.json`;
 6. если найден DeepSeek Harness — устанавливает профиль `desktop` и плагины панели
    (см. шаг 4);
-7. запоминает путь резервных копий по умолчанию в `storage/backup-home.json`;
+7. передаёт `-BackupRoot` мастеру первой настройки, если мастер включён; это
+   не замена настройке штатных снимков через `tools/backup.py setup`;
 8. запускает мастер первой настройки `tools\onboard.py` (см. шаг 2.1);
 9. запускает `python tools\hub.py doctor` — самопроверку.
 
@@ -147,10 +148,10 @@ Get-Content "$env:USERPROFILE\.dsh\profiles\desktop\package.json"
 не входят.
 
 ```powershell
-cd integrations\habblaud\app
+Push-Location integrations\habblaud\app
 npm ci
 npm run build
-cd ..\..
+Pop-Location
 powershell -File integrations\habblaud\start.ps1
 ```
 
@@ -159,19 +160,19 @@ powershell -File integrations\habblaud\start.ps1
 
 ## 6. Резервные копии
 
+Настройте отдельный доверенный локальный диск один раз:
+
 ```powershell
-powershell -File scripts\backup-home.ps1 -Root "<каталог копий>"
+python tools\backup.py setup --dest "<каталог копий вне проекта>"
+python tools\backup.py run
+python tools\backup.py check --deep
 ```
 
-Копия включает все четыре части продукта, хранится десять последних снимков, старые
-удаляются только после успешной новой. Регламент и восстановление —
+Если `config/backup.json` уже есть, не перезаписывайте его при обновлении.
+Для ежедневного расписания используйте `scripts\install-backup-task.ps1`.
+Личный ZIP и отдельный ZIP ключей берут назначение из той же настройки.
+Полный путь восстановления и отличие от публичного пакета:
 [BACKUP-AND-RESTORE.md](BACKUP-AND-RESTORE.md).
-
-Чтобы копия делалась ежедневно, поставьте задание Планировщика:
-
-```powershell
-powershell -File scripts\backup-home.ps1 -Root "<каталог копий>" -InstallTask
-```
 
 ## 7. Проверка обновлений
 
@@ -207,7 +208,7 @@ python tools\version.py show
   в `.env` и впишите ключи.
 - **Панели нет в Harness** — профиль не установлен или не установлены зависимости:
   повторите `-InstallProfile`, перезапустите Harness, посмотрите `package.json` профиля.
-- **Офис не собирается** — проверьте Node.js 20+ и выполните `npm ci` в
+- **Офис не собирается** — проверьте Node.js 22.12+ и выполните `npm ci` в
   `integrations/habblaud/app`.
 - **`version.py check` пишет «не удалось проверить»** — нет доступа к репозиторию или
   не настроен вход Git; метка обновления в панели появится после успешной проверки.

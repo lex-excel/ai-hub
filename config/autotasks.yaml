@@ -6,7 +6,7 @@
 #   every_minutes | daily_at | weekly | monthly  — ровно одно поле расписания;
 #   state                                        — откуда живой статус:
 #       panel-health, tasks-json, backup-status, release-state, model-watch,
-#       audit-log, habblaud-health, version-check, log-mtime;
+#       audit-log, doc-audit, habblaud-health, version-check, log-mtime;
 #   stale_minutes | max_age_hours                — порог «устарело/внимание»;
 #   log_path | log_label                         — журнал для state log-mtime;
 #   source_kind (windows|dsh), source_script, source_note — кто запускает;
@@ -121,6 +121,19 @@
   source_kind: dsh
   source_note: Расписание DSH desktop, source storage/model-watch.json
   check: py -3 -B tools/watch.py due
+
+- id: doc-audit
+  name: Актуальность документации
+  agent: auditor
+  what: Проверяет ссылки, правила Harness, навыки и изменения исходников без связанных правок документации.
+  when_text: ежедневно 11:00
+  daily_at: 11:00
+  state: doc-audit
+  max_age_hours: 40
+  source_kind: windows
+  source_script: scripts/install-doc-audit-task.ps1
+  source_note: Планировщик Windows, задача AI-Hub documentation audit; без сети, source storage/doc-audit.json
+  check: py -3 -B scripts/doc-audit.py
 
 - id: audit
   name: Аудит хаба

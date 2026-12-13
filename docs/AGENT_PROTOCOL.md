@@ -69,13 +69,14 @@ SQL, сборкой или проверкой. Это касается и пер
 
 ```bash
 python tools/dispatch.py intake T-XXXX
-python tools/dispatch.py brief T-XXXX --type code-change --money 40
+python tools/dispatch.py brief T-XXXX --type code-change --json
 python tools/skills.py find "<ситуация>"
 python tools/dispatch.py economy
 ```
 
 Бриф содержит уровень, маршрут, навыки, уроки прошлых задач, экономику, критерии
-и контракт приёмки. Он не заменяет согласование задачи и не исполняет
+и контракт приёмки. Для запуска проверьте launch.allow, route, model, effort и
+scope: отказ не разрешает другой маршрут. Бриф не заменяет согласование и не исполняет
 делегирование сам. После приёмки кондуктор пишет исход:
 `python tools/dispatch.py record ...` (см. `docs/LEARNING.md`).
 

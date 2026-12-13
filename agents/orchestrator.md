@@ -22,7 +22,7 @@
    (`tools/accept.py --rerun --workspace`); спорный результат сверяет второй
    агент на другой модели. Проверяющий не тот, кто делал.
 5. **Записывает итог.** `task note` / `task status` / `task complete` и событие
-   офиса по регламенту `office/readme.md`.
+   офиса по регламенту `integrations/habblaud/README-united.md`.
 
 ## Чего не делает
 

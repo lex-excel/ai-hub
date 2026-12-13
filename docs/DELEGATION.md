@@ -11,7 +11,7 @@
 
 | Маршрут | Worker | Модель | Данные | Оплата |
 |---------|--------|--------|--------|--------|
-| `standard` | Codex CLI | `gpt-6.2-sol` (передаётся из `delegate.py` в Codex через `-m`) | L0/L1 | подписка ChatGPT |
+| `standard` | Codex CLI | Обычно `gpt-6.2-sol`; фактические модель и усилие из `launch` | L0/L1 | подписка ChatGPT |
 | `fast` | OpenCode | `deepseek/deepseek-flash` | L0/L1 | API DeepSeek |
 | `deep` | OpenCode | `deepseek/deepseek-v4-pro` | L0/L1 | API DeepSeek |
 | `free` | OpenCode | `opencode/deepseek-v4.1-flash-free` | **только L0** | бесплатно |
@@ -24,7 +24,7 @@ Codex и OpenCode ходят к провайдеру мимо DLP-шлюза, п
 пачками.
 
 `polza` и `polza-sol` — резерв на случай, когда подписка Codex недоступна
-(`codex_paid_until`, окно 95%, CLI не найден). Polza.AI тоже вызывается мимо
+(подтверждённый `paid_until`, окна квоты и наличие CLI; порог из конфига). Polza.AI тоже вызывается мимо
 DLP-шлюза, поэтому маршрут ограничен L1: провайдер утверждён
 (`config/routes.yaml → approved_providers`, решение владельца 11.12.2026), но
 словарь содержимое не проверяет. `polza-sol` — вторая ступень `code-change` и
@@ -37,16 +37,18 @@ DLP-шлюза, поэтому маршрут ограничен L1: прова�
 ## Команды
 
 ```bash
-python tools/delegate.py plan T-XXXX --route fast --type code-change --money 40
-python tools/delegate.py run T-XXXX --route fast --type code-change --money 40
-python tools/delegate.py run T-XXXX --route standard --type code-change --execute
-python tools/delegate.py run T-XXXX --route free --type code-change --level L0 --execute
-python tools/delegate.py run T-XXXX --route polza-sol --type code-change --money 40 --execute
+python tools/dispatch.py brief T-XXXX --type code-change --json
+python tools/delegate.py run T-XXXX --route standard --type code-change
+python tools/dispatch.py brief T-XXXX --type summary --money 40 --json
+python tools/delegate.py run T-XXXX --route fast --type summary --money 40
+python tools/delegate.py run T-XXXX --route free --type summary --level L0
 ```
 
 - `plan` — печатает готовый промпт и команду, ничего не запускает.
 - `run` без `--execute` — сухой прогон: показывает worker, модель, каталог.
-- `run --execute` — реальный запуск. Это осознанное действие кондуктора.
+- В примерах T-XXXX — соответствующая согласованная карточка указанного типа.
+- `run --execute` — запуск только после проверки свежего launch.allow, модели,
+  усилия и допуска расходов. Сухой прогон сам по себе этого не разрешает.
 
 ## Правило пилота T-0115 (06.12.2026)
 
@@ -145,15 +147,17 @@ artifacts/T-XXXX/<UTC-штамп>-<маршрут>/
 Перед запуском `dispatch brief` должен подтвердить маршрут `standard`,
 доступность квоты Codex и разрешение preflight. При отказе карточка остаётся
 в `QUEUED`, причина выводится в stdout и сохраняется в `storage/queue.json`.
-Устаревший сигнал квоты сам по себе запуск не блокирует.
+Бриф запуска блокирует `standard`, если снимок устарел либо не подтверждает
+оба окна. Не заменяйте отказ ручным платным переходом.
 
 Worker ставит `RUNNING` через `hub.py task status` и вызывает
 `delegate.py run` с маршрутом `standard` по подписке. Успешный прогон
 переводит задачу в `REVIEW` со ссылкой на `run.json` в истории. Отказ
 переводит её в `BLOCKED` с причиной. При таймауте или ошибке запуска
 worker делает один повтор. Ненулевой код Codex повтор не запускает.
-При аварийной остановке worker карточка может остаться в `RUNNING`.
-Её проверяет кондуктор перед повторным запуском.
+При аварийной остановке сверяются активная попытка, ссылка постановки и
+артефакты. Нельзя считать прерванную модельную сессию автоматически продолженной.
+Если подтвердить исход нельзя, сначала разберите карточку и расход.
 
 `python tools/worker.py status` показывает очередь и последний результат,
 а `status --json` возвращает поля `version`, `updated_at`, `waiting`,
@@ -205,9 +209,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install-worker-t
 (`summary`, `code-review`, `plan`, `data-query`, `acceptance`) закрываются
 по общим правилам.
 
-С 2026-12-17 маршрут `standard` по подписке отключается (D-046): гейт для
-`infra` и heavy начнёт требовать `--force` либо нового исполнителя проверки.
-Кандидат — подписка ZCode; пересмотр — отдельным решением.
+Доступность `standard` не привязана к дате этого документа: локальная дата
+`paid_until` включительна. Если срок неизвестен, истёк либо расходится со
+старым полем маршрута, запуск блокируется до сверки. ZCode не закрывает этот гейт.
 
 Прогоны `polza` и `polza-sol` гейт **не** засчитывает: условие — ровно
 `worker: codex` и `route: standard` (`hub.py:_has_codex_run`). Поэтому закрытие

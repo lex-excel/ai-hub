@@ -27,7 +27,8 @@
 ### 1. Копия перед обновлением
 
 ```powershell
-powershell -File scripts\backup-home.ps1
+python tools\backup.py run
+python tools\backup.py check --deep
 ```
 
 Без успешной копии не обновляйтесь: восстановление из копии — единственный быстрый путь
@@ -57,18 +58,16 @@ git pull --ff-only
 ### 4. Обновить профиль и панель
 
 ```powershell
-powershell -File scripts\update-home.ps1
+powershell -File scripts\setup-home.ps1 -InstallProfile
 ```
 
 Скрипт повторяет шаги установщика для меняющихся частей: копирует `plugins/` в
 `%USERPROFILE%\.dsh\local-plugins`, добавляет недостающие файлы профиля `desktop`, при возможности
 переустанавливает зависимости профиля, затем запускает `doctor`.
 
-Отдельно, если нужно:
-
-```powershell
-powershell -File scripts\setup-home.ps1 -InstallProfile
-```
+`scripts/update-home.ps1` — отдельный сценарий целиком, а не следующий шаг
+после ручного git pull: он снова получает версию и по умолчанию вызывает
+упрощённый backup-home.ps1. Сначала проверяйте штатный снимок из шага 1.
 
 ### 5. Проверить
 

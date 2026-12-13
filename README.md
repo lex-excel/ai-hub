@@ -20,7 +20,7 @@ DeepSeek Harness, ИИ-офис и сами настройки Harness. Вмес
 | Бренд | `config/branding.example.json` | название продукта: по умолчанию AI-Hub, установщик `-Brand` фиксирует имя экземпляра в личном `config/branding.json` |
 | Первый запуск | `bootstrap/`, `docs/INSTALL.md` | пошаговая установка и готовый промт первому агенту |
 | Обновление | `bootstrap/PROMPT-UPDATE.md`, `docs/UPDATE.md` | как получить новую версию |
-| Резервные копии | `docs/BACKUP-AND-RESTORE.md`, `scripts/backup-home.ps1` | копия всех четырёх частей |
+| Резервные копии | `docs/BACKUP-AND-RESTORE.md`, `tools/backup.py` | копия всех четырёх частей |
 
 Границы частей и схема доверия — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), правила работы
 с задачами — [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md).
@@ -44,7 +44,7 @@ python -m unittest discover -s tests -t tests # тесты
 - Windows 10/11 (хаб работает и на Linux/macOS, установщик — PowerShell).
 - Python 3.10+ в `PATH`.
 - Git.
-- Node.js 20+ — для ИИ-офиса (сборка и запуск).
+- Node.js 22.12+ — для ИИ-офиса (сборка и запуск).
 - DeepSeek Harness — рабочая панель и профиль `desktop`.
 
 ## Безопасность
@@ -72,7 +72,10 @@ python -m unittest discover -s tests -t tests # тесты
 - [docs/BACKUP-AND-RESTORE.md](docs/BACKUP-AND-RESTORE.md) — резервные копии и восстановление.
 - [docs/WORKFLOW.md](docs/WORKFLOW.md) — цикл работы кондуктора.
 - [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) — протокол задач и статусы.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — устройство и границы доверия.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — текущие схемы, границы доверия и отложенные возможности.
+- [Рабочая панель Harness](plugins/balances-panel/docs/DETAIL.md) — вкладки, данные и диагностика.
+- [Креативное производство](docs/CREATIVE_PRODUCTION.md) — Креатор и медианавыки.
+- [Проверка документации и регулярный контроль](docs/DOCUMENTATION-CHECKS.md) — как сверить её с кодом.
 - [tools/adapters/README.md](tools/adapters/README.md) — подключение клиентов-агентов.
 
 ## Лицензия

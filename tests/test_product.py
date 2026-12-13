@@ -88,10 +88,15 @@ class ProductTests(unittest.TestCase):
         self.assertFalse(product.update(self.dst, self.one)["files"])
 
     def test_private_release_local_only(self):
-        self.assertEqual(release.DEFAULT_DEST, ROOT / "artifacts/private-releases")
-        with patch.object(release, "collect") as collect, self.assertRaises(RuntimeError):
-            release.build(SimpleNamespace(dest=self.dst, release=None))
-        collect.assert_not_called()
+        config = self.dst / "config/backup.json"
+        backup = self.dst.parent / "safe-backup"
+        write(self.dst, "config/backup.json", json.dumps({"destination": str(backup)}))
+        with patch.object(release, "HUB", self.dst), patch.object(release, "BACKUP_CONFIG", config):
+            self.assertEqual(release.release_destinations(),
+                             (backup / "AI-Hub-private-releases", backup / "AI-Hub-secrets"))
+            with patch.object(release, "collect") as collect, self.assertRaises(RuntimeError):
+                release.build(SimpleNamespace(dest=self.dst, release=None))
+            collect.assert_not_called()
 
     def test_local_identifiers_rejected(self):
         write(self.src, self.names[0], "example@example.invalid")

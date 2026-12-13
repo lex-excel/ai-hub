@@ -43,7 +43,7 @@ if sys.stdout is not None:          # pythonw.exe (скрытая задача) 
 HUB = Path(__file__).resolve().parent.parent
 HOME = Path.home()
 DSH_PROFILE = HOME / ".dsh" / "profiles" / "desktop"
-DEFAULT_DEST = HUB / "artifacts" / "private-releases"
+BACKUP_CONFIG = HUB / "config" / "backup.json"
 KEEP_RELEASES = 10
 
 STATE_FILE = HUB / "storage" / "release-state.json"
@@ -90,7 +90,7 @@ ChatGPT/Codex, Hermes и прочие сторонние клиенты в пр�
   storage/  -> <путь>\\AI-Hub\\storage\\ (соль токенизации, журналы, данные офиса и панели)
 
 Их источник - локальные архивы: <каталог копий>\\AI-Hub\\<снимок>\\worktree\\.env
-и backups\\secrets-<дата>.zip (доверенный канал, не облако).
+и <каталог копий>\\AI-Hub-secrets\\secrets-<выпуск>.zip (доверенный канал, не облако).
 
 Пользовательские файлы инструкций клиентов (%USERPROFILE%\\.dsh\\AGENTS.md,
 %USERPROFILE%\\.codex\\AGENTS.md, %USERPROFILE%\\.claude\\CLAUDE.md,
@@ -116,7 +116,7 @@ ChatGPT/Codex, Hermes и прочие сторонние клиенты в пр�
    (DSH, Codex, Claude Code, ZCode, OpenCode, Cursor). Проверка - `--check`,
    состояние печатает python tools\\hub.py doctor.
 7. Проверка: python tools\\hub.py doctor, python -m unittest discover -s tests,
-   node tests/panel-smoke.mjs.
+   python -m unittest discover -s tests -p "test*panel*.py".
 """
 
 
@@ -412,12 +412,43 @@ def staging_dir(explicit=None):
     return path
 
 
+def _trusted_backup_root(raw, hub):
+    if not isinstance(raw, str) or not raw.strip():
+        raise RuntimeError("Сначала укажите локальный диск копий в config/backup.json")
+    root = Path(raw).expanduser()
+    if not root.is_absolute() or root != root.resolve() or root.anchor.startswith(("//", "\\\\")):
+        raise RuntimeError("Нужен абсолютный локальный путь без ссылок и сетевых папок")
+    if root == hub or root.is_relative_to(hub) or hub.is_relative_to(root) or root == Path(root.anchor):
+        raise RuntimeError("Каталог копий должен быть отдельным каталогом вне проекта")
+    sync_markers = ("googledrive", "onedrive", "dropbox", "icloud", "googledisk")
+    for part in root.parts:
+        normalized = re.sub(r"[^a-z0-9а-я]", "", part.casefold())
+        if any(marker in normalized for marker in sync_markers) or "гуглдиск" in normalized:
+            raise RuntimeError("Личные копии нельзя писать в каталог облачной синхронизации")
+    if os.name == "nt":
+        import ctypes
+        if ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3:  # DRIVE_FIXED
+            raise RuntimeError("Для личного выпуска нужен доверенный локальный фиксированный диск")
+    return root
+
+
+def release_destinations(explicit=None):
+    config = read_json(BACKUP_CONFIG)
+    root = _trusted_backup_root(config.get("destination"), HUB)
+    dest = root / "AI-Hub-private-releases"
+    secrets = root / "AI-Hub-secrets"
+    for path in (dest, secrets):
+        if path.resolve() != path:
+            raise RuntimeError("Каталог назначения не должен быть ссылкой")
+    if explicit and Path(explicit).expanduser().resolve() != dest:
+        raise RuntimeError("Личный архив допускается только в каталог из config/backup.json")
+    return dest, secrets
+
+
 def build(args, quiet=False):
-    dest = Path(args.dest).resolve()
+    dest, secrets_dest = release_destinations(args.dest)
     if args.release and not re.fullmatch(r'\d{4}-\d{2}-\d{2}(?:-\d+)?', args.release):
         raise RuntimeError("Неверная дата выпуска")
-    if dest != DEFAULT_DEST:
-        raise RuntimeError("Личный архив сохраняется только в artifacts/private-releases. Для общего слоя используйте product.py")
     base_date = now_local().date().isoformat()
     entries, stats = collect()
     fp = fingerprint(entries)
@@ -442,7 +473,7 @@ def build(args, quiet=False):
     release = args.release or next_release(dest, base_date)
     stage = staging_dir(args.stage)
     try:
-        return _publish(args, quiet, stage, dest, release, entries, stats, fp,
+        return _publish(args, quiet, stage, dest, secrets_dest, release, entries, stats, fp,
                         total_bytes)
     finally:
         if not args.keep_stage:
@@ -475,9 +506,7 @@ def export_template(stage, release, quiet=False):
     return tpl
 
 
-def _publish(args, quiet, stage, dest, release, entries, stats, fp, total_bytes):
-    date_tag = "-".join(release.split("-")[:3])
-
+def _publish(args, quiet, stage, dest, secrets_dest, release, entries, stats, fp, total_bytes):
     emit("выпуск %s\nstage   %s\ndest    %s" % (release, stage, dest), quiet)
     values = secret_values()
     emit("значений секретов под лик-скан: %d" % len(values), quiet)
@@ -498,7 +527,7 @@ def _publish(args, quiet, stage, dest, release, entries, stats, fp, total_bytes)
     # секреты остаются локально: они нужны для полного восстановления
     secret_srcs = [(HUB / ".env", "hub-env-dotenv"),
                    (HUB / "storage" / ".token_salt", "hub-storage.token_salt")]
-    sec = stage / ("secrets-%s.zip" % date_tag)
+    sec = stage / ("secrets-%s.zip" % release)
     secret_readme = stage / "README-SECRETS.txt"
     secret_readme.write_text(
         "AI-Hub - секреты продукта для переноса.\n"
@@ -538,8 +567,8 @@ def _publish(args, quiet, stage, dest, release, entries, stats, fp, total_bytes)
         "AI-Hub release %s. Verify: Get-FileHash <file> -Algorithm SHA256\n" % release
         + "\n".join(sums) + "\n", encoding="utf-8-sig")
 
-    (HUB / "backups").mkdir(exist_ok=True)
-    shutil.copy2(sec, HUB / "backups" / sec.name)
+    secrets_dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sec, secrets_dest / sec.name)
 
     removed = release_prune(dest, args.keep, quiet)
     write_json(STATE_FILE, {"release": release, "fingerprint": fp,
@@ -551,7 +580,7 @@ def _publish(args, quiet, stage, dest, release, entries, stats, fp, total_bytes)
                                                          full.stat().st_size))
     emit("\nготово: %s (%d записи, %s)"
          % (dest, n_full, human_bytes(full.stat().st_size)), quiet)
-    emit("секреты локально: %s" % (HUB / "backups" / sec.name), quiet)
+    emit("секреты локально: %s" % (secrets_dest / sec.name), quiet)
     if removed:
         emit("удалено по retention: %s" % ", ".join(removed), quiet)
     return 0
@@ -560,7 +589,7 @@ def _publish(args, quiet, stage, dest, release, entries, stats, fp, total_bytes)
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Личный архив AI-Hub, только локальное хранение")
     parser.add_argument("--release", help="номер выпуска, по умолчанию ГГГГ-ММ-ДД[-N]")
-    parser.add_argument("--dest", default=str(DEFAULT_DEST), help="только локальный artifacts/private-releases")
+    parser.add_argument("--dest", help="локальный AI-Hub-private-releases из config/backup.json")
     parser.add_argument("--stage", help="новый временный каталог внутри .tmp")
     parser.add_argument("--keep", type=int, default=KEEP_RELEASES,
                         help="сколько выпусков хранить в каталоге назначения")
