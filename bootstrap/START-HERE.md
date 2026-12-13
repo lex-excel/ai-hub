@@ -6,30 +6,37 @@ AI-Hub на своём ПК. Ниже — короткий порядок; по�
 Дальше по шагам понадобится агент: готовые промты лежат рядом, в
 [PROMPT-FIRST-RUN.md](PROMPT-FIRST-RUN.md) и [PROMPT-UPDATE.md](PROMPT-UPDATE.md).
 
-## 1. Установить Git, Python и Node.js
+## 1. Выбрать комплектацию и агента
 
-```powershell
-winget install -e --id Git.Git
-winget install -e --id Python.Python.3.12
-winget install -e --id OpenJS.NodeJS.LTS
-```
+- **Core:** хаб, Codex, рабочая панель Harness и локальные задания. Офис не собирается и не запускается.
+- **Office:** то же плюс локальный ИИ-офис для наблюдения. Для сборки нужны Node.js 22.12+ и npm.
 
-Python и Git должны быть в `PATH`. Node.js нужен для ИИ-офиса.
+Если агент с доступом к новому ПК уже открыт, скопируйте
+[промпт первого запуска](PROMPT-FIRST-RUN.md): он проведёт по обоим режимам.
+Если агента нет, установите один клиент: [Codex для Windows](https://github.com/openai/codex)
+или [официальный DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness/releases).
+Codex CLI поддерживает [вход через ChatGPT](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan);
+при необходимости войдите в открывшемся окне браузера. Ключ для этого входа не нужен.
+Для ручной установки продолжайте со следующего шага.
 
-## 2. Получить репозиторий
+## 2. Получить опубликованную версию
 
-```powershell
-git clone https://github.com/lex-excel/ai-hub.git ai-hub
-cd ai-hub
-```
+    git clone https://github.com/lex-excel/ai-hub.git ai-hub
+    cd ai-hub
 
-При первом обращении к закрытому репозиторию Git попросит вход в GitHub — войдите своей
-учётной записью, которой владелец репозитория выдал доступ. Пароль в чат и в файлы не
-пишите, вход выполняет сам Git. У публичного репозитория этот шаг не нужен.
+Используйте [опубликованный тег](https://github.com/lex-excel/ai-hub/tags), если нужна
+точная версия. Для приватного репозитория Git сам запросит доступ. GitHub
+не переносит ключи, задачи, планы и историю работы другого ПК. Подробнее:
+[отдельный экземпляр](../docs/INSTALL.md#отдельный-пк-отдельная-история).
 
-На другом ПК используйте новый клон и собственные настройки. GitHub не переносит
-карточки, планы, журналы, ключи или историю работы другого экземпляра.
-См. [порядок отдельной установки](../docs/INSTALL.md#отдельный-пк-отдельная-история).
+Просмотреть шаги без установки (из новой папки):
+
+    powershell -NoProfile -File scripts/first-run-plan.ps1 -Mode Core
+    powershell -NoProfile -File scripts/first-run-plan.ps1 -Mode Office
+
+На Windows PowerShell используйте разрешённый в вашей организации способ запуска
+проверенного скрипта. Если локальные правила разрешают, параметр ExecutionPolicy
+можно задать только для этого процесса, не изменяя общую политику Windows.
 
 ## 3. Прогнать установщик
 

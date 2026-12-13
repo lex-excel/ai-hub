@@ -41,6 +41,10 @@ py -3 -B tools/agents.py
 powershell -ExecutionPolicy Bypass -File scripts\panel-schedule.ps1
 ```
 
+В режиме без сетевого сбора используйте тот же скрипт с `-TasksOnly`: он
+ставит только карточки и планы, существующий сборщик балансов не удаляет.
+`-PlanOnly` показывает выбранные задания, не регистрируя их.
+
 - `AI-Hub balances` — `scripts\panel-balances.vbs`, каждые 2 минуты. Без окна:
   `wscript` запускает VBS, а тот по очереди — `spend.py`, `projects.py`,
   `balances.py`, `rates.py`, `economy.py`.

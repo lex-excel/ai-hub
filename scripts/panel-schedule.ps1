@@ -7,6 +7,9 @@
 #   AI-Hub balances  every 2 minutes  -> storage\balances.json, storage\spend.json (network + logs)
 #   AI-Hub tasks     every 1 minute   -> storage\tasks.json (cards and open plans, no network)
 # The panel itself only reads these files, so the cadence here is the freshness the owner sees.
+[CmdletBinding()]
+param([switch]$TasksOnly, [switch]$PlanOnly)
+
 $ErrorActionPreference = 'Stop'
 $hub = Split-Path -Parent $PSScriptRoot
 $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
@@ -16,6 +19,11 @@ $jobs = @(
   @{ Name = 'AI-Hub tasks';    Minutes = 1; Script = Join-Path $hub 'scripts\panel-tasks.vbs' }
 )
 
+if ($TasksOnly) { $jobs = @($jobs | Where-Object { $_.Name -eq 'AI-Hub tasks' }) }
+if ($PlanOnly) {
+    $jobs | ForEach-Object { Write-Output $_.Name }
+    return
+}
 foreach ($job in $jobs) {
   if (-not (Test-Path -LiteralPath $job.Script)) { throw "Script not found: $($job.Script)" }
   $action = '"{0}" "{1}"' -f $wscript, $job.Script
@@ -25,4 +33,4 @@ foreach ($job in $jobs) {
   Write-Output ("{0}: every {1} min -> {2}" -f $job.Name, $job.Minutes, $job.Script)
 }
 
-Write-Output 'Panel schedule is in place. Check: schtasks /Query /TN "AI-Hub balances" /V /FO LIST'
+Write-Output 'Check the local schedule: schtasks /Query /TN "AI-Hub tasks" /V /FO LIST'

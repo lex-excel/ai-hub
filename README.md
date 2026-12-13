@@ -25,19 +25,16 @@ DeepSeek Harness, ИИ-офис и сами настройки Harness. Вмес
 Границы частей и схема доверия — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), правила работы
 с задачами — [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md).
 
-## Быстрый старт
+## Новый компьютер: с чего начать
 
-```powershell
-git clone https://github.com/lex-excel/ai-hub.git ai-hub
-cd ai-hub
-powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1
-notepad .env                                  # ключи поставщиков — только у себя
-python tools\hub.py doctor                    # самопроверка
-python -m unittest discover -s tests -t tests # тесты
-```
-
-Дальше — [bootstrap/START-HERE.md](bootstrap/START-HERE.md): там же готовый промт для
-первого запуска с агентом (баланс DeepSeek, установка Harness, путь бэкапов, `doctor`).
+1. Откройте [быстрый старт](bootstrap/START-HERE.md) и выберите **с ИИ-офисом**
+   или **без офиса**. Оба режима включают Codex и рабочую панель Harness.
+2. Скопируйте [промпт первого запуска](bootstrap/PROMPT-FIRST-RUN.md) агенту с
+   доступом к новому ПК. Он проверит окружение, согласует установки и расписания,
+   откроет официальный вход при необходимости и проведёт проверки.
+3. Если устанавливаете вручную, используйте [руководство](docs/INSTALL.md).
+   [Теги GitHub](https://github.com/lex-excel/ai-hub/tags) позволяют взять точную
+   опубликованную версию. У нового экземпляра своя история и локальные настройки.
 
 ## Требования
 
