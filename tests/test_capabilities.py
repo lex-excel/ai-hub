@@ -50,4 +50,8 @@ class CatalogTests(unittest.TestCase):
 
     def test_video_goal(self):
         found = skills.find_skills("Хочу красиво оформить видео")
-        self.assertTrue({"montazh-kollazh", "video-edit-delivery"} <= {s["name"] for s in found})
+        names = {skill["name"] for skill in found}
+        self.assertIn("video-edit-delivery", names)
+        # Optional skills must not appear unless installed in this instance.
+        has_collage = (ROOT / "skills/montazh-kollazh/SKILL.md").is_file()
+        self.assertEqual("montazh-kollazh" in names, has_collage)
