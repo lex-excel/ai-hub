@@ -34,7 +34,7 @@ export function paintSeasonGround(ctx: CanvasRenderingContext2D, season: Season,
   ctx.restore();
 }
 
-type YardProp = 'snowman' | 'frost' | 'tree' | 'gift' | 'blossoms' | 'sunflowers' | 'harvest';
+type YardProp = 'snowman' | 'frost' | 'postbox' | 'tree' | 'gift' | 'blossoms' | 'sunflowers' | 'harvest';
 export type YardDecoration = { kind: YardProp; x: number; y: number };
 
 export function yardDecorations(season: Season): YardDecoration[] {
@@ -45,7 +45,7 @@ export function yardDecorations(season: Season): YardDecoration[] {
   const at = (kind: YardProp, x: number, y: number): YardDecoration => ({ kind, x, y });
   switch (season) {
     case 'winter': return [
-      at('snowman', -73, corner), at('frost', 40, front), at('gift', 65, front + 1),
+      at('snowman', -73, corner), at('frost', 40, front), at('gift', 65, front + 1), at('postbox', 89, front + 3),
       at('tree', 119, front), at('snowman', 152, front), at('gift', 193, front + 1),
     ];
     case 'spring': return [at('blossoms', -70, corner), at('blossoms', 47, front), at('blossoms', garden, front)];
@@ -56,7 +56,7 @@ export function yardDecorations(season: Season): YardDecoration[] {
 
 const sprites = new Map<YardProp, HTMLCanvasElement>();
 
-function drawYardArt(kind: Exclude<YardProp, 'tree' | 'gift'>): PixelBuf {
+export function drawYardArt(kind: Exclude<YardProp, 'tree' | 'gift'>): PixelBuf {
   const b = new PixelBuf(40, 64);
   const rect = (x: number, y: number, w: number, h: number, color: string) => b.rect(x, y, w, h, color);
   b.shadow(20, 60, 17, 3, '#283749', 0.28);
@@ -80,23 +80,27 @@ function drawYardArt(kind: Exclude<YardProp, 'tree' | 'gift'>): PixelBuf {
       for (const y of [49, 53, 56]) b.set(19, y, '#40526b');
       break;
     case 'frost':
-      // Дед Мороз: длинная синяя шуба, меховой воротник и звезда на посохе.
+      // Дед Мороз: длинная красная шуба с морозным узором и звезда на посохе.
       rect(11, 57, 7, 3, '#34405b');
       rect(22, 57, 7, 3, '#34405b');
-      rect(11, 38, 17, 19, '#254e88');
-      rect(13, 39, 10, 17, '#457fb4');
-      rect(8, 40, 7, 10, '#346799');
-      rect(26, 40, 7, 9, '#346799');
+      rect(11, 38, 17, 19, '#8d1635');
+      rect(13, 39, 10, 17, '#d84451');
+      rect(8, 40, 7, 10, '#b32844');
+      rect(26, 40, 7, 9, '#b32844');
       rect(8, 48, 6, 3, '#ddeef0');
       rect(29, 47, 5, 3, '#ddeef0');
-      rect(19, 43, 3, 11, '#c6dce8');
+      rect(19, 43, 3, 11, '#f3edf3');
+      b.line(13, 49, 17, 53, '#f18b83');
+      b.line(17, 49, 13, 53, '#f18b83');
+      b.line(23, 49, 26, 52, '#f18b83');
+      b.line(26, 49, 23, 52, '#f18b83');
       rect(10, 54, 19, 4, '#edf4f1');
       rect(16, 28, 11, 9, '#edb391');
       rect(14, 35, 14, 6, '#f1f6fa');
       rect(17, 41, 8, 4, '#d0e1ed');
       rect(19, 44, 4, 2, '#f1f6fa');
-      rect(14, 23, 14, 6, '#3e73a8');
-      rect(16, 21, 10, 3, '#538dbb');
+      rect(14, 23, 14, 6, '#b6243e');
+      rect(16, 21, 10, 3, '#e95759');
       rect(13, 27, 16, 3, '#edf4f1');
       b.set(17, 32, '#3e4a5e');
       b.set(24, 32, '#3e4a5e');
@@ -104,6 +108,21 @@ function drawYardArt(kind: Exclude<YardProp, 'tree' | 'gift'>): PixelBuf {
       b.vline(34, 24, 34, '#f4d986');
       b.hline(30, 38, 29, '#f4d986');
       rect(33, 28, 3, 3, '#fff5be');
+      break;
+    case 'postbox':
+      // Сугроб у синего ящика, жестяная крыша, щель и конверт с печатью.
+      rect(10, 57, 21, 4, '#dcebf4');
+      rect(17, 49, 6, 10, '#364769');
+      rect(9, 36, 22, 16, '#285b79');
+      rect(11, 37, 17, 13, '#397a9b');
+      rect(8, 34, 24, 4, '#ecf5f8');
+      rect(12, 39, 14, 3, '#192e49');
+      rect(14, 42, 11, 7, '#fff3d0');
+      b.line(14, 42, 19, 46, '#bba789');
+      b.line(24, 42, 19, 46, '#bba789');
+      b.set(19, 46, '#be3246');
+      rect(27, 30, 3, 6, '#efb965');
+      b.set(28, 31, '#fff0ab');
       break;
     case 'blossoms':
     case 'sunflowers': {
