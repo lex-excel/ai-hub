@@ -88,6 +88,7 @@
     "tools/skills.py",
     "tools/spend.py",
     "tools/steps.py",
+    "tools/task_acceptance.py",
     "tools/tokenize.py",
     "tools/version.py",
     "tools/watch.py",

@@ -65,15 +65,17 @@ class GitTestCase(unittest.TestCase):
         return self.hub("task", "show", task_id, "--ref-only").stdout.strip()
 
     def make_running_task(self, title="Тестовая задача"):
-        self.hub("task", "new", title, "--level", "L1", "--type", "code-change",
+        self.hub("task", "new", title, "--level", "L1", "--type", "code-change", "--weight", "light",
                  "--goal", "Цель", "--rationale", "Основание", "--criteria", "Критерий")
         self.hub("task", "approve", "T-0001", "--ref", self.task_ref(), "--note", "согласовано")
         self.hub("task", "status", "T-0001", "RUNNING", "--ref", self.task_ref("T-0001"))
         return self.task_ref()
 
     def close_task(self, ref, *extra):
+        card = next((self.root / "tasks").glob("T-0001-*.md"))
+        card.write_bytes(card.read_bytes().replace(b"- [ ]", b"- [x]"))
         return self.hub("task", "complete", "T-0001", "--ref", ref, "--criteria-checked",
-                        "--force", "--result", "Изменён notes.txt; проверено вручную.",
+                        "--result", "Изменён notes.txt; проверено вручную.",
                         *extra)
 
     def commits_count(self):

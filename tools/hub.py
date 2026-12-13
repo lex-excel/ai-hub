@@ -46,6 +46,7 @@ from pathlib import Path
 import hubio
 import hubdocs
 import codexbin
+import task_acceptance
 
 HUB = Path(os.environ.get("AI_HUB_ROOT") or Path(__file__).resolve().parent.parent)
 TASKS_DIR = HUB / "tasks"
@@ -530,6 +531,12 @@ def cmd_task_new(a):
         meta["type"] = a.task_type
     if getattr(a, "weight", None):
         meta["weight"] = a.weight
+    if getattr(a, "acceptance", None) is not None:
+        meta["acceptance"] = a.acceptance
+    try:
+        task_acceptance.mode(meta)
+    except ValueError as error:
+        sys.exit(str(error))
     meta.update({"created": now(), "assignee": ""})
     body = (
         f"## Исходный запрос\n{a.title}\n\n"
@@ -707,6 +714,10 @@ def cmd_task_context(a):
           f"тип: {meta.get('type') or 'не задан'} · вес: {meta.get('weight') or 'по типу'}")
     print(f"Ссылка для --ref: {task_ref(meta, body)}")
     print(f"Полная карточка: {path}")
+    try:
+        print(f"Приёмка: {task_acceptance.mode(meta)}")
+    except ValueError as error:
+        print(f"Приёмка: {error}")
     print("\n## Вход в работу")
     print(f"- Общие инструкции: {HUB / 'AGENTS.md'}; протокол задач: {HUB / 'docs' / 'AGENT_PROTOCOL.md'}.")
     print(f"- Память и знания: {HUB / 'docs' / 'MEMORY_STANDARD.md'}, {HUB / 'knowledge' / 'INDEX.md'}.")
@@ -763,6 +774,8 @@ def scope_digest(meta, body):
     # Уже согласованные v1 остаются действительны до пересогласования.
     if str(meta.get("scope_version", "")) == "2":
         scope.extend((key, meta.get(key, "")) for key in ("type", "weight"))
+    if "acceptance" in meta:
+        scope.append(("acceptance", meta["acceptance"]))
     scope.extend((heading, value.strip()) for heading, value in zip(parts[1::2], parts[2::2])
                  if heading not in ("История", "Чек-лист", "Результат"))
     return hashlib.sha256(json.dumps(scope, ensure_ascii=False).encode()).hexdigest()
@@ -786,45 +799,10 @@ def _unchecked_checklist(body):
             if line.strip().startswith("- [ ]")]
 
 
-def _codex_run_required(meta):
-    """Нужен ли прогон Codex для закрытия карточки (T-0205, D-048).
-
-    Codex/OpenCode идут мимо DLP-шлюза, поэтому уровни выше L1 гейт не
-    трогает вообще. Для L0/L1 прогон остаётся у infra и у code-change
-    тяжёлого веса: там нет объективных автотестов. Явный вес light —
-    признак небольшой правки с проверяемыми тестами; её закрытие опирается
-    на сверенные критерии готовности (--criteria-checked).
-    """
-    if meta.get("level") not in ("L0", "L1"):
-        return False
-    task_type = meta.get("type")
-    if task_type == "infra":
-        return True
-    if task_type == "code-change":
-        return (meta.get("weight") or "").strip() != "light"
-    return False
-
-
 def stages_required(body, digest, folder):
     return (f"[steps:{digest}:" in body or bool(re.search(r"^## Подзадачи[ \t]*$", body, re.M))
             or any(folder.glob(f"step-{digest}-*.json"))
             or any(folder.glob(f"started-{digest}-*")))
-
-
-def _has_codex_run(task_id, approved_scope):
-    if not approved_scope:
-        return False
-    for path in (HUB / "artifacts" / task_id).rglob("run.json"):
-        try:
-            with path.open(encoding="utf-8") as stream:
-                run = json.load(stream)
-        except (OSError, ValueError):
-            continue
-        if (isinstance(run, dict) and run.get("ok") is True
-                and run.get("worker") == "codex" and run.get("route") == "standard"
-                and run.get("task") == task_id and run.get("scope") == approved_scope):
-            return True
-    return False
 
 
 def _refresh_panel_tasks():
@@ -923,16 +901,12 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
             note = "критерии готовности сверены"
             if unchecked:
                 note += f"; чек-лист не отмечен ({len(unchecked)} п.), --force"
-            task_type = meta.get("type")
-            if (_codex_run_required(meta)
-                    and not _has_codex_run(task_id, meta.get("approved_scope"))):
-                if not force:
-                    sys.exit("Для infra и code-change heavy нужен успешный прогон Codex "
-                             "по текущей постановке: "
-                             f"python tools/delegate.py run {task_id} --route standard "
-                             f"--type {task_type} --execute. Для явного исключения владельца "
-                             "добавьте --force (попадёт в историю).")
-                note += "; закрыто без прогона Codex (--force)"
+            try:
+                evidence = task_acceptance.verify(task_acceptance.folder(HUB, task_id), meta, digest)
+            except (ValueError, OSError, RuntimeError) as error:
+                sys.exit(f"Приёмка остановлена: {error}")
+            if evidence:
+                note += f"; {evidence}"
         meta["status"] = new_status
     if assignee is not None:
         previous = meta.get("assignee")
@@ -1046,6 +1020,21 @@ def _section_is_empty(body: str, heading: str) -> bool:
     """True, если раздел '## heading' отсутствует или не содержит текста."""
     m = re.search(rf"^## {re.escape(heading)}\s*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
     return m is None or not m.group(1).strip()
+
+
+def cmd_task_verify(a):
+    meta, body = read_task(get_task_path(a.task_id))
+    check_task_ref(a.task_id, a.reference, meta, body)
+    digest = scope_digest(meta, body)
+    if meta.get("status") not in ("RUNNING", "REVIEW") or meta.get("approved_scope") != digest:
+        sys.exit("Протокол записывается только для согласованной задачи в RUNNING или REVIEW.")
+    try:
+        root = task_acceptance.folder(HUB, a.task_id)
+        task_acceptance.record(root, meta, digest, checked=a.checked, artifacts=a.artifact,
+                               executor=a.executor, reviewer=a.reviewer, review=a.review_artifact)
+    except (ValueError, OSError, RuntimeError) as error:
+        sys.exit(f"Протокол не записан: {error}")
+    print(f"{a.task_id}: записан протокол {root / 'acceptance.json'}.")
 
 
 def cmd_task_complete(a):
@@ -1856,6 +1845,8 @@ def main():
                    help="тип задачи из config/routes.yaml (хранится в карточке явно)")
     n.add_argument("--weight", choices=TASK_WEIGHTS, default=None,
                    help="вес для окна Codex: light — уходит с подписки раньше (P-0026)")
+    n.add_argument("--acceptance", choices=task_acceptance.MODES,
+                   help="режим приёмки; может усилить минимум для типа и веса")
     n.set_defaults(func=cmd_task_new)
 
     sw = ts.add_parser("set-weight", help="сменить вес задачи (порог окна Codex)")
@@ -1929,13 +1920,22 @@ def main():
     cp.add_argument("--next", dest="following", required=True, help="с чего продолжать")
     cp.set_defaults(func=cmd_task_checkpoint)
 
+    v = ts.add_parser("verify", help="записать протокол приёмки текущей постановки")
+    v.add_argument("task_id")
+    v.add_argument("--checked", required=True, help="как проверены критерии и что получилось")
+    v.add_argument("--artifact", required=True, action="append", help="файл проверки в каталоге артефактов задачи")
+    v.add_argument("--executor", help="кто выполнил работу")
+    v.add_argument("--reviewer", help="кто провёл независимую проверку")
+    v.add_argument("--review-artifact", help="отдельный отчёт ревью в каталоге артефактов задачи")
+    v.set_defaults(func=cmd_task_verify)
+
     c = ts.add_parser("complete", help="завершить задачу")
     c.add_argument("task_id")
     c.add_argument("--result", default="")
     c.add_argument("--criteria-checked", action="store_true",
                    help="критерии готовности сверены — явная отметка в Историю")
     c.add_argument("--force", action="store_true",
-                   help="закрыть с неотмеченным чек-листом, в обход переходов или прогона Codex")
+                   help="закрыть с неотмеченным чек-листом, в обход переходов, но не в обход приёмки")
     c.add_argument("--no-commit", action="store_true",
                    help="не создавать автоматический коммит после закрытия")
     c.add_argument("--commit-paths", nargs="+", default=None, metavar="PATH",
@@ -1954,7 +1954,7 @@ def main():
     x.add_argument("--reason", default="")
     x.set_defaults(func=cmd_task_cancel)
 
-    for command in (launch, assign, approval, stype, sw, st, start, nt, cp, c, f, x):
+    for command in (launch, assign, approval, stype, sw, st, start, nt, cp, v, c, f, x):
         command.add_argument("--ref", dest="reference", required=True,
                              help="ссылка на карточку и её постановку из task show --ref-only")
 
@@ -2059,7 +2059,7 @@ def main():
     args = ap.parse_args()
     write_cmds = {
         "task": {"new", "approve", "assign", "status", "note", "complete", "fail",
-                 "cancel", "set-type", "set-weight", "start", "checkpoint", "launch"},
+                 "cancel", "set-type", "set-weight", "start", "checkpoint", "launch", "verify"},
         "plan": {"add", "status", "link", "index", "unlink"},
     }
     command = {"task": "task_cmd", "plan": "plan_cmd"}.get(args.cmd)

@@ -71,6 +71,8 @@ python -m unittest discover -s tests -t tests # тесты
 - [docs/UPDATE.md](docs/UPDATE.md) — обновление экземпляра.
 - [docs/BACKUP-AND-RESTORE.md](docs/BACKUP-AND-RESTORE.md) — резервные копии и восстановление.
 - [docs/WORKFLOW.md](docs/WORKFLOW.md) — цикл работы кондуктора.
+- [Приёмка и закрытие задач](docs/DELEGATION.md#гейт-закрытия): проверка результата,
+  доказательства для инфраструктуры и отдельное ревью важных изменений.
 - [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) — протокол задач и статусы.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — текущие схемы, границы доверия и отложенные возможности.
 - [Рабочая панель Harness](plugins/balances-panel/docs/DETAIL.md) — вкладки, данные и диагностика.

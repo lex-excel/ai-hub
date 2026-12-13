@@ -222,7 +222,7 @@ ZCode (подписка Z.ai) и Z.ai API — два разных провайд
   блок «ОТДАТЬ ZCODE», владелец вставляет его в новый чат ZCode, результат
   возвращается через карточку и `artifacts/T-XXXX/result.json`. Это ручная
   передача, а не маршрут `delegate.py` и не автовыбор: правила и шаблоны —
-  `skills/zcode-handoff/SKILL.md`; гейт закрытия такой прогон не засчитывает.
+  `skills/zcode-handoff/SKILL.md`; результат проверяется по общим правилам приёмки.
 - `zai` (kind api, `pending-plan`, через coding-эндпоинт, ключ
   `ZAI_PLAN_API_KEY`): маршрут `zai` → http-воркер, `glm-5.4`, L1. До пополнения
   не утверждён для L1 и не входит в `approved_providers` (решение владельца

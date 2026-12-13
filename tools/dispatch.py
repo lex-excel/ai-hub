@@ -407,6 +407,11 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
                 effort_reason: str = "") -> dict:
     path, meta, body = _read(task_id)
     resolved_type, type_source = resolve_task_type(meta, body, task_type)
+    try:
+        completion_mode = hub.task_acceptance.mode(meta)
+        completion_error = None
+    except ValueError as error:
+        completion_mode, completion_error = None, str(error)
     card_level = (meta.get("level") or "UNKNOWN").strip().upper()
     resolved_level = (level or card_level).strip().upper()
     downgrade = LEVEL_RANK.get(resolved_level, 99) < LEVEL_RANK.get(card_level, 99)
@@ -579,6 +584,8 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
         "phases": PHASES,
         "acceptance": {
             "kind": (decision or {}).get("acceptance"),
+            "completion_mode": completion_mode,
+            "completion_error": completion_error,
             "criteria": criteria,
             "contract": f"artifacts/{task_id}/result.json (docs/RESULT-CONTRACT.md)",
             "command": acceptance_command if (decision or {}).get("acceptance") == "tests" else None,
@@ -743,6 +750,10 @@ def render_brief(brief: dict) -> str:
 
     lines.append("")
     lines.append("## Приёмка")
+    if brief["acceptance"].get("completion_error"):
+        lines.append(f"Режим закрытия: {brief['acceptance']['completion_error']}")
+    elif brief["acceptance"].get("completion_mode"):
+        lines.append(f"Режим закрытия: {brief['acceptance']['completion_mode']}")
     for criterion in brief["criteria"] or ["(критерии не заданы — см. вопросы)"]:
         lines.append(f"- {criterion}")
     if brief["acceptance"].get("command"):
