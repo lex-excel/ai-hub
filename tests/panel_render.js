@@ -58,6 +58,8 @@ const text = []
 const problems = []
 const tabsByGroup = new Map()
 const buttons = new Map()
+const fields = new Map()
+let clipboard = ''
 let group = ''
 
 
@@ -87,6 +89,7 @@ function render(node, key) {
       if (value !== null && typeof value === 'object') problems.push(`style.${name} = объект ${JSON.stringify(value)}`)
     })
   }
+  if (['input', 'textarea', 'select'].includes(node.type)) fields.set(node.props['aria-label'], node.props)
   if (node.type === 'button' && node.props['aria-label']) buttons.set(node.props['aria-label'], node.props)
   if (node.props.role === 'tablist') {
     const parentGroup = group
@@ -118,7 +121,7 @@ async function main() {
   vm.runInNewContext(fs.readFileSync(clientPath, 'utf8'), {
     window: { __ModuleLoader__: { load(mod) { factory = mod.factory } } },
     console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
-    document: { hidden: true, addEventListener() {}, removeEventListener() {} }, navigator: { clipboard: {} }, Intl, Date, Math, JSON,
+    document: { hidden: true, addEventListener() {}, removeEventListener() {} }, navigator: { clipboard: { writeText: async value => { clipboard = value } } }, Intl, Date, Math, JSON,
     TextDecoder, TextEncoder, location: { href: 'http://127.0.0.1/', origin: 'http://127.0.0.1' },
     localStorage: { getItem: () => null, setItem() {} }, URL, Blob,
   }, { filename: clientPath })
@@ -146,6 +149,7 @@ async function main() {
       text.length = 0
       tabsByGroup.clear()
       buttons.clear()
+      fields.clear()
       pending = []
       let tree
       try { tree = Balances({ remote, sessionId }) } catch (error) { problems.push('Balances: ' + error.message) }
@@ -162,6 +166,28 @@ async function main() {
   const joined = text.filter(part => part.trim()).join(' ')
   console.log(`символов текста: ${joined.length}`)
   const expected = process.argv.slice(4)
+  if (expected[0] === '--catalog') {
+    expected.shift()
+    tabsByGroup.get('Разделы рабочей панели').get('Возможности').onClick()
+    await paint()
+    const change = async (name, value) => {
+      fields.get(name).onChange({ target: { value } })
+      await paint()
+    }
+    if (!text.includes('Доклад')) problems.push('потеряна карточка')
+    await change('Возможности проекта', 'video')
+    if (text.includes('Доклад')) problems.push('не сработал фильтр проекта')
+    await change('Что хотите сделать?', 'несуществующее')
+    if (text.includes('Коллаж')) problems.push('не сработал поиск')
+    await change('Что хотите сделать?', 'ролик')
+    await buttons.get('Скопировать запрос · Коллаж').onClick()
+    if (clipboard !== 'Проект «video». Сделай ролик') problems.push('ошибка копирования')
+    buttons.get('Уточнить запрос · Коллаж').onClick()
+    await paint()
+    await change('Черновик запроса', 'Мой вариант')
+    await buttons.get('Скопировать запрос · Коллаж').onClick()
+    if (clipboard !== 'Мой вариант') problems.push('черновик не скопирован')
+  }
   if (expected[0] === '--task-tabs') {
     expected.shift()
     const groupName = 'Что показать в задачах'

@@ -29,6 +29,18 @@ class PanelRenderTests(unittest.TestCase):
         (self.fixture / "tasks.json").write_text(json.dumps(data), encoding="utf-8")
         (self.fixture / "balances.json").write_text('{"sources":[]}', encoding="utf-8")
 
+    def test_catalog(self):
+        row = dict(name="montazh-kollazh", label="Коллаж", category="Видео", projects=["video"],
+                   keywords=["рилс"], prompt="Сделай ролик", history=[], requires=[], description="Монтаж")
+        rows = [row, dict(row, name="talk", label="Доклад", projects=[])]
+        (self.fixture / "agents.json").write_text(json.dumps({"capabilities": rows}), encoding="utf-8")
+        (self.fixture / "projects.json").write_text('{"projects":[{"id":"video"}]}', encoding="utf-8")
+        result = subprocess.run(
+            ["node", str(HUB / "tests/panel_render.js"), str(HUB / "plugins/balances-panel/client.js"),
+             str(self.fixture), "--catalog", "Коллаж", "Как попросить"],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_no_balances(self):
         (self.fixture / "balances.json").unlink()
         self.test_panel_renders_without_errors()

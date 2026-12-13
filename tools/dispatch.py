@@ -576,7 +576,7 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
         "goal": _section(body, "Цель"),
         "criteria": criteria,
         "skills": [{k: skill.get(k) for k in
-                    ("name", "title", "description", "level", "cost", "rel", "score", "matched")}
+                    ("name", "title", "description", "level", "cost", "rel", "score", "matched", "revision")}
                    for skill in _skills_for(meta, body, resolved_type, skills_limit)],
         "learned": learned,
         "preferences": preferences.read(HUB, meta.get("project") or "general"),
@@ -715,13 +715,24 @@ def render_brief(brief: dict) -> str:
     if brief["skills"]:
         lines.append("")
         lines.append("## Навыки")
+        lines.append("Выбери способ по цели и предпочтениям проекта. Если результат однозначен, "
+                     "применяй подходящий навык без вопроса. При существенной разнице покажи до трёх "
+                     "вариантов, рекомендуй один и уточни только то, что меняет выбор.")
+        lines.append("Только после успешной проверки реально применённого навыка добавь отдельную "
+                     "строку в раздел «Результат» задачи в формате «- Проверен навык имя@версия».")
+        names = {item["name"] for item in brief["skills"]}
+        if {"montazh-kollazh", "video-edit-delivery"} <= names:
+            lines.append("Для видео различай нарезку и оформление готового рилса. "
+                         "Если стиль ещё не выбран, предложи обычный монтаж или бумажный «Коллаж».")
         for skill in brief["skills"]:
             lines.append(f"- {skill['name']} ({skill['level']}, {skill['cost']}): {skill['description']}")
+            if skill.get("revision"):
+                lines.append(f"  Версия: {skill['name']}@{skill['revision']}")
             lines.append(f"  {skill['rel']}; совпадения: {', '.join(skill.get('matched') or [])}")
     else:
         lines.append("")
         lines.append("## Навыки")
-        lines.append("- локальных навыков нет. Кандидаты во внешнем каталоге (только чтение): "
+        lines.append("- подходящих локальных навыков нет в выдаче. Предложи доступный способ. Кандидаты во внешнем каталоге (только чтение): "
                      "py -3 -B tools/skills.py discover '<2–4 английских слова>' --limit 5")
 
     learned = brief.get("learned")

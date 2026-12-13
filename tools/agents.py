@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import json
 import math
 import re
@@ -329,6 +330,7 @@ def load_skill_docs(hub: Path) -> list[dict]:
     except Exception:  # noqa: BLE001 — реестр навыков не должен ломать панель
         return []
     docs = []
+    cards = skills_lib.card_defaults(hub / "skills")
     for skill in skills:
         text = " ".join([
             skill["name"], skill.get("title", ""), skill["description"],
@@ -340,7 +342,31 @@ def load_skill_docs(hub: Path) -> list[dict]:
         owners = meta.get("agents") or []
         if isinstance(owners, str):
             owners = [part.strip() for part in owners.strip("[]").split(",") if part.strip()]
+        opts = cards.get(skill["name"], {})
+        opts = opts if isinstance(opts, dict) else {}
+
+        def field(key, fallback=""):
+            value = meta.get(key) or opts.get(key)
+            return value.strip() if isinstance(value, str) and value.strip() else fallback
+
+        projects = meta.get("projects", opts.get("projects", []))
+        if isinstance(projects, str):
+            projects = projects.strip("[]").split(",")
+        card = {
+            "label": field("label", skill["title"] or skill["name"]),
+            "category": field("category", "Другие"),
+            "inputs": field("inputs", "Опишите цель и приложите исходные материалы."),
+            "prompt": skill["prompt"],
+            "setup": field("setup"), "blocked": field("blocked"),
+            "added": field("added"), "example": field("example"),
+            "projects": [s.strip() for s in projects if isinstance(s, str) and s.strip()]
+                        if isinstance(projects, list) else [],
+            "keywords": skill["when"] + skill["tags"] + skill.get("aliases", []),
+            "requires": skill["requires"],
+            "revision": skill["revision"],
+        }
         docs.append({
+            "card": card,
             "name": skill["name"],
             "title": skill.get("title", ""),
             "description": skill["description"],
@@ -399,7 +425,8 @@ def load_tasks(hub: Path) -> list[dict]:
     if not directory.is_dir():
         return tasks
     for path in directory.glob("T-*.md"):
-        meta = hubio.parse_frontmatter(read_text(path))[0]
+        raw = read_text(path)
+        meta = hubio.parse_frontmatter(raw)[0]
         if not meta.get("id"):
             continue
         tasks.append({
@@ -408,6 +435,9 @@ def load_tasks(hub: Path) -> list[dict]:
             "status": str(meta.get("status") or ""),
             "project": str(meta.get("project") or ""),
             "assignee": str(meta.get("assignee") or ""),
+            "_verified": re.findall(r"(?m)^- Проверен навык ([a-z0-9-]+)@([0-9a-f]{12}) *$",
+                                    re.split(r"(?m)^## ", raw.split("## Результат\n", 1)[-1], maxsplit=1)[0])
+                         if "## Результат\n" in raw and meta.get("status") == "COMPLETED" else [],
             # Уровень нужен потребителям (офис Habblaud), чтобы скрывать названия
             # карточек L2+ так же, как доска задач. Панель поле не использует.
             "level": str(meta.get("level") or ""),
@@ -711,6 +741,44 @@ def load_autotasks(hub: Path) -> list[dict]:
 
 # --------------------------------------------------------------- сборка
 
+def capabilities(docs, tasks):
+    result = []
+    for doc in docs:
+        item = {key: doc[key] for key in ("name", "description", "cost", "path")}
+        item.update(doc["card"])
+        uses = [{"id": t["id"], "project": t["project"], "revision": rev}
+                for t in tasks for name, rev in t.get("_verified", []) if name == doc["name"]]
+        item["history"] = uses[:5]
+        item["projects"] = sorted(set(item["projects"]) | {u["project"] for u in uses if u["project"]})
+        missing = [r for r in item["requires"] if r in {"node", "npm", "python", "ffmpeg", "opencode"}
+                   and not shutil.which(r)]
+        if item["blocked"]:
+            item["status"], item["reason"] = "Недоступно", item["blocked"]
+        elif missing:
+            item["status"], item["reason"] = "Требует настройки", "Не найдены в PATH: " + ", ".join(missing)
+        elif any(u["revision"] == item["revision"] for u in uses):
+            item["status"], item["reason"] = "Готово", "Проверено на этой версии инструкции."
+        elif item["setup"]:
+            item["status"], item["reason"] = "Требует настройки", item["setup"]
+        else:
+            item["status"], item["reason"] = "Не проверено", "Для этой версии пока нет отметки о проверке."
+        result.append(item)
+    return result
+
+
+def track_changes(items, previous, stamp):
+    old = {row["name"]: row for row in previous or [] if isinstance(row, dict) and "name" in row}
+    for item in items:
+        before = old.get(item["name"])
+        if not before:
+            item["change"] = "Новое"
+            item["changed"] = stamp if previous is not None else item["added"]
+        elif any(before.get(k) != v for k, v in item.items() if k not in ("change", "changed")):
+            item["change"], item["changed"] = "Обновлено", stamp
+        else:
+            item["change"], item["changed"] = before.get("change"), before.get("changed")
+
+
 def build(hub: Path | None = None, now: datetime | None = None) -> dict:
     hub = Path(hub) if hub else HUB
     moment = (now or datetime.now()).replace(microsecond=0)
@@ -719,6 +787,9 @@ def build(hub: Path | None = None, now: datetime | None = None) -> dict:
     skill_docs = load_skill_docs(hub)
     knowledge_docs = load_knowledge_docs(hub)
     tasks = load_tasks(hub)
+    catalog = capabilities(skill_docs, tasks)
+    for task in tasks:
+        task.pop("_verified", None)
     journal = load_journal(hub / "storage" / "journal.jsonl")
     histories = build_history(journal, tasks, moment)
     tasks_by_id = {task["id"]: task for task in tasks}
@@ -786,6 +857,7 @@ def build(hub: Path | None = None, now: datetime | None = None) -> dict:
             "events_7d": events_7d,
         },
         "agents": agents,
+        "capabilities": catalog,
         "autotasks": autotasks,
     }
 
@@ -825,6 +897,12 @@ def main(argv: list[str] | None = None) -> int:
         target = Path(args.out)
         if not target.is_absolute():
             target = HUB / target
+        try:
+            previous = json.loads(target.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            previous = None
+        prior = previous.get("capabilities") if isinstance(previous, dict) else None
+        track_changes(report["capabilities"], prior if isinstance(prior, list) else None, report["generated_at"])
         hubio.write_json_atomic(target, report)
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else render_table(report))
     return 0

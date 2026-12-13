@@ -159,10 +159,20 @@ def load_skill(path: Path, root: Path = SKILLS_DIR) -> dict:
         "requires": [str(item) for item in meta.get("requires", [])],
         "level": str(meta.get("level") or "L0").strip().upper(),
         "cost": str(meta.get("cost") or "free").strip().lower(),
+        "prompt": meta.get("prompt") if isinstance(meta.get("prompt"), str) else "",
+        "revision": hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
         "path": path,
         "rel": str(path.relative_to(root)) if path.is_relative_to(root) else str(path),
         "body": body,
     }
+
+
+def card_defaults(root: Path) -> dict:
+    try:
+        data = json.loads((root.parent / "config/skill-cards.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def load_skills(root: Path = SKILLS_DIR) -> list[dict]:
@@ -172,6 +182,15 @@ def load_skills(root: Path = SKILLS_DIR) -> list[dict]:
              if not any(part.startswith(("_", "."))
                         for part in path.relative_to(root).parts[:-1])]
     skills = [load_skill(path, root) for path in sorted(paths)]
+    cards = card_defaults(root)
+    for skill in skills:
+        card = cards.get(skill["name"])
+        if not skill["prompt"] and isinstance(card, dict) and isinstance(card.get("prompt"), str):
+            skill["prompt"] = card["prompt"]
+        if not skill["prompt"]:
+            skill["prompt"] = "Помоги с задачей «" + (skill["title"] or skill["name"]) + "»."
+        if isinstance(card, dict) and isinstance(card.get("aliases"), list):
+            skill["aliases"] = [a for a in card["aliases"] if isinstance(a, str) and a.strip()]
     skills.sort(key=lambda item: (item["name"], item["rel"]))
     return skills
 
@@ -231,6 +250,16 @@ def score_skill(skill: dict, query: str, idf: dict[str, float] | None = None) ->
     score = 0.0
     matched: list[str] = []
 
+    normalized = " ".join(re.findall(r"\w+", query))
+    prompt = " ".join(re.findall(r"\w+", skill.get("prompt", "").lower()))
+    if prompt and f" {prompt} " in f" {normalized} ":
+        score += 100
+        matched.append("prompt")
+    for alias in skill.get("aliases", []):
+        if f" {alias.lower()} " in f" {normalized} ":
+            score += 20
+            matched.append(alias)
+            break
     if query in fields["name"]:
         score += 10
         matched.append("name")

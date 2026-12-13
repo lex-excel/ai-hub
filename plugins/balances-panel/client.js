@@ -247,6 +247,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     const PANEL_TABS = [
       { key: 'panel', label: 'Пульт', title: 'Рабочая панель: деньги, задачи, планы и модели' },
       { key: 'projects', label: 'Проекты', title: 'Проекты: портфель, задачи, очередь и деньги по проектам' },
+      { key: 'capabilities', label: 'Возможности', title: 'Что поручить AI-Hub и как составить запрос' },
       { key: 'agents', label: 'Агенты', title: 'Агенты: роли, история, навыки и автодействия' },
       { key: 'rules', label: 'Правила', title: 'Правила AI-Hub и бюджет инструкций' },
       { key: 'analytics', label: 'Расходы', title: 'Аналитика расходов: API, модели, дни и задачи' },
@@ -675,6 +676,100 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       return h('div', { className: 'ahp-filters', role: 'group', 'aria-label': label },
         entries.map(([key, text]) => h('button', { type: 'button', key, className: 'ahp-btn',
           'aria-pressed': key === value, onClick: () => onChange(key) }, text)))
+    }
+
+    function recentCapabilities(rows) {
+      return rows.filter(row => {
+        const age = Date.now() - Date.parse(row.changed)
+        return age >= -86400000 && age < 14 * 86400000
+      }).sort((a, b) => Date.parse(b.changed) - Date.parse(a.changed))
+    }
+
+    function CapabilityCard({ row, project, onCopy, onOpenFile, recent }) {
+      const [editing, setEditing] = React.useState(false)
+      const [draft, setDraft] = React.useState('')
+      const prompt = (project ? 'Проект «' + project + '». ' : '') + row.prompt
+      const action = (label, onClick) => h('button', { type: 'button', className: 'ahp-action ahp-btn',
+        'aria-label': label + ' · ' + row.label, onClick }, label)
+      const color = ({ 'Готово': '#259764', 'Требует настройки': '#d59230',
+        'Недоступно': '#d34d54' })[row.status] || '#548fda'
+      const grid = { display: 'grid', gap: 7, overflowWrap: 'anywhere', minWidth: 0 }
+      return h('details', { style: { ...cardStyle, flexShrink: 0, fontSize: 12, overflowWrap: 'anywhere' } },
+        h('summary', { style: { cursor: 'pointer' } },
+          h('strong', { style: { fontSize: 13 } }, row.label),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 11 } },
+            h('span', { style: { ...muted } }, row.category),
+            h('span', { style: { background: color, width: 7, height: 7, borderRadius: 9 } }),
+            row.status, recent && h('b', null, row.change + ' · ' + row.changed.slice(0, 10)))),
+        h('div', { style: { ...grid, marginTop: 9 } },
+          h('div', null, row.description),
+          row.name === 'montazh-kollazh' && h('div', { style: { background: '#f4ecda', padding: 14, borderRadius: 8, textAlign: 'center', color: '#212433' } },
+            h('small', null, 'ЭСКИЗ СТИЛЯ   /   01'),
+            h('div', { style: { margin: '10px auto', transform: 'rotate(-3deg)', maxWidth: 185, fontSize: 18, fontWeight: 900, color: 'white', background: '#2157c9' } }, 'МОЯ ИСТОРИЯ'),
+            h('span', { style: { padding: '2px 6px', color: 'white', background: '#19191d' } }, 'Как всё начиналось')),
+          row.example && h('div', null, 'Пример результата · ' + row.example),
+          h('div', null, h('strong', null, 'Что подготовить'), h('div', null, row.inputs)),
+          h('div', { style: { ...muted } }, row.reason, row.requires.length ? ' Нужно: ' + row.requires.join(', ') + '.' : '',
+            ' ', ({ free: 'Без отдельной платы за навык', paid: 'Платный маршрут', plan: 'По подписке' })[row.cost] || 'Стоимость уточняется'),
+          h('strong', null, 'Как попросить'),
+          editing ? h('textarea', { rows: 5, value: draft, 'aria-label': 'Черновик запроса',
+            style: { font: 'inherit', color: 'inherit', background: 'transparent', padding: 8, borderRadius: 6, minWidth: 0 },
+            onChange: e => setDraft(e.target.value) })
+            : h('div', { style: { userSelect: 'text', padding: 9, background: 'rgba(60,137,235,.09)', borderRadius: 6 } }, prompt),
+          h('div', { className: 'ahp-filters' },
+            action('Скопировать запрос', () => onCopy(editing ? draft : prompt)),
+            action(editing ? 'Отменить правки' : 'Уточнить запрос', () => { setDraft(prompt); setEditing(!editing) }),
+            action('Инструкция', () => onOpenFile(row.path))),
+          editing && h('small', null, 'Скопируйте текст и вставьте в чат. Задача сама не запустится.'),
+          row.history.length > 0 && h('div', null, 'Проверено в задачах · ', row.history.map(t => t.id).join(', ')),
+          h('small', { style: muted }, row.name + ' · ' + row.revision)))
+    }
+
+    function Capabilities({ data, projects, initialProject, initialRecent, onCopy, onOpenFile }) {
+      const [query, setQuery] = React.useState('')
+      const [category, setCategory] = React.useState('')
+      const [project, setProject] = React.useState(initialProject || '')
+      const [recentOnly, setRecentOnly] = React.useState(Boolean(initialRecent))
+      if (!Array.isArray(data?.capabilities)) return h('div', { role: 'status' },
+        'Каталог ещё не получен. Дождитесь обновления сборщика агентов и обновите панель.')
+      const rows = data.capabilities
+      const recent = recentCapabilities(rows)
+      const inProject = row => !project || row.projects.includes(project)
+      const scope = (recentOnly ? recent : rows).filter(inProject)
+      const categories = [...new Set(scope.map(row => row.category))].sort((a, b) => a.localeCompare(b, 'ru'))
+      const normalize = s => s.toLowerCase().replace(/ё/g, 'е')
+      const words = (normalize(query).match(/[a-zа-я0-9]{2,}/g) || [])
+        .filter(w => !['как', 'мне', 'хочу', 'нужно', 'для', 'что', 'сделать', 'пожалуйста'].includes(w))
+      const scored = scope.filter(row => !category || row.category === category).map(row => {
+        const title = normalize(row.label + ' ' + row.name)
+        const hints = normalize([row.category, ...row.keywords, row.prompt].join(' '))
+        const text = normalize(row.description)
+        const score = words.reduce((s, w) => s + (title.includes(w) ? 5 : hints.includes(w) ? 3 : text.includes(w) ? 1 : 0), 0)
+        return { row, score }
+      }).filter(item => !words.length || item.score)
+      scored.sort((a, b) => b.score - a.score || Number(recent.includes(b.row)) - Number(recent.includes(a.row))
+        || (recent.includes(a.row) ? Date.parse(b.row.changed) - Date.parse(a.row.changed) : 0)
+        || Number(a.row.category === 'AI-Hub') - Number(b.row.category === 'AI-Hub')
+        || a.row.label.localeCompare(b.row.label, 'ru'))
+      const reset = () => { setQuery(''); setCategory(''); setRecentOnly(false); setProject('') }
+      return h(React.Fragment, null,
+        h('div', { style: { display: 'grid', gap: 8, flexShrink: 0, fontSize: 12 } },
+          h('strong', { style: { fontSize: 14 } }, 'Что поручить AI-Hub · ' + scored.length + ' из ' + rows.length),
+          h(SearchBox, { value: query, onChange: setQuery, label: 'Что хотите сделать?' }),
+          h('div', { className: 'ahp-filters' },
+            h('select', { 'aria-label': 'Возможности проекта', value: project,
+              style: { maxWidth: '100%', font: 'inherit', color: 'inherit', background: 'transparent', padding: 4, borderRadius: 6 },
+              onChange: e => { setProject(e.target.value); setCategory('') } },
+              h('option', { value: '' }, 'Все проекты'),
+              projects.map(p => h('option', { key: p.id, value: p.id }, p.title || p.id))),
+            h('button', { type: 'button', className: 'ahp-btn', 'aria-pressed': recentOnly,
+              onClick: () => { setRecentOnly(!recentOnly); setCategory('') } }, 'За 14 дней · ' + recent.filter(inProject).length)),
+          h(FilterBar, { label: 'Категории возможностей', value: category, onChange: setCategory,
+            entries: [['', 'Все'], ...categories.map(c => [c, c])] }),
+          h('small', { style: muted }, 'Откройте карточку, чтобы увидеть пример запроса. Сборка · ' + (data.generated_at || '').replace('T', ' '))),
+        !scored.length && h('div', { style: cardStyle }, 'Совпадений нет. Попробуйте другое описание. ',
+          h('button', { className: 'ahp-btn ahp-action', type: 'button', onClick: reset }, 'Показать всё')),
+        scored.map(({ row }) => h(CapabilityCard, { key: row.name + ':' + project + ':' + row.revision, row, project, onCopy, onOpenFile, recent: recent.includes(row) })))
     }
 
     function SearchBox({ value, onChange, label }) {
@@ -2643,6 +2738,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         },
           h('div', { style: { display: 'grid', gap: 2, minWidth: 0 } },
             h('div', { style: { fontSize: 13, fontWeight: 600 } }, project.title || project.id),
+            h('button', { type: 'button', className: 'ahp-btn ahp-action', onClick: props.onCapabilities }, 'Возможности проекта'),
             project.workdir
               ? h('div', { style: { fontFamily: mono, fontSize: 10.5, ...muted, overflowWrap: 'anywhere' } },
                   project.workdir)
@@ -4147,6 +4243,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         if (filePath) openCard({ path: filePath })
       }
       const agentsData = state.agentsData || null
+      const updates = recentCapabilities(Array.isArray(agentsData?.capabilities) ? agentsData.capabilities : [])
       const agentById = (id) => ((agentsData && agentsData.agents) || []).find(agent => agent.id === id) || null
       const agentCurrent = view.name === 'agent' ? agentById(view.id) : null
       const projectsData = state.projectsData || null
@@ -4156,6 +4253,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       // T-0162: пятая вкладка — «Проекты». Карточка проекта помнит, из какого
       // раздела её открыли, а деталь задачи — из какого проекта.
       const activeTab = view.name === 'rules' ? 'rules'
+        : view.name === 'capabilities' ? 'capabilities'
         : view.name === 'analytics' ? 'analytics'
         : view.name === 'task' ? (view.from || 'panel')
         : view.name === 'agents' || view.name === 'agent' ? 'agents'
@@ -4378,6 +4476,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               onWork: () => jump('work'), onOwner: () => jump('owner'),
               onBudget: () => jump('budget'), onQuota: () => jump('quota'),
             }),
+            updates.length > 0 && h('button', { type: 'button', className: 'ahp-btn ahp-action',
+              style: { textAlign: 'left', fontSize: 12, flexShrink: 0 },
+              onClick: () => setView({ name: 'capabilities', recent: true }) },
+              'Что нового за 14 дней · ' + updates.length + '  →  ' + updates[0].label),
             h(Attention, { info: signals, cards, scope, onOpen: openCard, onCopy: copyCommand, onMoney: () => showTab('analytics') }),
             h('div', { className: 'ahp-search' },
               h('input', { type: 'search', value: query, placeholder: 'Поиск по задачам и планам',
@@ -4550,6 +4652,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                 onPeriod: setPeriod,
                 onOpenCard: openCard,
                 onOpenFile: openFile,
+                onCapabilities: () => setView({ name: 'capabilities', project: projectCurrent.id }),
                 onStats: openProjectTask,
                 onCopy: copyCommand,
               })
@@ -4574,6 +4677,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             onTask: (id) => setView({ name: 'task', id, from: 'analytics' }),
           }),
 
+          view.name === 'capabilities' && h(Capabilities, {
+            data: agentsData, projects: projectsData?.projects || [], initialProject: view.project,
+            initialRecent: view.recent, onCopy: copyCommand, onOpenFile: openFile,
+          }),
           view.name === 'agents' && (agentsData
             ? h(AgentsView, {
                 data: agentsData,
