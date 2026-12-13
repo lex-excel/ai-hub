@@ -97,6 +97,7 @@ export class Character {
   chatUntil = 0;
   /** Fala curta (balãozinho com texto) das rodas: convites, papo, torcida, apostas. */
   sayText = '';
+  decorativeSpeechAt = -1;
   sayAt = 0;
   sayUntil = 0;
   lastActivityId: string | null = null;

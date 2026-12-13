@@ -213,7 +213,10 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
         targets.set(ch.id, { name: tr(KINDS[ch.gathering.kind].label), agentId: ch.id, priority: 4 });
       }
     }
-    if (sim.executive.report && !targets.has(DIRECTORS_ID)) {
+    const episode = sim.executive.episode;
+    if (episode) {
+      targets.set('office-episode', { name: episode.title, roomId: episode.roomId, agentId: '', priority: 0 });
+    } else if (sim.executive.report && !targets.has(DIRECTORS_ID)) {
       targets.set(DIRECTORS_ID, { name: 'Встреча в кабинете директоров', roomId: DIRECTORS_ID, agentId: '', priority: 0 });
     }
     const ordered = [...targets].sort(([, a], [, b]) => a.priority - b.priority);

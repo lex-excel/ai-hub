@@ -686,7 +686,7 @@ export class Overlay {
     // fala das rodas (convite, papo, torcida, aposta): curta e por cima da atividade recente
     if (ch.sayText && now < ch.sayUntil && !ch.leaving) {
       const a = Math.min(1, (now - ch.sayAt) / 120, (ch.sayUntil - now) / 300);
-      return this.takeBubble(ch, head, sayIcon(ch.sayText), ch.sayText, 'say', 55, a, ch.sayAt);
+      return this.takeBubble(ch, head, (ch.decorativeSpeechAt === ch.sayAt || ch.officeScene) ? '🎬' : sayIcon(ch.sayText), ch.sayText, 'say', 55, a, ch.sayAt);
     }
     const act = ch.info.activity;
     if (ch.mode === 'shell' && ch.shellSince > 0 && !ch.leaving) {
@@ -865,6 +865,18 @@ export class Overlay {
     if (tone === 'say' && !b.chip && b.fitted) {
       ctx.textAlign = 'center';
       b.lines.forEach((line, i) => ctx.fillText(line, x + w / 2, y + h / 2 + 1 + (i - (b.lines.length - 1) / 2) * 13));
+      if (b.icon === '🎬') {
+        const markX = x + w - 6;
+        const markY = y;
+        ctx.beginPath();
+        ctx.arc(markX, markY, 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#272238';
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f4e8fd';
+        ctx.font = BUBBLE_FONT;
+        ctx.fillText(b.icon, markX, markY + 0.5);
+      }
       ctx.textAlign = 'left';
     } else if (b.chip || !b.fitted) {
       ctx.textAlign = 'center';

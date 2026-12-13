@@ -2,6 +2,7 @@ import type { AgentInfo } from '../../../../shared/types';
 import type { Appearance, ArtModule, Dir, HeldItem, Pose } from '../../art/api';
 import { TILE } from '../constants';
 import { DIRECTORS_ID, OFFICE_DOOR, PARKING, RECEPTION_GUEST, WEST_ENTRANCE } from '../layout/executive';
+import { pickOfficeEpisode, type EpisodeScreen } from './executive-episodes';
 import { RECEPTION_ID } from '../layout/core';
 import type { SpotDef } from '../layout/types';
 import { DESK_DISCUSSIONS, MEETING_AGENDAS, type Agenda, type Discussion, type OfficeScene } from './staff-scenes';
@@ -26,8 +27,6 @@ type Point = { x: number; y: number };
 type Director = 0 | 1;
 type VehicleState = 'away' | 'in' | 'parked' | 'out';
 type Scene = Generator<number, void>;
-type Report = 'plan' | 'delivery' | 'prototype';
-
 export interface ExecutiveVehicle {
   bay: number;
   state: VehicleState;
@@ -39,46 +38,7 @@ export interface ExecutiveVehicle {
 export const DRIVE_MS = 3000;
 const CAR_DOOR_MS = 450;
 const BOTH: readonly Director[] = [0, 1];
-/** Масштаб рисунка помощника на ресепшене: меньше взрослого. */
 const ASSISTANT_SCALE = 0.8;
-
-const JOKES = [
-  ['Купил умный чайник. Теперь он тоже просит доступ к Wi‑Fi.', 'Главное, чтобы пароль у чайника был свой.'],
-  ['Почему кот сидит на роутере? Караулит входящий трафик.', 'Так вот кто у нас отвечает за сеть!'],
-  ['Пошёл бегать по утрам. Пока выигрывает будильник.', 'Будильник тоже надо тренировать.'],
-  ['Взял зонтик, и дождь отменился. Рабочая схема!', 'Возьми его завтра, обещают ливень.'],
-  ['Хотел выспаться в выходные. Сосед купил перфоратор.', 'Зато теперь у тебя есть будильник на всю неделю.'],
-  ['Коллеги, у нас праздник. В принтере снова есть бумага!', 'Только вслух об этом при принтере не говори.'],
-] as const;
-
-type VignetteActor = 'lead' | 'director' | 'reception';
-type VignetteLine = readonly [VignetteActor, string];
-
-/** Decorative dialogue only: never an input to the task feed or an agent's status. */
-const VIGNETTES: readonly (readonly VignetteLine[])[] = [
-  [['reception', 'Кто оставил на стойке рисунок ракеты?'],
-   ['lead', 'Оставь его здесь. Пусть сегодня будет талисманом.']],
-  [['director', 'В кабинете темновато. Откроем жалюзи?'],
-   ['reception', 'Только не все сразу, а то как в кино!']],
-  [['lead', 'У бонсая новый лист. Смотри!'],
-   ['director', 'Кажется, ему здесь нравится.']],
-  [['reception', 'Нашёл кружку с космонавтом. Чья она?'],
-   ['director', 'Поставь рядом с ракетой. Будет целый экипаж.']],
-  [['lead', 'У входа сегодня пахнет цветами.'],
-   ['reception', 'Это потому что клумбы тоже хотят внимания.']],
-];
-
-export function officeVignette(turn: number): readonly VignetteLine[] {
-  return VIGNETTES[turn % VIGNETTES.length];
-}
-
-const GUESTS = [
-  { name: 'Марина', role: 'Логистика', look: 'f', top: '#8b4a5b' },
-  { name: 'Антон', role: 'Поставщик', look: 'm', top: '#325b59' },
-  { name: 'Инна', role: 'Партнёр', look: 'f', top: '#635b92' },
-  { name: 'Денис', role: 'Клиент', look: 'm', top: '#516979' },
-  { name: 'Татьяна', role: 'Консультант', look: 'f', top: '#88633b' },
-] as const;
 
 function makePerson(art: ArtModule, key: string, name: string, role: string,
   look: 'm' | 'f', seed: number, style: Partial<Appearance>, roomId = DIRECTORS_ID,
@@ -102,8 +62,9 @@ export class ExecutiveOffice {
     { bay: 1, state: 'away', since: 0, color: '#191e28', suv: true },
     { bay: 2, state: 'away', since: 0, color: '#8897a9', suv: false },
   ];
-  report: Report | null = null;
-  roundsActive = false;
+  report: EpisodeScreen | null = null;
+  episode: { title: string; roomId: string } | null = null;
+  readonly roundsActive = false;
   private timeline: Scene;
   private nextAt: number | null = null;
   /** После утреннего приезда семья может реагировать на хаб; до этого — только сценарий дня. */
@@ -115,10 +76,8 @@ export class ExecutiveOffice {
   private pairAt: number | null = null;
   private nextPair = 0;
   private nextAgenda = 0;
-  private nextVignette = 0;
+  private nextEpisode = 0;
   private now = 0;
-  private joke = 0;
-  private nextRoom = 0;
 
   constructor(private readonly art: ArtModule, private readonly sim: Sim, private readonly rng = Math.random) {
     this.directors = [
@@ -224,7 +183,7 @@ export class ExecutiveOffice {
    * разбираться. undefined — событий нет или пауза не прошла, тогда работает обычный день.
    */
   private startHubScene(now: number): Scene | undefined {
-    if (!this.dayReady || this.roundsActive) return undefined;
+    if (!this.dayReady || this.episode) return undefined;
     const reaction = pickHubReaction(this.hubTasks(), now, this.hubBook);
     if (!reaction) return undefined;
     const index = directorFor(reaction.kind);
@@ -259,8 +218,9 @@ export class ExecutiveOffice {
   }
 
   private say(ch: Character, text: string, source: 'scene' | 'hub' = 'scene'): void {
-    ch.sayText = source === 'hub' ? text : 'Сценка · ' + text;
+    ch.sayText = text;
     ch.sayAt = this.now;
+    ch.decorativeSpeechAt = source === 'scene' ? this.now : -1;
     ch.sayUntil = this.now + 3500;
   }
 
@@ -308,7 +268,7 @@ export class ExecutiveOffice {
     }
     yield 0;
     for (const index of group) this.home(index);
-    this.speak(this.receptionist, group.length === 2 ? 'Доброе утро! Папки уже на столах.' : 'С возвращением! Передам новые документы.', 'talk', 'papers', 'down');
+    this.speak(this.receptionist, group.length === 2 ? 'Оба на месте. Ставлю чайник.' : 'Привет! За окнами уже светлеет.', 'talk', 'papers', 'down');
     yield 450;
   }
 
@@ -319,8 +279,8 @@ export class ExecutiveOffice {
 
   private *depart(group: readonly Director[]): Scene {
     const lead = this.directors[group[0]];
-    const line = group.length === 2 ? 'Едем на выездную встречу. Вернёмся позже.'
-      : group[0] === 0 ? 'Съезжу к партнёрам. Скоро вернусь.' : 'Еду посмотреть, как идёт отгрузка.';
+    const line = group.length === 2 ? 'Прогуляемся? Здесь ещё горит свет.'
+      : 'Выйду ненадолго, подышу.';
     this.speak(lead, line);
     yield 0;
     yield* this.leaveOffice(group);
@@ -339,56 +299,6 @@ export class ExecutiveOffice {
     }
     yield DRIVE_MS;
     for (const index of group) this.drive(index, 'away');
-  }
-
-  private *rounds(): Scene {
-    const lead = this.directors[0];
-    this.roundsActive = true;
-    this.sim.directorRecall();
-    yield* this.leaveOffice([0]);
-    const stops = this.sim.directorStops(lead);
-    for (let i = 0; i < Math.min(2, stops.length); i++) {
-      const { colleague, point, dir } = stops[(this.nextRoom + i) % stops.length];
-      const [line, answer] = JOKES[this.joke++ % JOKES.length];
-      this.go(lead, point, dir);
-      yield 0;
-      this.speak(lead, line);
-      yield 1400;
-      if (colleague?.mode === 'idle' && !colleague.officeScene && !colleague.leaving && Math.abs(colleague.tx - point.x) + Math.abs(colleague.ty - point.y) <= 3) {
-        this.say(colleague, answer);
-        if (colleague.mode === 'idle') {
-          colleague.chatEmoji = i ? '🙂' : '😄';
-          colleague.chatUntil = this.now + 3000;
-        }
-      }
-      yield 2500;
-    }
-    this.nextRoom += 2;
-    this.home(0);
-    yield 2000;
-    this.roundsActive = false;
-    this.sim.resumeAfterDirectorRounds();
-  }
-
-  private *processReview(): Scene {
-    const olga = this.directors[1];
-    const [deskSide, other] = this.spots('briefing');
-    const subjects = [
-      'Покажи, где факт разошёлся с планом.',
-      'На каком шаге заказ ждёт дольше всего?',
-      'Сверим показатели до и после изменения.',
-    ];
-    this.speak(olga, subjects[Math.floor(this.rng() * subjects.length)], 'read', 'papers');
-    const colleague = this.sim.directorSummon(deskSide);
-    this.go(this.receptionist, { x: other.tx, y: other.ty }, 'up', 'papers');
-    yield 0;
-    this.speak(this.receptionist, 'Принёс последнюю версию отчёта.', 'talk', 'papers', 'up');
-    if (colleague && colleague.mode === 'idle' && colleague.tx === deskSide.tx && colleague.ty === deskSide.ty) {
-      this.say(colleague, 'Открыл детали. Вот где накопилась очередь.');
-    }
-    yield 800;
-    this.reception();
-    yield 500;
   }
 
   private *staffMeeting(): Scene {
@@ -439,131 +349,61 @@ export class ExecutiveOffice {
     yield 1200;
   }
 
-  private *meeting(roster: readonly number[], host: readonly Director[], report: Report): Scene {
-    this.vehicles[2].color = report === 'delivery' ? '#748c84' : report === 'prototype' ? '#9f785c' : '#8897a9';
-    const visitors = roster.map((index) => {
-      const guest = GUESTS[index];
-      const ch = makePerson(this.art, 'guest-' + index, guest.name, guest.role, guest.look, 673 + index * 17, {
-        topStyle: 'jacket', top: guest.top, topAccent: '#e7e2cf', lanyard: '#6291a8',
-      }, DIRECTORS_ID);
-      ch.inside = true;
-      this.cast.set(ch.id, ch);
-      return ch;
-    });
-    this.drive(2, 'in');
-    yield DRIVE_MS;
-    this.drive(2, 'parked');
-    for (const [i, ch] of visitors.entries()) this.walkFromCar(ch, 2, i);
-    yield 0;
-    for (const [i, ch] of visitors.entries()) this.go(ch, RECEPTION_GUEST[i], 'up');
-    yield 0;
-    this.speak(this.receptionist, 'Здравствуйте! Вас уже ждут. Проходите в кабинет директоров, к экрану.', 'talk', 'papers', 'down');
-    this.speak(visitors[0], 'Спасибо, мы привезли материалы к встрече.', 'talk', 'papers', 'up');
-    yield 200;
-    yield* this.leaveOffice(host);
-    const chairs = this.spots('meeting');
-    const hosts = host.map((index) => this.directors[index]);
-    for (const [i, ch] of [...hosts, ...visitors].entries()) this.seat(ch, chairs[[0, 2, 5, 7][i]]);
-    yield 0;
-    this.report = report;
-    const agenda = {
-      plan: ['Сравним план и факт по объёму.', 'Главное отклонение нашли. Покажу разбивку.'],
-      delivery: ['Проверим узкие места в поставках.', 'Пиковая нагрузка приходится на середину недели.'],
-      prototype: ['Покажите прототип и результаты пилота.', 'Вот что увидели на первых испытаниях.'],
-    }[report];
-    this.speak(hosts[hosts.length - 1], agenda[0], 'talk', 'papers');
-    yield 0;
-    this.speak(visitors[visitors.length - 1], agenda[1], 'talk', 'papers');
-    yield 0;
-    if (host.includes(0)) this.speak(this.directors[0], report === 'prototype'
-      ? 'Прототипу уже можно давать имя. Голосуем после кофе!'
-      : 'Договорились. Кофе оставим за рамками протокола.', 'talk');
-    this.speak(this.receptionist, 'Зафиксировал договорённости и срок следующей встречи.', 'read', 'papers', 'down');
-    yield 750;
-    this.report = null;
-    for (const index of host) this.home(index);
-    for (const [i, ch] of visitors.entries()) {
-      this.go(ch, WEST_ENTRANCE, 'left');
-      ch.queue.push({ t: 'go', tx: -4 + i, ty: PARKING.bays[2].y, dir: 'left' });
-    }
-    yield 0;
-    for (const ch of visitors) this.cast.delete(ch.id);
-    this.drive(2, 'out');
-    yield DRIVE_MS;
-    this.drive(2, 'away');
-    yield 2400;
-  }
-
-  private *vignette(): Scene {
+  private *playEpisode(): Scene {
     const cast = { lead: this.directors[0], director: this.directors[1], reception: this.receptionist };
-    const scene = officeVignette(this.nextVignette++);
-    if (scene.some(([who]) => cast[who].inside)) return;
-    const receptionScene = scene.some(([who]) => who === 'reception');
-    const visitor = receptionScene ? scene.find(([who]) => who !== 'reception')?.[0] : undefined;
-    if (visitor === 'lead' || visitor === 'director') {
-      this.go(cast[visitor], RECEPTION_GUEST[0], 'up');
-      yield 0;
+    const episode = pickOfficeEpisode(this.nextEpisode);
+    if (episode.beats.some(([who]) => cast[who].inside)) return;
+    this.nextEpisode++;
+    this.episode = { title: episode.title, roomId: episode.location === 'reception' ? RECEPTION_ID : DIRECTORS_ID };
+    const actors = [...new Set(episode.beats.map(([who]) => who))];
+    if (episode.location === 'reception') {
+      const visitor = actors.find((who) => who !== 'reception');
+      if (visitor) this.go(cast[visitor], RECEPTION_GUEST[0], 'up');
+    } else {
+      const spots = this.spots('briefing');
+      for (const [i, who] of actors.entries()) {
+        const spot = spots[i];
+        if (spot) this.go(cast[who], { x: spot.tx, y: spot.ty }, 'up', 'tablet');
+      }
     }
-    for (const [who, line] of scene) {
+    yield 0;
+    for (const [who, line, pose, item, screen] of episode.beats) {
       const actor = cast[who];
-      const { pose, held } = actor;
-      this.speak(actor, line);
+      if (screen) this.report = screen;
+      this.speak(actor, line, pose, item);
       yield 0;
-      actor.setPose(pose, held);
+      actor.setPose('stand');
     }
-    if (visitor === 'lead' || visitor === 'director') {
-      this.home(visitor === 'lead' ? 0 : 1);
-      yield 0;
+    yield 600;
+    this.report = null;
+    this.episode = null;
+    for (const who of actors) {
+      if (who === 'reception') this.reception();
+      else this.home(who === 'lead' ? 0 : 1);
     }
+    yield 0;
   }
 
   private *day(): Scene {
-    yield* this.arrive([0]);
-    yield 2900;
-    yield* this.arrive([1]);
+    yield* this.arrive(BOTH);
     this.dayReady = true;
-    yield 2500;
-    for (let day = 0; ; day++) {
-      const variant = day % 3;
-      yield* this.vignette();
-      yield 1700;
-      yield* this.rounds();
-      yield 8500;
-      yield* this.staffMeeting();
-      if (variant === 0) {
-        yield* this.processReview();
-        yield 5500;
-        yield* this.meeting([0, 1], BOTH, 'delivery');
-        yield 5500;
-        yield* this.depart([0]);
-        yield 9500;
-        yield* this.meeting([4], [1], 'plan');
-        yield* this.arrive([0]);
-      } else if (variant === 1) {
-        yield* this.depart([1]);
-        yield 9000;
-        yield* this.meeting([2, 3], [0], 'prototype');
-        yield* this.arrive([1]);
-        yield 4500;
-        yield* this.processReview();
-      } else {
-        yield* this.meeting([2], BOTH, 'plan');
-        yield 9000;
-        yield* this.processReview();
+    yield 1200;
+    for (let cycle = 0; ; cycle++) {
+      yield* this.playEpisode();
+      yield 12_000 + (cycle % 3) * 3500;
+      if (cycle % 3 === 1) {
+        yield* this.staffMeeting();
+        yield 5000;
       }
-      yield 11_000;
-      yield* this.depart(BOTH);
-      yield 10_000;
-      if (variant === 1) {
-        yield* this.arrive([1]);
-        yield 6500;
-        yield* this.arrive([0]);
-      } else {
+      if (cycle % 5 === 4) {
+        yield* this.depart(BOTH);
+        yield 7700;
         yield* this.arrive(BOTH);
+        yield 3500;
       }
-      yield 14_000;
     }
   }
+
 }
 
 export function movingCarX(vehicle: ExecutiveVehicle, now: number): number {

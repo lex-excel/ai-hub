@@ -136,7 +136,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
       if (action === 'scene') {
         if (inCity() || timelapse?.isOpen) return;
         area.clearIntent();
-        ctx.announce(world.watchScene?.() ?? 'Сейчас нет рабочего события для наблюдения.');
+        ctx.announce(world.watchScene?.() ?? 'Сейчас нет события для наблюдения.');
         return;
       }
       if (inCity() && city) {

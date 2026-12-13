@@ -121,19 +121,19 @@ export function hubSceneLines(reaction: HubReaction): HubSceneLines {
       return {
         lead: `Нужно решение: ${reaction.taskId}.`,
         answer: `${reaction.stage}. Жду ${waited}.`,
-        reply: 'Смотрю. Вернусь с решением.',
+        reply: 'Детали в карточке задачи.',
       };
     case 'trouble':
       return {
         lead: `Что мешает, ${reaction.taskId}?`,
         answer: `${reaction.stage}. Стоим ${waited}.`,
-        reply: 'Помогу разобраться — оставайся на связи.',
+        reply: 'Откроем историю карточки?',
       };
     case 'review':
       return {
         lead: `Как проверка по ${reaction.taskId}?`,
-        answer: `${reaction.stage}. Проверяю ${waited}.`,
-        reply: 'Отмечу, что посмотрел.',
+        answer: `${reaction.stage} уже ${waited}.`,
+        reply: 'В карточке видно, как менялась стадия.',
       };
   }
 }
