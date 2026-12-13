@@ -1,3 +1,4 @@
+import { isPermanentStaff } from '../sim/behavior';
 // Passada em ESPAÇO DE TELA (texto nítido na resolução do dispositivo): etiquetas de nome com a
 // conta, balões de atividade, nomes das salas, textos das placas e destaque da seleção.
 //
@@ -181,10 +182,6 @@ export function headIconLift(ch: Pick<Character, 'mode' | 'icon'>): number {
  * Permanent staff (the owner's personal cast and AI-Hub roles): their names get a different
  * style. Guests and ordinary sessions are "visiting" and keep the usual label.
  */
-export function isPermanentStaff(info: Pick<AgentInfo, 'permanent' | 'hubProfile'>): boolean {
-  return info.permanent === true || info.hubProfile === true;
-}
-
 /** Texto do balão de espera: só o motivo (o amarelo e o ✋ já dizem "precisa de você"). */
 export function waitBubbleText(waitingFor: string | undefined): string {
   const why = (waitingFor ?? '').trim().replace(/^(?:precisa de você|нужен ваш ответ):?\s*/i, '');

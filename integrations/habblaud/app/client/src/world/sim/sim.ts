@@ -26,6 +26,7 @@ import {
   isHubTaskCharacter,
   isLastInRoom,
   isLongIdle,
+  isPermanentStaff,
   modeFor,
   pickIdleActivity,
   shouldRun,
@@ -247,9 +248,9 @@ export class Sim {
         this.social.syncAgent(ch, a, now, true);
         continue;
       }
-      if (a.status === 'offline' || this.forcedOffline.has(a.id) || this.hiddenRooms.has(a.roomId)) continue;
+      if ((a.status === 'offline' && !isPermanentStaff(a)) || this.forcedOffline.has(a.id) || this.hiddenRooms.has(a.roomId)) continue;
       // subagente que nunca vimos trabalhar e já terminou, ou cujo pai está indo embora: não entra
-      if (a.status === 'done') continue;
+      if (a.status === 'done' && !isPermanentStaff(a)) continue;
       if (a.kind === 'sub' && a.parentId) {
         const parent = this.chars.get(a.parentId);
         if (parent && (parent.leaving || parent.gone)) continue;
@@ -387,7 +388,7 @@ export class Sim {
     const offline = this.forcedOffline.has(ch.id);
     if (isOrchestrator(a) && !missing && !offline && a.status !== 'offline') return 'idle';
     if (a.kind === 'sub' && a.status === 'done' && !ch.delivered && !offline && !parentGone) return 'deliver';
-    const m = modeFor(offline ? 'offline' : a.status, { kind: a.kind, missing, parentGone, shells: a.shells, now: this.now });
+    const m = modeFor(offline ? 'offline' : a.status, { kind: a.kind, missing, permanent: !offline && isPermanentStaff(a), parentGone, shells: a.shells, now: this.now });
     if (m === 'deliver' && ch.delivered) return 'leave';
     return m;
   }

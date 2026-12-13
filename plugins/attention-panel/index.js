@@ -2,7 +2,7 @@
 // Клиент не запускает процессы. Команда now --dashboard выполняется здесь.
 //
 // Контракт снимка:
-//   { schema, ok, checked_at, source, root, took_ms, count, items: [...], error? }
+//   { schema, ok, checked_at, source, root, took_ms, count, items: [...], receipts?: { T-id: { runs, truncated } }, error? }
 // Пункт: id, title, status, priority, kind, reason, recommendation, action,
 //        age_days, score — как в tools/attention.py.
 // Ошибка запуска Python не роняет панель: причина и подсказка попадают в error,
@@ -147,6 +147,30 @@ function decodeChunks(chunks) {
   } catch (error) {
     return ''
   }
+}
+
+export function normalizeReceipts(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const entries = []
+  for (const [id, receipt] of Object.entries(value)) {
+    if (!/^T-\d{4,}$/.test(id) || !Array.isArray(receipt?.runs)) continue
+    const runs = []
+    for (const run of receipt.runs.slice(0, 5)) {
+      if (!run || typeof run !== 'object' || !/^[A-Za-z0-9_-]{1,120}$/.test(String(run.id || ''))) continue
+      const safe = { id: run.id, ok: run.ok === true }
+      for (const key of ['route', 'model', 'worker', 'effort', 'part_id']) {
+        if (typeof run[key] === 'string' && /^[A-Za-z0-9_./:+-]{1,120}$/.test(run[key])) safe[key] = run[key]
+      }
+      if (typeof run.why === 'string') safe.why = run.why.slice(0, 250)
+      if (['settled', 'pending_reconciliation', 'released'].includes(run.accounting)) safe.accounting = run.accounting
+      for (const key of ['actual_rub', 'reserved_rub']) {
+        if (Number.isFinite(run[key]) && run[key] >= 0 && run[key] <= 1e9) safe[key] = run[key]
+      }
+      runs.push(safe)
+    }
+    if (runs.length) entries.push([id, { runs, truncated: receipt.truncated === true || receipt.runs.length > 5 }])
+  }
+  return Object.fromEntries(entries)
 }
 
 function baseSnapshot(settings, startedAt) {
@@ -313,6 +337,7 @@ function runHubNow(settings, root, control) {
         took_ms: Math.max(0, Date.now() - startedAt),
         count: items.length,
         items,
+        receipts: normalizeReceipts(payload.receipts),
       })
     })
   })

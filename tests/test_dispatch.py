@@ -419,6 +419,23 @@ class BriefTests(OfflineBrief):
         self.assertIn("discover", text)
 
 
+class CatalogCostRankingTests(unittest.TestCase):
+    def test_unknown_cost_not_treated_as_free(self):
+        from catalog import _rank_allowed
+        rows = [{"id": "a-unknown", "quality": 1, "cost_index": None},
+                {"id": "b-paid", "quality": 1, "cost_index": 5}]
+        _rank_allowed(rows)
+        self.assertEqual([row["id"] for row in rows], ["b-paid", "a-unknown"])
+        self.assertEqual(rows[1]["score"], 3)
+
+    def test_all_unknown_keeps_quality_order_without_cost_bonus(self):
+        from catalog import _rank_allowed
+        rows = [{"id": "a", "quality": 1, "cost_index": None},
+                {"id": "b", "quality": 2, "cost_index": None}]
+        _rank_allowed(rows)
+        self.assertEqual([row["score"] for row in rows], [6, 3])
+
+
 class RecordFromRunTests(unittest.TestCase):
     def test_record_reads_run_json(self):
         import json
@@ -431,6 +448,8 @@ class RecordFromRunTests(unittest.TestCase):
                 "model": "deepseek/deepseek-flash", "provider": "deepseek-account",
                 "ok": True, "duration_sec": 120,
                 "summary": {"cost": 0.25},
+                "run_id": "trial",
+                "budget": {"status": "settled", "actual_rub": 34.5, "cost_usd": 0.375},
             }), encoding="utf-8")
             with mock.patch.object(dispatch.learn, "record", return_value={}) as record:
                 for args in (["T-0099"], ["T-0040", "--route", "standard"]):
@@ -443,8 +462,21 @@ class RecordFromRunTests(unittest.TestCase):
         self.assertEqual(args[2], "fast")
         self.assertEqual(kwargs["model"], "deepseek/deepseek-flash")
         self.assertEqual(kwargs["minutes"], 2.0)
-        self.assertEqual(kwargs["cost"], 0.25)
+        self.assertEqual(kwargs["cost"], 34.5)
+        self.assertEqual(kwargs["currency"], "RUB")
+        self.assertEqual(kwargs["run_id"], "trial")
         self.assertIsNone(kwargs["accepted"])
+
+    def test_summary_without_currency_is_unknown(self):
+        import json, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run.json"
+            run.write_text(json.dumps({"task": "T-0040", "route": "fast", "type": "code-change",
+                                       "summary": {"cost": 0.25}}), encoding="utf-8")
+            with mock.patch.object(dispatch.learn, "record", return_value={}) as record:
+                self.assertEqual(dispatch.main(["record", "T-0040", "--from-run", str(run)]), 0)
+            self.assertIsNone(record.call_args.kwargs["cost"])
 
 
 class AuditRegression(OfflineBrief):

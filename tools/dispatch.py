@@ -287,6 +287,16 @@ def _selection(level: str, type_source: str, task_type: str | None,
     return selected, why, selection_ready
 
 
+def scope_conflict(body: str, task_type: str | None) -> bool:
+    goal = _section(body, "Цель")
+    criteria = _criteria(body)
+    scope = "\n".join(_section(body, k) for k in ("Требования", "Границы", "Ограничения"))
+    readonly = re.search(r"без (?:правок|изменений)|не (?:меня\w+|внос\w+|исправля\w+)(?: (?:код|файлы|правки|изменения))?(?=[.,!;\n]|$)|только (?:проверить|проверка|отч[её]т)", goal + "\n" + scope, re.I)
+    edits = any(re.search(r"изменения внесены|правки внесены|^исправ(?:ить|лено|лена|лен)\b", c, re.I)
+                for c in criteria)
+    return bool(readonly and (task_type in ("code-change", "infra") or edits))
+
+
 def questions(meta: dict, body: str, *, task_type: str | None = None,
               level: str | None = None, decision: dict | None = None,
               money: float | None = None, task_type_source: str = "confirmed") -> list[dict]:
@@ -329,11 +339,7 @@ def questions(meta: dict, body: str, *, task_type: str | None = None,
             "why": "без критерия приёмка невозможна, а задача не закрывается",
         })
     goal = _section(body, "Цель")
-    scope = "\n".join(_section(body, k) for k in ("Требования", "Границы", "Ограничения"))
-    readonly = re.search(r"без (?:правок|изменений)|не (?:меня\w+|внос\w+|исправля\w+)(?: (?:код|файлы|правки|изменения))?(?=[.,!;\n]|$)|только (?:проверить|проверка|отч[её]т)", goal + "\n" + scope, re.I)
-    edits = any(re.search(r"изменения внесены|правки внесены|^исправ(?:ить|лено|лена|лен)\b", c, re.I)
-                for c in criteria)
-    if readonly and (task_type == "code-change" or edits):
+    if scope_conflict(body, task_type):
         result.insert(0, {"id": "scope", "question": "Нужен только отчёт или также исправления?",
                           "recommend": "до ответа ограничиться анализом",
                           "why": "запрет правок расходится с типом задачи или критериями"})
@@ -803,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--provider", default="")
     rec.add_argument("--cost", type=float, default=None)
     rec.add_argument("--currency", default="")
-    rec.add_argument("--attempts", type=int, default=1)
+    rec.add_argument("--attempts", type=int)
     rec.add_argument("--minutes", type=float, default=None)
     rec.add_argument("--from-run", default=None,
                      help="каталог прогона с run.json (или путь к run.json)")
@@ -862,13 +868,22 @@ def main(argv: list[str] | None = None) -> int:
                 args.provider = args.provider or run.get("provider", "")
                 summary = run.get("summary") or {}
                 if args.cost is None:
-                    args.cost = summary.get("cost")
-                    if args.cost is not None:
-                        args.cost = float(args.cost)
-                    unit = (summary.get("currency") or "").upper()
-                    if unit and args.currency and args.currency.upper() != unit:
-                        raise learn.LearnError("валюта расходится с отчётом запуска")
-                    args.currency = unit or args.currency
+                    accounting = run.get("budget") or {}
+                    if accounting.get("status") == "settled" and accounting.get("actual_rub") is not None:
+                        amount, unit = accounting["actual_rub"], "RUB"
+                    elif accounting.get("cost_usd") is not None:
+                        amount, unit = accounting["cost_usd"], "USD"
+                    else:
+                        amount, unit = summary.get("cost"), (summary.get("currency") or "").upper()
+                    # Без указания валюты число не является расходом, даже если в выводе есть cost.
+                    if amount is not None and unit:
+                        try:
+                            args.cost = float(amount)
+                        except (TypeError, ValueError) as error:
+                            raise learn.LearnError("некорректная сумма в отчёте запуска") from error
+                        if args.currency and args.currency.upper() != unit:
+                            raise learn.LearnError("валюта расходится с отчётом запуска")
+                        args.currency = unit
                 if args.minutes is None and run.get("duration_sec") is not None:
                     args.minutes = round(float(run["duration_sec"]) / 60, 1)
                 # Process completion does not establish acceptance.
@@ -877,7 +892,9 @@ def main(argv: list[str] | None = None) -> int:
             entry = learn.record(args.task_id, args.task_type, args.route, model=args.model,
                                  provider=args.provider, cost=args.cost, currency=args.currency,
                                  accepted=args.accepted, attempts=args.attempts,
-                                 minutes=args.minutes, note=args.note)
+                                 minutes=args.minutes, note=args.note,
+                                 source="delegate-run" if run else "manual",
+                                 run_id=str(run.get("run_id") or ""))
             print(json.dumps(entry, ensure_ascii=False))
             return 0
 

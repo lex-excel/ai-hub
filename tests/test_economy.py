@@ -80,7 +80,7 @@ class SnapshotTests(unittest.TestCase):
         # внутри текущей недели (NOW — пятница 04.12.2026).
         day = NOW.astimezone(budget.MSK).date().isoformat()
         rows = [{"day": day, "money": {"USD": week}}]
-        data = {"periods": {
+        data = {"generated_at": NOW.isoformat(), "periods": {
             "7": {"totals": {"money": {"USD": week}}, "by_day": rows},
             "30": {"totals": {"money": {"USD": month}}, "by_day": rows},
         }}
@@ -88,12 +88,12 @@ class SnapshotTests(unittest.TestCase):
 
     def write_budget(self, amount: float = 85.0) -> None:
         state = {"week": budget.week_key(NOW), "entries": [
-            {"id": "x", "amount": amount, "status": "spent", "task": "T-1"},
+            {"id": "x", "amount": amount, "status": "spent", "task": "T-1", "included_in_spend": True},
         ]}
         self.budget_state.write_text(json.dumps(state), encoding="utf-8")
 
     def write_spend_days(self, rows: list[dict], week: float = 3.0) -> None:
-        data = {"periods": {
+        data = {"generated_at": NOW.isoformat(), "periods": {
             "7": {"totals": {"money": {"USD": week}}, "by_day": rows},
             "30": {"totals": {"money": {"USD": week}}, "by_day": rows},
         }}
@@ -267,6 +267,28 @@ class SnapshotTests(unittest.TestCase):
         # 5-часовое окно — регулятор темпа, деньги к нему не привязаны.
         self.assertEqual(codex["five_hour"]["used_percent"], 57.0)
         self.assertIsNone(codex["five_hour"]["used_rub"])
+
+    def test_budget_display_matches_the_guard_with_reserves(self):
+        self.write_balances(NOW.isoformat())
+        self.write_spend(week=1.0)
+        self.budget_state.write_text(json.dumps({
+            "week": budget.week_key(NOW),
+            "entries": [{"status": "spent", "actual": 25, "included_in_spend": True},
+                        {"status": "spent", "actual": 10}, {"status": "reserved", "amount": 5}],
+            "archive": [{"status": "reserved", "amount": 3}],
+        }), encoding="utf-8")
+        result = economy.snapshot(now=NOW, config_path=self.config,
+                                  balances_path=self.balances, spend_path=self.spend,
+                                  budget_state_path=self.budget_state, budget_config_path=self.budget_config,
+                                  subscriptions_path=self.subscriptions, daily_rates_path=self.rates_daily)
+        box = result["control"]["budget"]
+        self.assertEqual([box[k] for k in ("observed_rub", "separate_rub", "reserved_rub", "available_rub")],
+                         [30.0, 10.0, 8.0, 52.0])
+        for cost, expected in ((52, True), (52.01, False)):
+            decision = budget.check(cost, path=self.budget_state, cap=100, moment=NOW, aggregate=True,
+                                    report=result)
+            self.assertEqual(decision["left"], box["available_rub"])
+            self.assertEqual(decision["allow"], expected)
 
     def test_weekly_budget_uses_official_rate_of_each_day(self):
         self.write_balances(NOW.isoformat())
@@ -521,7 +543,7 @@ class SnapshotTests(unittest.TestCase):
                                   subscriptions_path=self.subscriptions,
                                   daily_rates_path=self.rates_daily)
         text = economy.render(result)
-        self.assertIn("осталось 70 RUB", text)
+        self.assertIn("доступно для новых запусков 70 RUB", text)
         self.assertIn("1 п.п. недели", text)
         self.assertIn("окно неделя: занято 43%", text)
         self.assertIn("1 USD = 30 RUB", text)

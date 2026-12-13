@@ -584,7 +584,7 @@ class AgentView {
     const wait = live ? shellWaitIn(a, this.ctx.store.snapshot?.agents ?? [], now) : null;
     const status = wait ? 'shell' : a.status;
     updateStatusDot(this.dot, status);
-    setText(this.statusText, a.runMode === 'api' && a.activity?.kind === 'error' ? 'Ошибка' : statusLabel(status));
+    setText(this.statusText, a.runMode === 'api' && a.activity?.kind === 'error' ? 'Ошибка' : statusLabel(status, a));
     // Parado num comando longo: o "desde" é o início do comando (o status do servidor continua 'working').
     const since = wait?.foreground ? wait.since : a.statusSince;
     setText(this.statusSince, relativeTime(since, now));

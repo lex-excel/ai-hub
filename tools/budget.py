@@ -179,6 +179,24 @@ def _amounts(state: dict) -> tuple[Decimal, Decimal]:
     return spent, reserved
 
 
+def aggregate_amounts(state: dict, observed: dict, moment=None) -> dict:
+    """Единственная формула допуска и доступного остатка для панели."""
+    amount = observed.get("spent_rub")
+    start, _ = week_bounds(moment)
+    if (not observed.get("spend_fresh") or observed.get("unknown_prices")
+            or observed.get("week_start") != start.date().isoformat()
+            or type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0):
+        raise BudgetError("нужен свежий полный снимок расходов за текущую неделю МСК")
+    separate, _ = _amounts({"entries": [entry for entry in state["entries"]
+                                       if entry.get("included_in_spend") is not True]})
+    _, pending = _amounts(state)
+    _, carry = _amounts({"entries": state.get("archive") or []})
+    values = {"observed": Decimal(str(amount)), "separate": separate, "reserved": pending + carry}
+    if any(not value.is_finite() or value < 0 for value in values.values()):
+        raise BudgetError("журнал бюджета содержит некорректные суммы")
+    return values
+
+
 def check(amount: float, *, path: Path = STATE, cap: float | None = None,
           moment: datetime | None = None, aggregate: bool = False,
           report: dict | None = None) -> dict:
@@ -198,21 +216,9 @@ def check(amount: float, *, path: Path = STATE, cap: float | None = None,
                     report = economy.snapshot(now=now)
                 except (economy.EconomyError, OSError) as error:
                     raise BudgetError("снимок расходов недоступен") from error
-            observed = (report.get("control") or {}).get("budget") or {}
-            amount_seen = observed.get("spent_rub")
-            start, _ = week_bounds(now)
-            if (not observed.get("spend_fresh") or observed.get("unknown_prices")
-                    or observed.get("week_start") != start.date().isoformat()
-                    or type(amount_seen) not in (int, float)
-                    or not math.isfinite(amount_seen) or amount_seen < 0):
-                raise BudgetError("нужен свежий полный снимок расходов за текущую неделю МСК")
-            # spend.py собирает DSH, Codex и ZCode. Прямые API-прогоны delegate
-            # идут отдельным журналом. Сверенную запись можно связать со сводкой.
-            separate, _ = _amounts({"entries": [entry for entry in state["entries"]
-                                               if entry.get("included_in_spend") is not True]})
-            spent = Decimal(str(amount_seen)) + separate
-            _, pending = _amounts({"entries": state.get("archive") or []})
-            reserved += pending
+            sources = aggregate_amounts(state, (report.get("control") or {}).get("budget") or {}, now)
+            spent = sources["observed"] + sources["separate"]
+            reserved = sources["reserved"]
         used = float(spent + reserved)
         allow = spent + reserved + Decimal(str(amount)) <= Decimal(str(limit))
     except (ArithmeticError, BudgetError, OSError, TypeError, ValueError) as error:

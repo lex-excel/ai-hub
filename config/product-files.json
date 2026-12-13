@@ -44,6 +44,7 @@
     "scripts/check-doc-links.py",
     "scripts/doc-audit.py",
     "scripts/install-doc-audit-task.ps1",
+    "scripts/model-eval.py",
     "scripts/panel-balances.vbs",
     "scripts/panel-schedule.ps1",
     "scripts/panel-tasks.vbs",

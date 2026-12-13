@@ -785,6 +785,23 @@ def task_ref(meta, body):
     return f"{meta.get('id', '')}:{scope_digest(meta, body)}"
 
 
+def legacy_scope(meta):
+    """Постановка старого формата: тип, вес и режим приёмки вне отпечатка.
+
+    В v1 такие поля не входят в approved_scope, поэтому замена веса не меняет
+    ref и обходит приёмку (T-0197, ревью D1). Закрывать такую карточку можно
+    только после пересогласования: task approve переводит постановку на v2.
+    """
+    return str(meta.get("scope_version", "")) != "2"
+
+
+def legacy_message(action="закрыть"):
+    return (f"Постановку старого формата нельзя {action}: тип, вес и режим приёмки "
+            "не входят в согласованный отпечаток. Верните карточку в PLANNING "
+            "(из REVIEW сначала BLOCKED), выполните task approve и task start, "
+            "затем повторите действие с новым ref.")
+
+
 def check_task_ref(task_id, reference, meta, body):
     if meta.get("id") != task_id or reference != task_ref(meta, body):
         sys.exit(f"Ссылка не соответствует карточке {task_id} «{meta.get('title', '')}». "
@@ -824,10 +841,21 @@ def _refresh_panel_tasks():
 
 def _mutate(task_id, action, *, reference, note=None, new_status=None, result=None,
             criteria_checked=False, approve=False, assignee=None, handoff=None, force=False,
-            commit=None, commit_paths=None, start=False):
+            commit=None, commit_paths=None, start=False, expected_status=None, worker_attempt=None):
     path = get_task_path(task_id)
     meta, body = read_task(path)
     check_task_ref(task_id, reference, meta, body)
+    if expected_status and meta.get("status") != expected_status:
+        sys.exit(f"Карточка изменила статус: ожидается {expected_status}, сейчас {meta.get('status')}.")
+    if worker_attempt is not None:
+        if not re.fullmatch(r"[0-9a-f]{32}", worker_attempt):
+            sys.exit("Некорректная метка попытки worker.")
+        if new_status == "RUNNING":
+            if meta.get("status") != "QUEUED" or expected_status != "QUEUED":
+                sys.exit("Worker может взять только ожидающую карточку.")
+        elif (new_status not in ("REVIEW", "BLOCKED") or meta.get("status") != "RUNNING"
+              or meta.get("worker_attempt") != worker_attempt):
+            sys.exit("Карточка уже не принадлежит этой попытке worker.")
     if new_status:
         if new_status not in STATUSES:
             sys.exit(f"Недопустимый статус: {new_status}. Допустимо: {', '.join(STATUSES)}")
@@ -842,6 +870,8 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
             # WAITING_APPROVAL бывает и до первого согласования. Восстанавливаем
             # только сохранённую при паузе версию, не текущий текст карточки.
             approved = meta.get("paused_scope" if old_status == "WAITING_APPROVAL" else "approved_scope")
+            if legacy_scope(meta):
+                sys.exit(legacy_message("взять в работу"))
             if approved != digest:
                 sys.exit("Нет согласования текущей постановки. Сначала task approve.")
             meta["approved_scope"] = digest
@@ -868,7 +898,14 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
             digest = scope_digest(meta, body)
             meta["approved_scope"] = digest
         elif new_status in ("QUEUED", "RUNNING", "REVIEW", "COMPLETED"):
-            legacy_active = "approved_scope" not in meta and meta.get("status") in ("RUNNING", "REVIEW")
+            if legacy_scope(meta):
+                sys.exit(legacy_message())
+            # Карточка без approved_scope могла попасть в работу до введения
+            # согласования: смену статуса ей не ломаем, но закрытие требует
+            # согласованной постановки (ревью T-0197, D5).
+            legacy_active = (not meta.get("approved_scope")
+                             and meta.get("status") in ("RUNNING", "REVIEW")
+                             and new_status != "COMPLETED")
             if not legacy_active and meta.get("approved_scope") != digest:
                 sys.exit("Постановка требует согласования владельца: task approve.")
         if new_status == "WAITING_APPROVAL" and old_status != new_status:
@@ -908,6 +945,10 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
             if evidence:
                 note += f"; {evidence}"
         meta["status"] = new_status
+        if new_status == "RUNNING" and worker_attempt:
+            meta["worker_attempt"] = worker_attempt
+        else:
+            meta.pop("worker_attempt", None)
     if assignee is not None:
         previous = meta.get("assignee")
         transferring = previous and previous != "unassigned" and previous != assignee
@@ -971,7 +1012,8 @@ def cmd_task_status(a):
     if a.status == "COMPLETED":
         sys.exit("Для закрытия используйте task complete с результатом и отметкой сверки критериев.")
     _mutate(a.task_id, f"статус → {a.status}", reference=a.reference, note=a.note,
-            new_status=a.status, force=getattr(a, "force", False))
+            new_status=a.status, force=getattr(a, "force", False),
+            expected_status=getattr(a, "expect_status", None), worker_attempt=getattr(a, "worker_attempt", None))
 
 
 # Статусы, из которых работа возобновляется после паузы: здесь нужна заметка,
@@ -1026,12 +1068,16 @@ def cmd_task_verify(a):
     meta, body = read_task(get_task_path(a.task_id))
     check_task_ref(a.task_id, a.reference, meta, body)
     digest = scope_digest(meta, body)
+    if legacy_scope(meta):
+        sys.exit(legacy_message("принять по протоколу"))
     if meta.get("status") not in ("RUNNING", "REVIEW") or meta.get("approved_scope") != digest:
         sys.exit("Протокол записывается только для согласованной задачи в RUNNING или REVIEW.")
     try:
         root = task_acceptance.folder(HUB, a.task_id)
+        result_options = {"result_files": a.result_file} if getattr(a, "result_file", None) else {}
         task_acceptance.record(root, meta, digest, checked=a.checked, artifacts=a.artifact,
-                               executor=a.executor, reviewer=a.reviewer, review=a.review_artifact)
+                               executor=a.executor, reviewer=a.reviewer, review=a.review_artifact,
+                               **result_options)
     except (ValueError, OSError, RuntimeError) as error:
         sys.exit(f"Протокол не записан: {error}")
     print(f"{a.task_id}: записан протокол {root / 'acceptance.json'}.")
@@ -1806,8 +1852,10 @@ def cmd_now(a):
         else:
             items = items[:a.limit]
     if a.json:
-        print(json.dumps({"count": len(items), "items": items},
-                         ensure_ascii=False, indent=2))
+        payload = {"count": len(items), "items": items}
+        if getattr(a, "dashboard", False):
+            payload["receipts"] = attention.panel_receipts()
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(attention.render(items))
 
@@ -1900,6 +1948,9 @@ def main():
     st.add_argument("status", choices=STATUSES)
     st.add_argument("--note", default="")
     st.add_argument("--force", action="store_true", help="обойти таблицу переходов (с записью в историю)")
+    st.add_argument("--expect-status", choices=STATUSES,
+                    help="записать переход только при сохранении ожидаемого предыдущего статуса")
+    st.add_argument("--worker-attempt", help=argparse.SUPPRESS)
     st.set_defaults(func=cmd_task_status)
 
     start = ts.add_parser("start", help="взять задачу в работу (в том числе после паузы)")
@@ -1924,6 +1975,8 @@ def main():
     v.add_argument("task_id")
     v.add_argument("--checked", required=True, help="как проверены критерии и что получилось")
     v.add_argument("--artifact", required=True, action="append", help="файл проверки в каталоге артефактов задачи")
+    v.add_argument("--result-file", action="append",
+                   help="файл результата относительно проекта; повторите для изменённых файлов")
     v.add_argument("--executor", help="кто выполнил работу")
     v.add_argument("--reviewer", help="кто провёл независимую проверку")
     v.add_argument("--review-artifact", help="отдельный отчёт ревью в каталоге артефактов задачи")

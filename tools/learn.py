@@ -153,9 +153,9 @@ def save_ledger(entries: list[dict], path: Path = LEDGER) -> None:
 
 def record(task: str, task_type: str, route: str, *, model: str = "", provider: str = "",
            cost: float | None = None, currency: str = "", accepted: bool | None = None,
-           attempts: int = 1, minutes: float | None = None, note: str = "",
+           attempts: int | None = None, minutes: float | None = None, note: str = "",
            source: str = "manual", ledger: Path = LEDGER,
-           moment: datetime | None = None) -> dict:
+           moment: datetime | None = None, run_id: str = "") -> dict:
     if not re.fullmatch(r"T-\d{4,}", task or ""):
         raise LearnError(f"task должен быть вида T-XXXX: {task!r}")
     if not task_type.strip():
@@ -174,13 +174,38 @@ def record(task: str, task_type: str, route: str, *, model: str = "", provider: 
         "cost": round(float(cost), 6) if cost is not None else None,
         "currency": currency.strip().upper(),
         "accepted": accepted,
-        "attempts": max(1, int(attempts)),
+        "attempts": max(1, int(attempts)) if attempts is not None else 1,
         "minutes": round(float(minutes), 1) if minutes is not None else None,
         "note": note.strip(),
         "source": source,
     }
-    with ledger.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    from budget import budget_lock
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with budget_lock(ledger):
+        if run_id:
+            entry["run_id"] = run_id
+            existing = load_ledger(ledger)
+            matches = [(i, item) for i, item in enumerate(existing) if item.get("run_id") == run_id]
+            if any(item.get("task") != task for _, item in matches):
+                raise LearnError("run_id уже записан для другой задачи")
+            if matches:
+                first_index, first = matches[0]
+                previous = matches[-1][1]
+                entry["ts"] = first.get("ts") or entry["ts"]
+                if attempts is None:
+                    entry["attempts"] = previous.get("attempts", 1)
+                if accepted is None and type(previous.get("accepted")) is bool:
+                    entry["accepted"] = previous["accepted"]
+                if entry["cost"] is None and previous.get("cost") is not None:
+                    entry["cost"], entry["currency"] = previous["cost"], previous.get("currency", "")
+                existing = [entry if i == first_index else item for i, item in enumerate(existing)
+                            if i == first_index or item.get("run_id") != run_id]
+            else:
+                existing.append(entry)
+            save_ledger(existing, ledger)
+        else:
+            with ledger.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return entry
 
 
@@ -197,35 +222,51 @@ def wilson_lower(successes: int, total: int, z: float = 1.96) -> float:
 
 def aggregate(entries: list[dict]) -> list[dict]:
     buckets: dict[tuple[str, str], dict] = {}
-    # One final outcome per task and route. A process exit alone is not a verdict.
-    final = {}
+    # Use one known verdict per task/route, but keep all real linked runs in its cost.
+    groups = {}
     for index, item in enumerate(entries):
-        if type(item.get("accepted")) is bool:
-            group = final.setdefault((item.get("task") or index, item.get("type"), item.get("route")), [])
-            if item.get("source") == "spend-sync":
-                if not group:
-                    group.append(item)
-            else:
-                if group and group[0].get("source") == "spend-sync":
-                    group.clear()
-                if not group or (not group[-1]["accepted"] and group[-1] != item):
-                    group.append(item)
-    for history in final.values():
-        entry = history[-1]
+        if type(item.get("accepted")) is not bool and not item.get("run_id"):
+            continue
+        key = (item.get("task") or index, item.get("type"), item.get("route"))
+        group = groups.setdefault(key, [])
+        if item not in group:
+            group.append(item)
+    for group in groups.values():
+        explicit = [item for item in group if item.get("source") != "spend-sync"]
+        verdicts = [item for item in explicit if type(item.get("accepted")) is bool]
+        if verdicts:
+            entry = verdicts[-1]
+            # A later real run without a verdict resets the outcome until re-reviewed.
+            if any(item.get("run_id") and type(item.get("accepted")) is not bool
+                   for item in explicit[explicit.index(entry) + 1:]):
+                continue
+            history = explicit
+        else:
+            synced = [item for item in group if item.get("source") == "spend-sync"
+                      and type(item.get("accepted")) is bool]
+            if not synced:
+                continue
+            entry = synced[-1]
+            history = [entry]  # Snapshot may already include the explicit runs.
         key = (str(entry.get("type") or "unknown"), str(entry.get("route") or "unknown"))
         bucket = buckets.setdefault(key, {
             "type": key[0], "route": key[1], "n": 0, "accepted": 0,
-            "attempts": 0, "unknown": 0, "cost": {}, "last": None,
+            "attempts": 0, "known_attempts": 0, "unknown": 0, "cost": {}, "last": None,
             "first_pass": 0, "durations": [],
         })
         bucket["n"] += 1
         bucket["accepted"] += 1 if entry.get("accepted") else 0
-        if entry["accepted"] and len(history) == 1 and int(entry.get("attempts") or 1) == 1:
-            bucket["first_pass"] += 1
+        # Сессия из финансовой сводки не равна исполнению этапа или его попытке.
+        counts = [attempt.get("attempts") for attempt in history]
+        if all(type(n) is int and n >= 1 for n in counts):
+            attempts = sum(counts)
+            bucket["attempts"] += attempts
+            bucket["known_attempts"] += 1
+            if entry["accepted"] and attempts == 1:
+                bucket["first_pass"] += 1
         if all(isinstance(a.get("minutes"), (int, float)) for a in history):
             bucket["durations"].append(sum(a["minutes"] for a in history))
         for attempt in history:
-            bucket["attempts"] += int(attempt.get("attempts") or 1)
             currency = str(attempt.get("currency") or "?").upper()
             if attempt.get("cost") is None or currency == "?":
                 bucket["unknown"] += 1
@@ -253,11 +294,14 @@ def aggregate(entries: list[dict]) -> list[dict]:
             "accepted": accepted,
             "success_rate": round(accepted / n, 3) if n else 0.0,
             "wilson_lower": round(wilson_lower(accepted, n), 3),
-            "avg_attempts": round(bucket["attempts"] / n, 2) if n else 0.0,
+            "avg_attempts": (round(bucket["attempts"] / bucket["known_attempts"], 2)
+                             if bucket["known_attempts"] else None),
+            "known_attempt_count_tasks": bucket["known_attempts"],
             "cost_per_success": cost_per_success,
             "cost_by_currency": bucket["cost"],
             "unknown_cost_count": bucket["unknown"],
-            "first_pass_rate": round(bucket["first_pass"] / n, 3),
+            "first_pass_rate": (round(bucket["first_pass"] / bucket["known_attempts"], 3)
+                                if bucket["known_attempts"] else None),
             "median_minutes": median(bucket["durations"]) if bucket["durations"] else None,
             "timed_tasks": len(bucket["durations"]),
             "currency": currency,
@@ -274,7 +318,7 @@ def advise(task_type: str, entries: list[dict] | None = None, *,
     minimum = int(min_samples if min_samples is not None else cfg.get("min_samples", 3))
     rows = [row for row in aggregate(entries if entries is not None else load_ledger())
             if row["type"] == (task_type or "").strip().lower() and row["n"] >= minimum
-            and row["accepted"] and row["route"] != "unknown"
+            and row["accepted"] and row["route"] not in ("unknown", "mixed")
             and (allowed_routes is None or row["route"] in allowed_routes)]
     if not rows:
         return {
@@ -375,8 +419,13 @@ def sync(*, spend_path: Path = SPEND, tasks_dir: Path = TASKS, ledger: Path = LE
             # запись пропускается, пока тип не подтверждён в карточке (I-0009).
             skipped_no_type += 1
             continue
-        model = _model_of(item)
-        route = route_for_model(model, cfg)
+        observed_models = {str(row.get("model") or "").strip() for row in
+                           (item.get("list") or []) + (item.get("by_api") or [])
+                           if isinstance(row, dict)}
+        observed_models.discard("")
+        mixed = len(observed_models) > 1
+        model = "" if mixed else _model_of(item)
+        route = "mixed" if mixed else route_for_model(model, cfg)
         cost, currency = _money_of(item)
         fresh.append({
             "ts": datetime.now(timezone.utc).isoformat(),
@@ -388,17 +437,20 @@ def sync(*, spend_path: Path = SPEND, tasks_dir: Path = TASKS, ledger: Path = LE
             "cost": cost,
             "currency": currency,
             "accepted": item.get("status") == "COMPLETED",
-            "attempts": 1,
+            "attempts": None,
+            "sessions_observed": item.get("sessions"),
             "minutes": None,
-            "note": "синхронизировано из storage/spend.json",
+            "note": "синхронизировано из storage/spend.json; сессии не считаются попытками",
             "source": "spend-sync",
         })
 
-    existing = load_ledger(ledger)
-    touched = {entry["task"] for entry in fresh}
-    kept = [entry for entry in existing
-            if not (entry.get("source") == "spend-sync" and entry.get("task") in touched)]
-    save_ledger(kept + fresh, ledger)
+    from budget import budget_lock
+    with budget_lock(ledger):
+        existing = load_ledger(ledger)
+        touched = {entry["task"] for entry in fresh}
+        kept = [entry for entry in existing
+                if not (entry.get("source") == "spend-sync" and entry.get("task") in touched)]
+        save_ledger(kept + fresh, ledger)
     return {
         "added": len(fresh),
         "kept_manual": len(kept),

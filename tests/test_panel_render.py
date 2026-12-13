@@ -85,6 +85,41 @@ class PanelRenderTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_task_receipt_queued_and_manual(self):
+        tasks = [{"id": "T-0420", "title": "Ждет окно", "status": "QUEUED"},
+                 {"id": "T-0421", "title": "Ручная работа", "status": "RUNNING", "assignee": "Тестовый исполнитель"}]
+        (self.fixture / "tasks.json").write_text(json.dumps(
+            {"tasks": {"items": tasks}, "open_tasks": {"items": tasks}}), encoding="utf-8")
+        (self.fixture / "queue.json").write_text(json.dumps(
+            {"waiting": [{"id": "T-0420", "reason": "Лимит 5 ч исчерпан"}]}), encoding="utf-8")
+        (self.fixture / "attention.json").write_text(json.dumps({"receipts": {"T-0420": {"runs": [
+            {"id": "1", "route": "fast", "model": "deepseek-flash", "why": "Подходит для проверки",
+             "accounting": "settled", "actual_rub": 2.5},
+            {"id": "2", "route": "standard", "worker": "codex", "model": "sol",
+             "accounting": "pending_reconciliation", "reserved_rub": 10},
+        ]}}}), encoding="utf-8")
+        (self.fixture / "spend.json").write_text(json.dumps({"tasks": {"T-0420": {
+            "by_api": [{"model": "deepseek-flash", "billing": "api"},
+                       {"model": "sol", "billing": "plan", "label": "Codex"}],
+            "totals": {"money": {"USD": 0.001}, "codex_week": 0.5},
+        }}}), encoding="utf-8")
+        for task_id, required in (
+            ("T-0420", ["Лимит 5 ч исчерпан", "fast · без успешного результата",
+                         "Подходит для проверки", "deepseek-flash · sol", "Сверено: 2,50 ₽",
+                         "Неизвестно, ждёт сверки · в резерве 10,00 ₽",
+                         "Codex · По журналу окон: 0.5 п.п. за неделю"]),
+            ("T-0421", ["Тестовый исполнитель: продолжить работу", "Не подтверждена журналом сессий",
+                         "Неизвестно: нет привязанной телеметрии"]),
+        ):
+            with self.subTest(task=task_id):
+                result = subprocess.run(
+                    ["node", str(HUB / "tests" / "panel_render.js"),
+                     str(HUB / "plugins" / "balances-panel" / "client.js"), str(self.fixture),
+                     "--receipt", task_id, *required],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_harness_catches_a_broken_component(self):
         """Стенд должен падать, а не молчать: компонент с ReferenceError."""
         source = (HUB / "plugins" / "balances-panel" / "client.js").read_text(encoding="utf-8")

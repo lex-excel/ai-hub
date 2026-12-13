@@ -57,6 +57,7 @@ let pending = []
 const text = []
 const problems = []
 const tabsByGroup = new Map()
+const buttons = new Map()
 let group = ''
 
 
@@ -86,6 +87,7 @@ function render(node, key) {
       if (value !== null && typeof value === 'object') problems.push(`style.${name} = объект ${JSON.stringify(value)}`)
     })
   }
+  if (node.type === 'button' && node.props['aria-label']) buttons.set(node.props['aria-label'], node.props)
   if (node.props.role === 'tablist') {
     const parentGroup = group
     group = node.props['aria-label']
@@ -143,6 +145,7 @@ async function main() {
       dirty = false
       text.length = 0
       tabsByGroup.clear()
+      buttons.clear()
       pending = []
       let tree
       try { tree = Balances({ remote, sessionId }) } catch (error) { problems.push('Balances: ' + error.message) }
@@ -210,7 +213,8 @@ async function main() {
     }
     expectTabs(plan, ['Ждут вас', 'Открытые', 'Последние'])
     expectTabs(economy, ['Бюджет', 'Остатки API', 'Платежи'])
-    expectTabs(subscriptions, ['Окна', 'Очередь'])
+    if (tabsByGroup.has(subscriptions)) problems.push('В лимитах осталась вкладка очереди')
+    assertText('Очередь', false)
     assertText('План решения')
     assertText('План стенда', false)
     await select(plan, 'Открытые')
@@ -227,9 +231,17 @@ async function main() {
     assertText('Codex тестовая подписка')
     assertText('VPS · demo.example')
     assertText('19.12.2026 · через 1 дн. · 1 234 ₸')
-    await select(subscriptions, 'Очередь')
-    assertText('worker ещё не запускался')
+    assertText('worker ещё не запускался', false)
     assertText('Лимиты Codex и ZCode')
+  }
+  if (expected[0] === '--receipt') {
+    expected.shift()
+    const id = expected.shift()
+    const button = buttons.get('Детали задачи ' + id)
+    if (!button) problems.push('нет деталей ' + id)
+    else { button.onClick({ stopPropagation() {} }); await paint() }
+    if (!text.includes('Квитанция задачи')) problems.push('нет квитанции')
+    if (tabsByGroup.has('Что показать в блоке лимитов и очереди')) problems.push('вкладка очереди осталась')
   }
   for (const label of expected.length ? expected : ['Задачи', 'Планы']) {
     if (!text.includes(label)) problems.push('панель не показала: ' + label)

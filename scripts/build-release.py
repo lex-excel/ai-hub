@@ -310,21 +310,100 @@ def build_zip(target, entries):
 
 
 def fingerprint(entries):
+    """Проверять байты, а не mtime: даты восстанавливаются из снимка."""
     h = hashlib.sha256()
-    for src, arc in entries:
-        st = src.stat()
-        h.update(("%s|%d|%d\n" % (arc, st.st_size, int(st.st_mtime))).encode("utf-8"))
+    for src, arc in sorted(entries, key=lambda item: item[1]):
+        h.update(json.dumps([arc, sha256(src)], ensure_ascii=False).encode("utf-8") + b"\n")
     return h.hexdigest()
 
 
-def next_release(dest, base_date):
-    taken = {p.name for p in dest.glob("AI-Hub-full-*.zip")} if dest.exists() else set()
-    if not any(n.startswith("AI-Hub-full-%s.zip" % base_date) for n in taken):
-        return base_date
+def _secret_sources():
+    return [(HUB / ".env", "hub-env-dotenv"),
+            (HUB / "storage" / ".token_salt", "hub-storage.token_salt")]
+
+
+def _secret_entries():
+    entries = []
+    for src, name in _secret_sources():
+        # Даже не открываем источник, если он оказался ссылкой на внешний файл.
+        if os.path.lexists(src):
+            if not src.is_file() or src.resolve() != src:
+                raise RuntimeError("Небезопасный путь к локальному файлу секретов")
+            entries.append((src, name))
+    return entries
+
+
+def _secret_matches(path):
+    """Только локальная проверка; значения и хеши источников не выводятся."""
+    sources = _secret_entries()
+    with zipfile.ZipFile(path) as archive:
+        expected = {"README-SECRETS.txt", *(name for _, name in sources)}
+        names = archive.namelist()
+        if len(names) != len(expected) or set(names) != expected:
+            return False
+        if archive.testzip() is not None:
+            return False
+        for source, name in sources:
+            h = hashlib.sha256()
+            with archive.open(name) as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b""):
+                    h.update(chunk)
+            if h.hexdigest() != sha256(source):
+                return False
+    return True
+
+
+def _release_paths(dest, secrets_dest, release):
+    return {
+        "full": dest / f"AI-Hub-full-{release}.zip",
+        "template": dest / f"ai-hub-template-{release}.zip",
+        "sums": dest / f"SHA256SUMS-{release}.txt",
+        "secret": secrets_dest / f"secrets-{release}.zip",
+    }
+
+
+def verified_release(state, dest, secrets_dest, fp, requested=None):
+    if not isinstance(state, dict):
+        return False
+    release = state.get("release")
+    if (state.get("verification_schema") != 1 or state.get("fingerprint") != fp
+            or not isinstance(release, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:-\d+)?", release)
+            or (requested and requested != release)):
+        return False
+    paths = _release_paths(dest, secrets_dest, release)
+    wants_template = (HUB / "docs" / "TEMPLATE.md").is_file()
+    expected = ["full"] + (["template"] if wants_template else [])
+    recorded = state.get("archive_sha256")
+    private_sha = state.get("private_archive_sha256")
+    if not isinstance(recorded, dict) or set(recorded) != set(expected):
+        return False
+    if bool(state.get("template")) != wants_template:
+        return False
+    if not isinstance(private_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", private_sha):
+        return False
+    try:
+        trusted_paths = [paths[key] for key in [*expected, "sums", "secret"]]
+        if any(not p.is_file() or p.resolve() != p for p in trusted_paths):
+            return False
+        if any(sha256(paths[key]) != recorded[key] for key in expected):
+            return False
+        expected_sums = [f"AI-Hub release {release}. Verify: Get-FileHash <file> -Algorithm SHA256",
+                         *(f"{recorded[key]}  {paths[key].name}" for key in expected)]
+        if paths["sums"].read_text(encoding="utf-8-sig").splitlines() != expected_sums:
+            return False
+        return sha256(paths["secret"]) == private_sha and _secret_matches(paths["secret"])
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile):
+        return False
+
+
+def next_release(dest, base_date, secrets_dest=None):
+    secrets_dest = secrets_dest or dest
+    release = base_date
     i = 2
-    while any(n.startswith("AI-Hub-full-%s-%d.zip" % (base_date, i)) for n in taken):
+    while any(os.path.lexists(p) for p in _release_paths(dest, secrets_dest, release).values()):
+        release = f"{base_date}-{i}"
         i += 1
-    return "%s-%d" % (base_date, i)
+    return release
 
 
 def release_prune(dest, keep, quiet=False):
@@ -464,13 +543,14 @@ def build(args, quiet=False):
         emit("dry-run: архивы не пишутся", quiet)
         return 0
 
-    if not args.force and state.get("fingerprint") == fp and (dest / (
-            "AI-Hub-full-%s.zip" % state.get("release", ""))).exists():
+    if not args.force and verified_release(state, dest, secrets_dest, fp, args.release):
         emit("SKIP: содержимое не изменилось (выпуск %s)" % state.get("release"), quiet)
         log_line("SKIP release=%s" % state.get("release"))
         return 0
 
-    release = args.release or next_release(dest, base_date)
+    release = args.release or next_release(dest, base_date, secrets_dest)
+    if any(os.path.lexists(p) for p in _release_paths(dest, secrets_dest, release).values()):
+        raise RuntimeError("Выпуск с таким номером уже существует; выберите новый номер")
     stage = staging_dir(args.stage)
     try:
         return _publish(args, quiet, stage, dest, secrets_dest, release, entries, stats, fp,
@@ -508,6 +588,8 @@ def export_template(stage, release, quiet=False):
 
 def _publish(args, quiet, stage, dest, secrets_dest, release, entries, stats, fp, total_bytes):
     emit("выпуск %s\nstage   %s\ndest    %s" % (release, stage, dest), quiet)
+    secret_srcs = _secret_entries()
+    initial_secret_fp = fingerprint(secret_srcs)
     values = secret_values()
     emit("значений секретов под лик-скан: %d" % len(values), quiet)
 
@@ -525,16 +607,13 @@ def _publish(args, quiet, stage, dest, secrets_dest, release, entries, stats, fp
     tpl = export_template(stage, release, quiet)
 
     # секреты остаются локально: они нужны для полного восстановления
-    secret_srcs = [(HUB / ".env", "hub-env-dotenv"),
-                   (HUB / "storage" / ".token_salt", "hub-storage.token_salt")]
     sec = stage / ("secrets-%s.zip" % release)
     secret_readme = stage / "README-SECRETS.txt"
     secret_readme.write_text(
         "AI-Hub - секреты продукта для переноса.\n"
         "НЕ В ОБЛАКО, только доверенный канал.\n"
         "Куда класть - см. README-RESTORE.md в полном архиве.\n", encoding="utf-8")
-    n_sec = build_zip(sec, [(p, arc) for p, arc in secret_srcs if p.exists()]
-                      + [(secret_readme, "README-SECRETS.txt")])
+    build_zip(sec, secret_srcs + [(secret_readme, "README-SECRETS.txt")])
 
     emit("\n== проверка ==", quiet)
     artifacts = [("full", full)] + ([("template", tpl)] if tpl else [])
@@ -554,6 +633,10 @@ def _publish(args, quiet, stage, dest, secrets_dest, release, entries, stats, fp
         failed |= bool(path_leaks or content_leaks)
     if failed:
         raise RuntimeError("лик-проверка не пройдена — архивы не скопированы")
+    if (fingerprint(entries) != fp or fingerprint(_secret_entries()) != initial_secret_fp
+            or not _secret_matches(sec)):
+        raise RuntimeError("Входные файлы изменились во время сборки; повторите выпуск")
+    secret_sha = sha256(sec)
 
     dest.mkdir(parents=True, exist_ok=True)
     sums = []
@@ -569,9 +652,14 @@ def _publish(args, quiet, stage, dest, secrets_dest, release, entries, stats, fp
 
     secrets_dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(sec, secrets_dest / sec.name)
+    if sha256(secrets_dest / sec.name) != secret_sha:
+        raise RuntimeError("Контрольная сумма локального архива секретов не совпала")
 
     removed = release_prune(dest, args.keep, quiet)
     write_json(STATE_FILE, {"release": release, "fingerprint": fp,
+                            "verification_schema": 1,
+                            "archive_sha256": {key: row["sha256"] for key, row in report.items()},
+                            "private_archive_sha256": secret_sha,
                             "created": now_local().isoformat(timespec="seconds"),
                             "files": len(entries), "bytes": total_bytes,
                             "zip": full.name, "zip_bytes": full.stat().st_size,

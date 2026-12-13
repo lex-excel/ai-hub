@@ -64,12 +64,18 @@ class WorkerTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, self.brief_exit, json.dumps(self.brief), "")
         if script == "hub.py":
             self.assertEqual(args[:2], ["task", "status"])
-            task_id, status, ref_flag, reference, note_flag, _ = args[2:]
-            self.assertEqual((ref_flag, note_flag), ("--ref", "--note"))
+            task_id, status, ref_flag, reference, note_flag, _, expect_flag, expected, attempt_flag, attempt = args[2:]
+            self.assertEqual((ref_flag, note_flag, expect_flag, attempt_flag),
+                             ("--ref", "--note", "--expect-status", "--worker-attempt"))
             path = self.tasks / f"{task_id}-test.md"
             meta, body = worker.hubio.read_card(path)
             self.assertEqual(reference, worker.hub.task_ref(meta, body))
+            self.assertEqual(meta["status"], expected)
             self.assertIn(status, worker.hub.TRANSITIONS[meta["status"]])
+            if status == "RUNNING":
+                meta["worker_attempt"] = attempt
+            else:
+                self.assertEqual(meta.pop("worker_attempt"), attempt)
             meta["status"] = status
             worker.hubio.write_card(path, meta, body)
             return subprocess.CompletedProcess(command, 0, "", "")
@@ -114,6 +120,93 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(len(self.commands), 4)
         self.assertEqual([task["id"] for task in self.saved()["waiting"]], ["T-0007"])
 
+    def test_card_conflict_keeps_owner_pause_and_does_not_restart(self):
+        path = self.card(1)
+
+        def pause(task, launch, active):
+            meta, body = worker.hubio.read_card(path)
+            meta["status"] = "WAITING_APPROVAL"
+            worker.hubio.write_card(path, meta, body + "Owner pause.\n")
+            return {"ok": False, "card_conflict": True, "error": "Conflict"}
+
+        with patch.object(worker, "delegate_once", side_effect=pause) as launch:
+            self.assertEqual(self.invoke("once")[0], 2)
+            self.assertEqual(self.saved()["last"]["status"], "CONFLICT")
+            self.assertEqual(self.invoke("once")[0], 0)
+            launch.assert_called_once()
+        meta, body = worker.hubio.read_card(path)
+        self.assertEqual(meta["status"], "WAITING_APPROVAL")
+        self.assertIn("Owner pause.", body)
+
+    def test_failed_claim_does_not_recover_another_sessions_run(self):
+        path = self.card(1)
+
+        def race(*args, **kwargs):
+            meta, body = worker.hubio.read_card(path)
+            meta["status"] = "RUNNING"
+            worker.hubio.write_card(path, meta, body + "Started by owner.\n")
+            raise worker.WorkerError("expected QUEUED")
+
+        with patch.object(worker, "set_status", side_effect=race):
+            self.assertEqual(self.invoke("once")[0], 1)
+        self.assertIsNotNone(self.saved()["active"])
+        with patch.object(worker, "set_status") as transition, patch.object(worker, "delegate_once") as launch:
+            self.assertEqual(self.invoke("once")[0], 0)
+            transition.assert_not_called()
+            launch.assert_not_called()
+        meta, body = worker.hubio.read_card(path)
+        self.assertEqual(meta["status"], "RUNNING")
+        self.assertIn("Started by owner.", body)
+        self.assertIsNone(self.saved()["active"])
+
+    def test_individual_refusal_does_not_delay_next_ready_card(self):
+        first = self.card(1, created="2026-12-07T11:00:00Z")
+        second = self.card(2)
+        with patch.object(worker, "preflight", side_effect=[
+                (None, "Нет допуска только у A"), (self.brief["launch"], "")]) as check:
+            self.assertEqual(self.invoke("once")[0], 0)
+            self.assertEqual([call.args[0]["id"] for call in check.call_args_list], ["T-0001", "T-0002"])
+        self.assertEqual(worker.hubio.read_card(first)[0]["status"], "QUEUED")
+        self.assertEqual(worker.hubio.read_card(second)[0]["status"], "REVIEW")
+        self.assertEqual(self.saved()["last"]["task"], "T-0002")
+        self.assertEqual(self.saved()["waiting"][0]["reason"], "Нет допуска только у A")
+        self.assertIn("Нет допуска только у A", self.invoke("status")[1])
+
+    def test_saved_refusal_does_not_survive_scope_change(self):
+        path = self.card(1)
+        with patch.object(worker, "preflight", return_value=(None, "Old refusal")):
+            self.assertEqual(self.invoke("once")[0], 0)
+        self.assertIn("Причина ожидания: Old refusal", self.invoke("status")[1])
+        meta, body = worker.hubio.read_card(path)
+        body += "Changed scope.\n"
+        meta["approved_scope"] = worker.hub.scope_digest(meta, body)
+        worker.hubio.write_card(path, meta, body)
+        data = json.loads(self.invoke("status", "--json")[1])
+        self.assertNotIn("reason", data["waiting"][0])
+
+    def test_global_refusal_does_not_launch_any_card(self):
+        self.card(1)
+        self.card(2)
+        with patch.object(worker, "preflight", return_value=(None, "Нет свежей квоты")), \
+                patch.object(worker, "delegate_once") as launch:
+            self.assertEqual(self.invoke("once")[0], 0)
+            launch.assert_not_called()
+        self.assertEqual([row["reason"] for row in self.saved()["waiting"]], ["Нет свежей квоты"] * 2)
+        self.assertEqual(self.saved()["last"]["status"], "QUEUED")
+
+    def test_graph_is_not_sent_as_whole_card(self):
+        path = self.card(1, created="2026-12-07T11:00:00Z")
+        self.card(2)
+        meta, body = worker.hubio.read_card(path)
+        body += "\n## Подзадачи\n[]\n"
+        meta["approved_scope"] = worker.hub.scope_digest(meta, body)
+        worker.hubio.write_card(path, meta, body)
+        self.assertEqual(self.invoke("once")[0], 0)
+        self.assertEqual(self.saved()["last"]["task"], "T-0002")
+        self.assertIn("Многоэтапная задача", self.saved()["waiting"][0]["reason"])
+        self.assertEqual(self.commands[0][1][1], "T-0002")
+        self.assertEqual(worker.hubio.read_card(path)[0]["status"], "QUEUED")
+
     def test_preflight_refusal_keeps_card_queued(self):
         path = self.card(1)
         original = path.read_bytes()
@@ -136,7 +229,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.invoke("once")[0], 0)
         self.assertEqual(worker.hubio.read_card(path)[0]["status"], "REVIEW")
         self.assertEqual(self.commands[-1][1][3], "REVIEW")
-        self.assertIn(str(Path("artifacts/Codex run") / "run.json"), self.commands[-1][1][-1])
+        self.assertIn(str(Path("artifacts/Codex run") / "run.json"), self.commands[-1][1][7])
         last = self.saved()["last"]
         self.assertEqual(last["run_dir"], "artifacts/Codex run")
         self.assertEqual(self.invoke("once")[0], 0)
@@ -162,7 +255,7 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(self.invoke("once")[0], 2)
                 self.assertEqual(worker.hubio.read_card(path)[0]["status"], "BLOCKED")
                 self.assertEqual(self.saved()["last"]["status"], "BLOCKED")
-                self.assertIn(result.get("error", f"exit={result.get('exit')}"), self.commands[-1][1][-1])
+                self.assertIn(result.get("error", f"exit={result.get('exit')}"), self.commands[-1][1][7])
                 self.assertEqual([script for script, _ in self.commands].count("delegate.py"), 1)
 
     def test_infrastructure_error_blocks_without_retry(self):

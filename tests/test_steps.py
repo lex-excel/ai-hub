@@ -28,7 +28,7 @@ class Steps(unittest.TestCase):
             self.assertEqual(steps.state(parts, proofs, root)["review"], "перепроверить")
             f.write_text("b", encoding="utf-8")
             self.assertEqual(steps.state(parts, proofs, root), {"main": "перепроверить", "review": "ожидает"})
-            self.assertEqual(steps.state(parts, {}, root, ["main"])["main"], "остановлено")
+            self.assertEqual(steps.state(parts, {}, root, {"main": steps.CONFIRMED_FAILURE})["main"], "остановлено")
 
     def test_completion(self):
         from unittest.mock import patch
@@ -76,7 +76,7 @@ class Steps(unittest.TestCase):
               patch.object(steps, "checkpoint"),
               patch.object(steps.dispatch, "build_brief", return_value=dict(ready=True, selected_route="standard")),
               patch.object(steps.delegate, "build_plan", return_value={"scope": scope}),
-              patch.object(steps.delegate, "execute", return_value={"ok": False}) as execute):
+              patch.object(steps.delegate, "execute", return_value={"ok": False, "executed": True, "exit": 2}) as execute):
             root = Path(d)
             def attempt():
                 return steps.operate(args, meta, self.body, scope, root, parts, root,
@@ -89,6 +89,54 @@ class Steps(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 attempt()
             self.assertEqual(execute.call_count, 2)
+
+    def test_success_and_unknown_are_never_retried(self):
+        from argparse import Namespace
+        from subprocess import TimeoutExpired
+        from unittest.mock import patch
+        args = Namespace(task="T-9000", run="main", retry=None, reason="проверка", verify=None)
+        meta = dict(id=args.task, status="RUNNING", type="plan", level="L1")
+        scope = steps.hub.scope_digest(meta, self.body)
+        parts = steps.graph(self.body, "plan")
+        cases = [
+            ({"ok": True}, None, steps.WAIT_REVIEW),
+            ({"ok": False, "executed": True, "exit": None}, None, steps.RECONCILE),
+            ({"ok": False, "executed": True, "exit": 1, "card_conflict": True}, None, steps.RECONCILE),
+            (None, TimeoutExpired("fixture", 1), steps.RECONCILE),
+        ]
+        for result, error, expected in cases:
+            with (self.subTest(result=result, error=error), tempfile.TemporaryDirectory() as d,
+                  patch.object(steps, "checkpoint"),
+                  patch.object(steps.dispatch, "build_brief", return_value=dict(ready=True, selected_route="standard")),
+                  patch.object(steps.delegate, "build_plan", return_value={"scope": scope}),
+                  patch.object(steps.delegate, "execute", return_value=result, side_effect=error) as execute):
+                root = Path(d)
+                def attempt():
+                    return steps.operate(args, meta, self.body, scope, root, parts, root,
+                                         *steps.load_steps(parts, scope, root))
+                args.retry = None
+                if error is None:
+                    attempt()
+                else:
+                    with self.assertRaises(TimeoutExpired):
+                        attempt()
+                _, proofs, runs = steps.load_steps(parts, scope, root)
+                self.assertEqual(steps.state(parts, proofs, root, runs)["main"], expected)
+                args.retry = "main"
+                with self.assertRaisesRegex(ValueError, "повтор не разрешён"):
+                    attempt()
+                self.assertEqual(execute.call_count, 1)
+
+    def test_retry_marker_beats_older_completed_attempt(self):
+        parts = steps.graph(self.body, "plan")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "started-scope-main-retry").touch()
+            file = root / "step-scope-main.json"
+            file.write_text(json.dumps({"run": steps.CONFIRMED_FAILURE, "attempt": "run"}), encoding="utf-8")
+            self.assertEqual(steps.load_steps(parts, "scope", root)[2]["main"], steps.RECONCILE)
+            file.write_text(json.dumps({"run": steps.WAIT_REVIEW, "attempt": "retry"}), encoding="utf-8")
+            self.assertEqual(steps.load_steps(parts, "scope", root)[2]["main"], steps.WAIT_REVIEW)
 
     def test_paths(self):
         for name in ["../file", "C:/file", "storage/file", "STORAGE/file", "x/.ENV", ".env", "/file", "a/../file"]:

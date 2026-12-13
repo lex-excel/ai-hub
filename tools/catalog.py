@@ -235,6 +235,19 @@ def _fresh(model: dict, today: date, days: int) -> tuple[bool, str]:
     return True, ""
 
 
+def _rank_allowed(allowed):
+    known_costs = [row["cost_index"] for row in allowed if row["cost_index"] is not None]
+    max_cost = max(known_costs) if known_costs else 0.0
+    for row in allowed:
+        cost = row["cost_index"]
+        cheapness = 0.0 if cost is None else (1 - cost / max_cost if max_cost > 0 else 1.0)
+        row["score"] = round(row["quality"] * 3 + cheapness, 2)
+    allowed.sort(key=lambda row: (-row["score"],
+                                  row["cost_index"] is None,
+                                  row["cost_index"] if row["cost_index"] is not None else 0.0,
+                                  row["id"]))
+
+
 def choose(task_type: str, level: str, *, route: str | None = None,
            weight: str | None = None,
            catalog: dict | None = None, prices: dict | None = None,
@@ -316,14 +329,8 @@ def choose(task_type: str, level: str, *, route: str | None = None,
         })
 
     allowed = [row for row in rows if row["allow"]]
-    known_costs = [row["cost_index"] for row in allowed if row["cost_index"] is not None]
-    max_cost = max(known_costs) if known_costs else 0.0
-    for row in allowed:
-        cost = row["cost_index"]
-        cheapness = 1 - (cost / max_cost) if cost is not None and max_cost > 0 else 1.0
-        row["score"] = round(row["quality"] * 3 + cheapness, 2)
+    _rank_allowed(allowed)
     if allowed:
-        allowed.sort(key=lambda row: (-row["score"], row["cost_index"] or 0, row["id"]))
         chosen = allowed[0]
         result.update(selected=chosen["id"], fresh=bool(chosen["fresh"]))
         details = [f"класс {class_id}"]
@@ -340,6 +347,8 @@ def choose(task_type: str, level: str, *, route: str | None = None,
             details.append("бесплатный тир")
         elif chosen["cost_index"] is not None:
             details.append(f"API ~{chosen['cost_index']:.2f} USD за 1 млн токенов")
+        else:
+            details.append("тариф неизвестен; бонуса дешевизны нет")
         details.append(f"усилие reasoning {result['effort']}")
         details.append(f"карточка свежая ({cat['models'][chosen['id']].get('checked_at')})")
         if len(allowed) > 1:

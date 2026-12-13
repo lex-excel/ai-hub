@@ -134,9 +134,11 @@ def preflight(task):
     return launch, ""
 
 
-def set_status(task_id, reference, status, note):
+def set_status(task_id, reference, status, note, attempt):
+    previous = "QUEUED" if status == "RUNNING" else "RUNNING"
     result = run_cli("hub.py", "task", "status", task_id, status,
-                     "--ref", reference, "--note", " ".join(note.split()))
+                     "--ref", reference, "--note", " ".join(note.split()),
+                     "--expect-status", previous, "--worker-attempt", attempt)
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip() or f"код {result.returncode}"
         raise WorkerError(f"{task_id}: переход в {status} отклонён: {detail}")
@@ -162,9 +164,54 @@ def outcome(task, status, run_dir=None, error=None):
             "at": timestamp()}
 
 
-def snapshot(waiting, last, locked, active=None):
-    return {"version": 1, "updated_at": timestamp(), "waiting": [task for task, _ in waiting],
+def snapshot(waiting, last, locked, active=None, reasons=None):
+    reasons = reasons or {}
+    rows = []
+    for task, reference in waiting:
+        key = (task["id"], reference)
+        row = dict(task)
+        if key in reasons:
+            row["reason"] = reasons[key]
+            row["reason_ref"] = reference
+        rows.append(row)
+    return {"version": 1, "updated_at": timestamp(), "waiting": rows,
             "last": last, "lock": locked, "active": active}
+
+
+def graph_blocker(task, reference):
+    task_id = task["id"]
+    try:
+        meta, body = hub.read_task(hub.get_task_path(task_id))
+    except (FileNotFoundError, SystemExit):
+        return "Карточка больше не найдена"
+    if hub.task_ref(meta, body) != reference:
+        return "Карточка изменилась"
+    scope = hub.scope_digest(meta, body)
+    if hub.stages_required(body, scope, hub.HUB / "artifacts" / task_id):
+        return "Многоэтапная задача: следующий шаг выбирает Кондуктор через tools/steps.py"
+    return ""
+
+
+def choose_waiting(waiting, reasons, run):
+    for task, reference in waiting:
+        run["task"] = task["id"]
+        key = (task["id"], reference)
+        reason = graph_blocker(task, reference)
+        launch = None
+        if not reason:
+            launch, reason = preflight(task)
+            if launch is None and not reason:
+                reason = "Бриф не вернул разрешение запуска"
+        if not reason:
+            reason = graph_blocker(task, reference)
+        if not reason and (task, reference) not in eligible_tasks():
+            reason = "Карточка изменилась после preflight"
+        if reason:
+            reasons[key] = reason
+            print(f"{task['id']} не запущена: {reason}")
+            continue
+        return task, reference, launch
+    return None
 
 
 def recover(active):
@@ -173,7 +220,8 @@ def recover(active):
         meta, body = hub.read_task(hub.get_task_path(task_id))
     except (FileNotFoundError, SystemExit):
         return None
-    if meta.get("status") != "RUNNING" or hub.task_ref(meta, body) != active["ref"]:
+    if (meta.get("status") != "RUNNING" or hub.task_ref(meta, body) != active["ref"]
+            or meta.get("worker_attempt") != active.get("attempt") or not active.get("attempt")):
         return None
     for path in (hub.HUB / "artifacts" / task_id).glob("*/run.json"):
         result = hubio.read_json_or(path)
@@ -182,10 +230,10 @@ def recover(active):
                 and result.get("route") == "standard" and result.get("worker") == "codex"
                 and result.get("executed") is True and result.get("ok") is True
                 and type(result.get("exit")) is int and result["exit"] == 0):
-            set_status(task_id, active["ref"], "REVIEW", f"Восстановлен результат Codex: {path}")
+            set_status(task_id, active["ref"], "REVIEW", f"Восстановлен результат Codex: {path}", active["attempt"])
             return outcome(task_id, "REVIEW", str(path.parent))
     reason = "Исход прерванного запуска неизвестен. Сверьте последствия перед новым запуском."
-    set_status(task_id, active["ref"], "BLOCKED", reason)
+    set_status(task_id, active["ref"], "BLOCKED", reason, active["attempt"])
     return outcome(task_id, "BLOCKED", error=reason)
 
 
@@ -222,6 +270,7 @@ def process_once(queue_path, lock_path, run):
         active = saved.get("active")
         current = None
         waiting = []
+        reasons = {}
         task_id = run_dir = None
         exit_code = 0
         try:
@@ -236,32 +285,34 @@ def process_once(queue_path, lock_path, run):
             if not waiting:
                 print("Очередь Codex пуста")
             else:
-                task, reference = waiting[0]
-                task_id = task["id"]
-                run["task"] = task_id
-                launch, reason = preflight(task)
-                if reason:
-                    current = outcome(task_id, "QUEUED", error=reason)
-                    print(f"{task_id} остаётся в очереди: {reason}")
-                elif (task, reference) not in eligible_tasks():
-                    current = outcome(task_id, "SKIPPED", error="Карточка изменилась после preflight")
-                    print(f"{task_id}: {current['error']}")
+                selection = choose_waiting(waiting, reasons, run)
+                if selection is None:
+                    first, first_ref = waiting[0]
+                    task_id = first["id"]
+                    current = outcome(task_id, "QUEUED", error=reasons[(task_id, first_ref)])
                 else:
+                    task, reference, launch = selection
+                    task_id = task["id"]
+                    run["task"] = task_id
                     active = {"task": task_id, "ref": reference, "attempt": uuid.uuid4().hex}
-                    hubio.write_json_atomic(queue_path, snapshot(waiting, last, locked=True, active=active))
-                    set_status(task_id, reference, "RUNNING", "Запуск фонового worker Codex")
+                    hubio.write_json_atomic(queue_path, snapshot(waiting, last, locked=True, active=active, reasons=reasons))
+                    set_status(task_id, reference, "RUNNING", "Запуск фонового worker Codex", active["attempt"])
 
                     result = delegate_once(task, launch, active)
                     run_dir = result.get("run_dir")
-                    if result.get("executed") is True and result.get("ok") is True and result.get("exit") == 0:
+                    if result.get("card_conflict"):
+                        reason = result.get("error") or "Карточку изменили во время прогона. Сверьте состояние."
+                        current = outcome(task_id, "CONFLICT", run_dir, reason)
+                        exit_code = 2
+                    elif result.get("executed") is True and result.get("ok") is True and result.get("exit") == 0:
                         note = f"Прогон Codex: {Path(run_dir) / 'run.json'}" if run_dir else "Прогон Codex завершён"
-                        set_status(task_id, reference, "REVIEW", note)
+                        set_status(task_id, reference, "REVIEW", note, active["attempt"])
                         current = outcome(task_id, "REVIEW", run_dir)
                     else:
                         reason = result.get("error") or f"Codex отказал (exit={result.get('exit')})"
                         if result.get("suspicious") and not result.get("error"):
                             reason = "delegate.py пометил вывод Codex как подозрительный"
-                        set_status(task_id, reference, "BLOCKED", reason)
+                        set_status(task_id, reference, "BLOCKED", reason, active["attempt"])
                         current = outcome(task_id, "BLOCKED", run_dir, reason)
                         exit_code = 2
                     active = None
@@ -269,19 +320,28 @@ def process_once(queue_path, lock_path, run):
                           (f": {current['error']}" if current["error"] else ""))
             waiting = eligible_tasks()
         except (WorkerError, OSError, ValueError, subprocess.SubprocessError) as error:
-            current = outcome(task_id, "ERROR", run_dir, str(error))
+            current = outcome(task_id or run["task"], "ERROR", run_dir, str(error))
             print(f"Ошибка worker: {error}", file=sys.stderr)
             exit_code = 1
         if current:
             run.update(current)
-        hubio.write_json_atomic(queue_path, snapshot(waiting, current or last, locked=False, active=active))
+        hubio.write_json_atomic(queue_path, snapshot(waiting, current or last, locked=False, active=active, reasons=reasons))
         return exit_code
 
 
 def show_status(queue_path, lock_path, as_json):
     saved = hubio.read_json_or(queue_path) or {}
-    current = snapshot(eligible_tasks(), saved.get("last"), lock_is_fresh(lock_stat(lock_path)),
-                       active=saved.get("active"))
+    waiting = eligible_tasks()
+    cached = saved.get("waiting") or []
+    saved_reasons = {(row["id"], row.get("reason_ref")): row["reason"] for row in cached
+                     if isinstance(row, dict) and "id" in row and row.get("reason")}
+    reasons = {}
+    for task, ref in waiting:
+        reason = graph_blocker(task, ref) or saved_reasons.get((task["id"], ref))
+        if reason:
+            reasons[(task["id"], ref)] = reason
+    current = snapshot(waiting, saved.get("last"), lock_is_fresh(lock_stat(lock_path)),
+                       active=saved.get("active"), reasons=reasons)
     current["updated_at"] = saved.get("updated_at")
     if as_json:
         print(json.dumps(current, ensure_ascii=False, indent=2))
@@ -289,6 +349,8 @@ def show_status(queue_path, lock_path, as_json):
     print("ЗАДАЧА  ТИП          УРОВЕНЬ  СОЗДАНА                 НАЗВАНИЕ")
     for task in current["waiting"]:
         print("{id:7} {type:12} {level:8} {created:23} {title}".format(**task))
+        if task.get("reason"):
+            print(f"       Причина ожидания: {task['reason']}")
     if not current["waiting"]:
         print("Очередь Codex пуста")
     print(f"Блокировка: {'активна' if current['lock'] else 'свободна'}")

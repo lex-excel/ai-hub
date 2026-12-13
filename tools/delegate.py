@@ -197,7 +197,7 @@ def _card_paths(root: Path):
 
 
 def snapshot_cards(root: Path) -> dict[str, bytes]:
-    """Снимок для восстановления текущей карточки и предупреждений о прочих."""
+    """Снимок для обнаружения изменений текущей и прочих карточек."""
     cards = {}
     for path in _card_paths(root):
         try:
@@ -208,24 +208,16 @@ def snapshot_cards(root: Path) -> dict[str, bytes]:
     return cards
 
 
-def restore_cards(before: dict[str, bytes], root: Path, task_id: str) -> list[str]:
-    """Восстановить карточку текущей задачи из снимка, включая удалённую."""
+def current_card_changes(before: dict[str, bytes], after: dict[str, bytes],
+                         task_id: str) -> list[str]:
+    """Обнаружить изменения без перезаписи карточки или попытки угадать их автора."""
     changed = []
-    for rel, original in before.items():
+    for rel in before.keys() | after.keys():
         card = Path(rel)
-        if card.parent != Path("tasks") or card.suffix != ".md":
-            continue
-        if card.stem != task_id and not card.stem.startswith(f"{task_id}-"):
-            continue
-        path = root / rel
-        try:
-            current = path.read_bytes()
-        except FileNotFoundError:
-            current = None
-        if current != original:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(original)
-            changed.append(rel)
+        if card.parent == Path("tasks") and card.suffix == ".md" and (
+                card.stem == task_id or card.stem.startswith(f"{task_id}-")):
+            if before.get(rel) != after.get(rel):
+                changed.append(rel)
     return sorted(changed)
 
 
@@ -479,6 +471,12 @@ def execute(plan: dict, *, execute: bool = False) -> dict:
     if (meta.get("status") not in ("QUEUED", "RUNNING")
             or meta.get("approved_scope") != scope or plan.get("scope") != scope):
         raise DelegateError("запуск требует согласованной карточки в QUEUED или RUNNING")
+    import dispatch
+    if dispatch.scope_conflict(body, plan.get("type")):
+        raise DelegateError("Запуск запрещён: запрет правок расходится с типом задачи или критериями.")
+    if plan.get("worker_attempt") and (meta.get("status") != "RUNNING" or
+                                       meta.get("worker_attempt") != plan["worker_attempt"]):
+        raise DelegateError("Карточка больше не принадлежит этой попытке worker.")
     route = plan.get("route")
     if ("card_route" in plan and plan["card_route"] != {key: meta.get(key) for key in ("type", "weight")}
             or meta.get("weight") and meta["weight"] != plan.get("weight")):
@@ -609,12 +607,14 @@ def summarize_stdout(path: Path) -> dict:
 def _note_card(plan: dict, result: dict) -> None:
     """Строка о прогоне в «Историю» карточки; статус не меняет (I-0020)."""
     try:
-        meta, body = hub.read_task(hub.get_task_path(plan["task"]))
-        reference = hub.task_ref(meta, body)
-        violation = result.get("card_violation")
-        note = (f"прогон {plan['route']}: каталог {result.get('run_dir', '')}, "
-                f"exit {result.get('exit')}, card_violation {'да' if violation else 'нет'}")
-        hub._mutate(plan["task"], "прогон", reference=reference, note=note)
+        with hub.task_write_lock():
+            meta, body = hub.read_task(hub.get_task_path(plan["task"]))
+            reference = hub.task_ref(meta, body)
+            if plan.get("scope") and hub.scope_digest(meta, body) != plan["scope"]:
+                raise DelegateError("После запуска постановка изменилась; запись оставлена в run.json")
+            note = (f"прогон {plan['route']}: каталог {result.get('run_dir', '')}, "
+                    f"exit {result.get('exit')}")
+            hub._mutate(plan["task"], "прогон", reference=reference, note=note)
     except (SystemExit, OSError, Exception) as error:  # noqa: BLE001 — прогон уже состоялся
         result.setdefault("note_card_error", str(error))
 
@@ -689,16 +689,13 @@ def _execute(plan: dict) -> dict:
     finally:
         result["duration_sec"] = round(time.perf_counter() - started, 1)
         try:
-            violation = restore_cards(cards_before, HUB, plan["task"])
-        except OSError as error:
-            reason = f"не удалось восстановить карточку {plan['task']}: {error}"
-            result["error"] = f"{result['error']}; {reason}" if result.get("error") else reason
-            result["ok"] = False
-        try:
             cards_after = snapshot_cards(HUB)
         except OSError as error:
             result["card_warnings"] = [f"не удалось проверить изменения карточек: {error}"]
+            result["card_conflict"] = True
+            result["ok"] = False
         else:
+            violation = current_card_changes(cards_before, cards_after, plan["task"])
             other_changes = sorted(
                 rel for rel in (cards_before.keys() | cards_after.keys()) - set(violation)
                 if cards_before.get(rel) != cards_after.get(rel)
@@ -712,8 +709,9 @@ def _execute(plan: dict) -> dict:
         result["ok"] = False
     if violation:
         result["card_violation"] = violation
+        result["card_conflict"] = True
         result["ok"] = False
-        reason = ("карточки текущей задачи изменены во время прогона (восстановлены): "
+        reason = ("карточка изменилась во время прогона; изменения сохранены, нужна сверка: "
                   + ", ".join(violation[:10]))
         result["error"] = f"{result['error']}; {reason}" if result.get("error") else reason
     if reservation:
@@ -738,7 +736,7 @@ def _execute(plan: dict) -> dict:
                 accounting["error"] = settled["reason"]
         if accounting["status"] == "pending_reconciliation":
             accounting.setdefault("reason", "резерв сохранён до подтверждения расхода")
-    if plan.get("note_card"):
+    if plan.get("note_card") and not result.get("card_conflict"):
         _note_card(plan, result)
     hubio.write_json_atomic(run_dir / "run.json", result)
     return result

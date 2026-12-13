@@ -750,13 +750,19 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         info.recommendation && h('p', null, h('strong', null, 'Дальше'), h('br'), info.recommendation))
     }
 
+    function budgetAvailable(budget) {
+      const amount = budget && Object.prototype.hasOwnProperty.call(budget, 'available_rub')
+        ? budget.available_rub : budget?.left_rub
+      return Number.isFinite(amount) ? amount : null
+    }
+
     function PulseStrip(props) {
       const budget = props.budget || null
       const codex = props.codex || null
       const week = codex && codex.week ? codex.week : null
       const five = codex && codex.five_hour ? codex.five_hour : null
       const percent = budget && typeof budget.percent === 'number' ? budget.percent : null
-      const left = budget && typeof budget.left_rub === 'number' ? budget.left_rub : null
+      const left = budgetAvailable(budget)
       const budgetColor = percent === null ? '#8a8a8a' : percent >= 100 ? '#c0473b' : percent >= 80 ? '#c08a1e' : '#2e9e6b'
       const vpn = props.vpn || null
       const happOn = vpn && vpn.happ ? vpn.happ.listening === true : null
@@ -811,7 +817,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           label: 'бюджет',
           value: left === null ? '—' : rubAmount(left),
           color: budgetColor,
-          hint: percent === null ? 'нет данных' : `Израсходовано ${Math.round(percent)}%`,
+          hint: left === null || percent === null ? 'нет полных данных' : `Занято ${Math.round(percent)}%`,
           title: 'Остаток недельного лимита платных API по config/budget.yaml',
         },
         {
@@ -910,8 +916,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const topups = (economy && economy.topups) || []
       const warnings = (economy && economy.warnings) || []
       const cap = typeof weekly.cap === 'number' ? weekly.cap : null
-      const spent = weekly.spent_rub
-      const left = weekly.left_rub
+      const spent = weekly.observed_rub ?? weekly.spent_rub
+      const left = budgetAvailable(weekly)
       const percent = weekly.percent
       const days = weekly.days_to_zero
       const disabled = cap === 0
@@ -927,6 +933,12 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             + (daysText ? ` · при текущем темпе хватит на ${daysText}` : '')
             + (officialRates ? ' · по курсу ЦБ на дату траты' : '')
           : 'нет данных о расходе API с начала недели'
+      const budgetParts = [
+        ['занято', weekly.committed_rub],
+        ['отдельно учтено', weekly.separate_rub],
+        ['в резерве', weekly.reserved_rub],
+      ].filter(([, amount]) => Number.isFinite(amount))
+        .map(([label, amount]) => label + ' ' + rubAmount(amount)).join(' · ')
       const ratesHint = dailyRates && dailyRates.as_of
         ? (() => {
             const table = (dailyRates.days && dailyRates.days[dailyRates.as_of]) || {}
@@ -1048,7 +1060,9 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           !disabled && typeof percent === 'number'
             ? h(MoneyBar, { percent, height: 6, label: 'Бюджет недели' })
             : null,
-          h('div', { style: { fontSize: 10.5, ...muted } }, budgetHint),
+          h('div', { style: { fontSize: 10.5, ...muted } }, left === null && !disabled ? 'Доступная сумма неизвестна: нет полных свежих данных.' : budgetHint),
+          !disabled && left === null && Number.isFinite(spent) ? h('div', { style: small }, budgetHint) : null,
+          !disabled && budgetParts ? h('div', { style: small }, budgetParts) : null,
           h('div', {
             style: { fontSize: 9.5, ...muted, overflowWrap: 'anywhere' },
             title: officialRates
@@ -1071,20 +1085,11 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 
     // ------------------------------------------------------------ Codex
 
-    // Окна Codex и ZCode и очередь Codex. Платежи находятся в экономике.
+    // Окна Codex и ZCode. Причины очереди показывает сама задача.
     function CodexBlock(props) {
       const economy = props.economy
       const report = props.report
       const codex = economy && economy.control ? economy.control.codex : null
-      const queue = props.queue
-      const waiting = props.waiting || []
-      const [tab, setTab] = React.useState('windows')
-      const tabs = [
-        { key: 'windows', label: 'Окна', dot: '#7c5cff', title: 'Показать: лимиты Codex и ZCode' },
-        { key: 'queue', label: 'Очередь', count: waiting.length, dot: '#7c5cff', title: 'Показать: очередь Codex' },
-      ]
-      const current = tabs.some(item => item.key === tab) ? tab : 'windows'
-
       const windowRows = []
       let windowNote = 'нет storage/economy.json — окна Codex появятся после сборки'
       let windowBlocked = ''
@@ -1196,55 +1201,11 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         zcodePlanViews,
         zcodeRows)
 
-      const queueBody = h('div', { style: { display: 'grid', gap: 3, minWidth: 0 } },
-        queue ? h('div', { style: small }, props.updatedText
-          ? `Обновлено ${props.updatedText} · ${props.ageMinutes} мин назад`
-          : 'Время обновления неизвестно')
-          : h('div', { style: small }, 'worker ещё не запускался'),
-        props.lastRun ? h('div', { style: { display: 'grid', minWidth: 0, gap: 2 } },
-          h('div', { style: { ...small, ...props.ellipsis } },
-            'Последний: ',
-            h('strong', { style: props.lastRunColor ? { color: props.lastRunColor } : muted }, props.lastRun.status),
-            ` · ${props.lastRun.task || '—'}`,
-            props.lastRun.at ? ` · ${dateText(Date.parse(props.lastRun.at) / 1000) || props.lastRun.at}` : ''),
-          props.runError ? h('div', { style: { ...small, ...props.ellipsis } },
-            props.runError.length > 90 ? `${props.runError.slice(0, 89)}…` : props.runError) : null,
-          props.runFile ? h('div', { style: { ...small, ...props.ellipsis, fontFamily: mono }, title: props.runFile }, props.runFile) : null)
-          : null,
-        waiting.slice(0, 3).map(item => h('button', {
-          key: item.id,
-          type: 'button',
-          className: 'ahp-btn',
-          onClick: () => props.onStats(item),
-          title: `Открыть детализацию ${item.id}: ${item.title}`,
-          style: {
-            display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '0 5px',
-            minWidth: 0, fontSize: 11.5, padding: 0, textAlign: 'left',
-          },
-        },
-          h('span', { style: { ...small, fontFamily: mono } }, item.id),
-          h('span', { style: { ...props.ellipsis, flex: '1 1 65px' }, title: item.title }, item.title),
-          h('span', { style: { ...small, ...props.ellipsis } }, [item.type, item.level].filter(Boolean).join('/')))),
-        waiting.length > 3 ? h('div', { style: small }, `ещё ${waiting.length - 3}`) : null)
-
-      const right = current === 'queue'
-        ? (queue ? h('span', { style: small }, `ждут: ${waiting.length} · ${queue.lock ? 'занят' : 'свободен'}`) : null)
-        : h('span', { style: small }, 'подписки')
-      const aria = current === 'queue' ? 'Codex: очередь' : 'Codex и ZCode: лимиты'
-
       return h(PanelSection, {
+        id: props.id,
         title: 'Лимиты Codex и ZCode',
         dot: '#7c5cff',
-        right,
-      },
-        h(SwitchTabs, {
-          tabs,
-          value: current,
-          onChange: setTab,
-          ariaLabel: 'Что показать в блоке лимитов и очереди',
-        }),
-        h('div', { role: 'tabpanel', 'aria-label': aria, style: { minWidth: 0 } },
-          current === 'queue' ? queueBody : windowBody))
+      }, windowBody)
     }
 
     // ------------------------------------------------------------ модели
@@ -1409,7 +1370,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       for (const row of (spendTask && spendTask.by_api) || []) {
         if (row.model && !modelNames.includes(row.model)) modelNames.push(row.model)
       }
-      const detailTitle = 'Модели, время и деньги'
+      const detailTitle = 'Квитанция: следующий шаг, модели и расход'
         + (modelNames.length ? `\n${modelNames.join(' · ')}` : '')
       return h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 2, width: '100%' } },
         h('button', {
@@ -1429,7 +1390,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               h('span', { className: 'ahp-name', title: item.title }, item.title),
               (FINAL_STATUSES[item.status] && item.status !== 'FAILED') ? null : statusChip(item.status)),
             h('span', { style: { ...muted, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-              parts.join(' · ')))),
+              [...parts, props.queueReason].filter(Boolean).join(' · ')))),
         chip
           ? h('button', {
               type: 'button',
@@ -1443,7 +1404,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               type: 'button',
               className: 'ahp-btn',
               onClick: (event) => { event.stopPropagation(); props.onStats(item) },
-              title: 'Модели, время и деньги задачи',
+              title: detailTitle,
               'aria-label': `Детали задачи ${item.id}`,
               style: { fontSize: 12, padding: '4px 4px', flexShrink: 0, opacity: 0.55 },
             }, '▤'),
@@ -1584,6 +1545,77 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         props.hint ? h('div', { style: { fontSize: 10, ...muted, lineHeight: 1.25, overflowWrap: 'anywhere' } }, props.hint) : null)
     }
 
+    function nextTaskAction(card, queued, attention) {
+      const who = card.assignee || 'исполнитель'
+      const status = card.status
+      if (status === 'WAITING_APPROVAL') return 'Владелец: согласовать постановку'
+      if (status === 'REVIEW') return 'Владелец: принять результат или вернуть на доработку'
+      if (status === 'BLOCKED') return 'Кондуктор: разобраться с блокировкой'
+      if (status === 'FAILED') return 'Кондуктор: проверить ошибку и согласовать дальнейший шаг'
+      if (status === 'PLANNING') return 'Кондуктор: уточнить постановку'
+      if (status === 'DEFERRED') return 'Кондуктор: сверить условие возврата к задаче'
+      if (status === 'QUEUED') return queued ? 'Кондуктор / Codex worker: дождаться или устранить причину ожидания'
+        : 'Кондуктор: назначить или запустить исполнителя'
+      if (status === 'RUNNING') return who + ': продолжить работу'
+      if (status === 'COMPLETED' || status === 'CANCELLED') return 'Следующий шаг не нужен'
+      return attention?.recommendation || 'Следующий шаг не записан'
+    }
+
+    function receiptRub(value) {
+      if (value > 0 && value < 0.000001) return '< 0,000001 ₽'
+      return value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) + ' ₽'
+    }
+
+    function TaskReceipt({ card, spendTask, receipt, queued, queueUpdatedAt, lastRun, attention }) {
+      const runs = Array.isArray(receipt?.runs) ? receipt.runs : []
+      const modelFacts = [...new Set((spendTask?.by_api || []).map(row => row.model).filter(Boolean))]
+      const apiEstimates = (spendTask?.by_api || []).filter(row => row.billing === 'api')
+      const totals = spendTask?.totals || {}
+      const apiAmounts = Object.fromEntries(Object.entries(totals.money || {})
+        .filter(([, amount]) => Number.isFinite(amount) && amount > 0))
+      const hasRoundedExpense = Object.values(totals.money || {}).some(amount => amount === 0)
+      const planLabels = [...new Set((spendTask?.by_api || []).filter(row => row.billing === 'plan')
+        .map(row => row.label || row.api).filter(Boolean))]
+      const knownPlan = [totals.codex_week > 0 ? totals.codex_week + ' п.п. за неделю' : '',
+        totals.codex_5h > 0 ? totals.codex_5h + ' п.п. за 5 ч' : ''].filter(Boolean)
+      const queueWaiting = card.status === 'QUEUED' && queued
+      const lastError = ['BLOCKED', 'FAILED'].includes(card.status) ? lastRun?.error : null
+      const reason = (queueWaiting && queued.reason) || lastError || attention?.reason
+      const snapshotTime = dateText(Date.parse(queueUpdatedAt) / 1000)
+      const info = (label, value) => h('div', { style: { overflowWrap: 'anywhere', fontSize: 11.5 } },
+        h('strong', null, label + ': '), h('span', null, value))
+      return h(PanelSection, { title: 'Квитанция задачи', dot: '#3b82c4' },
+        info('Следующий шаг', nextTaskAction(card, queued, attention)),
+        reason ? info('Причина ожидания', reason) : queueWaiting ? info('Очередь Codex', 'Причина не записана') : null,
+        (queueWaiting || lastError) && snapshotTime ? info('Снимок очереди', snapshotTime) : null,
+        attention?.recommendation ? info('Что проверить', attention.recommendation) : null,
+        info('Фактическая модель', modelFacts.length ? modelFacts.join(' · ') : 'Не подтверждена журналом сессий'),
+        !runs.length ? info('Маршрут', 'Не зарегистрирован; ручной запуск может не иметь квитанции') : null,
+        !runs.length && !spendTask ? info('Расход', 'Неизвестно: нет привязанной телеметрии') : null,
+        apiEstimates.length ? info('API по журналу',
+          Object.keys(apiAmounts).length
+            ? 'Оценка по токенам и тарифам: ' + moneyMap(apiAmounts, { digits: 8 }) + ' (не надо складывать со сверенными запусками ниже)'
+            : hasRoundedExpense ? 'Округлено в журнале; нулевой расход не подтверждён'
+              : 'Расход неизвестен: оценка по тарифу недоступна') : null,
+        planLabels.length || knownPlan.length ? info('Подписка', [planLabels.join(', '),
+          knownPlan.length ? 'По журналу окон: ' + knownPlan.join(' · ') : 'Расход лимита не измерен'].filter(Boolean).join(' · ')) : null,
+        spendTask && !runs.length && !apiEstimates.length && !planLabels.length && !knownPlan.length
+          ? info('Расход', 'Неизвестно: тип оплаты не подтверждён журналом') : null,
+        runs.length ? h('div', { style: { display: 'grid', gap: 6, minWidth: 0 } },
+          runs.slice(0, 5).map(run => h('div', {
+            key: run.id, style: { borderTop: '1px solid rgba(128,128,128,.22)', paddingTop: 3, minWidth: 0 },
+          },
+            info('Запуск', [run.route || 'маршрут неизвестен', run.part_id, run.ok ? 'с результатом' : 'без успешного результата'].filter(Boolean).join(' · ')),
+            run.model ? info('Модель запуска', [run.model, run.effort].filter(Boolean).join(' · ')) : null,
+            run.why ? info('Причина выбора', run.why) : null,
+            info('Расход запуска', run.accounting === 'settled' && Number.isFinite(run.actual_rub) ?
+              'Сверено: ' + receiptRub(run.actual_rub) :
+              run.accounting === 'pending_reconciliation' ?
+                'Неизвестно, ждёт сверки' + (Number.isFinite(run.reserved_rub) ? ' · в резерве ' + receiptRub(run.reserved_rub) : '') :
+                run.worker === 'codex' ? 'Подписка; по этому запуску расход лимита отдельно не сверён' : 'Неизвестно'))),
+          runs.length > 5 || receipt.truncated ? h('div', { style: small }, 'Показаны последние 5 запусков; полная история в карточке и артефактах.') : null) : null)
+    }
+
     function TaskDetail(props) {
       const [showSessions, setShowSessions] = React.useState(false)
       const id = props.taskId
@@ -1660,6 +1692,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             statusDot(card.status), h('span', { style: muted }, card.status || '—')),
           card.project ? h('span', { style: { fontSize: 10.5, ...muted } }, card.project) : null),
         h('div', { style: { fontSize: 13.5, fontWeight: 600, lineHeight: 1.35 } }, card.title || ''),
+        h(TaskReceipt, { card, spendTask, receipt: props.receipt, queued: props.queued,
+          queueUpdatedAt: props.queueUpdatedAt, lastRun: props.lastRun, attention: props.attention }),
 
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 } },
           h(StatBox, {
@@ -1669,7 +1703,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             title: 'Время от создания до закрытия; в сессиях — сумма интервалов работы сессий',
           }),
           h(StatBox, {
-            label: 'деньги',
+            label: 'оценка расхода',
             value: moneyText,
             hint: moneyHint,
             title: moneyTitle || 'Примерная стоимость: API по курсу и израсходованная доля окна Codex',
@@ -1686,7 +1720,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               h('div', { style: sectionTitle }, 'Использованные модели'),
               modelRows.map(row => {
                 const rowRub = rubByDay(row.by_day, props.rates, props.ratesDaily, row.money)
-                const rowMoney = Object.keys(row.money || {}).length
+                const rowMoney = Object.values(row.money || {}).some(amount => amount > 0)
                   ? `${moneyMap(row.money, { digits: 3 })}${rowRub.any ? ` ${rubText(rowRub.amount)}` : ''}`
                   : ''
                 const rowCodex = row.codex_week
@@ -1715,7 +1749,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                         marginLeft: 'auto', fontFamily: mono, flexShrink: 0,
                         fontSize: 11.5, ...numberStyle,
                       },
-                    }, cost || tokens((row.tokens_in || 0) + (row.tokens_out || 0)))),
+                    }, cost || (row.tokens_in || row.tokens_out ? tokens((row.tokens_in || 0) + (row.tokens_out || 0)) : '—'))),
                   h('div', { style: { fontSize: 10.5, ...muted } },
                     `вход ${tokens((row.tokens_in || 0) + (row.cache_read || 0))}`
                     + ` · выход ${tokens(row.tokens_out || 0)}`
@@ -3987,18 +4021,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           if (versionInfo && versionInfo.url) window.open(versionInfo.url, '_blank', 'noopener')
         } catch {}
       }
-      const queueUpdatedAt = typeof queue?.updated_at === 'string' ? Date.parse(queue.updated_at) : NaN
-      const queueUpdatedText = dateText(queueUpdatedAt / 1000, { year: true })
-      const queueAgeMinutes = Math.max(0, Math.floor((Date.now() - queueUpdatedAt) / 60000))
       const waiting = Array.isArray(queue?.waiting) ? queue.waiting : []
-      const lastRun = queue?.last
-      const lastRunColor = {
-        REVIEW: STATUS_COLOR.RUNNING, BLOCKED: STATUS_COLOR.BLOCKED, ERROR: STATUS_COLOR.FAILED,
-      }[lastRun?.status]
-      const runDir = typeof lastRun?.run_dir === 'string' ? lastRun.run_dir : ''
-      const runFile = runDir ? `${runDir.replace(/[\\/]+$/, '')}${runDir.includes('\\') ? '\\' : '/'}run.json` : ''
-      const runError = String(lastRun?.error || '')
-      const queueEllipsis = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+      const waitingByTask = new Map(waiting.map(item => [item.id, item]))
       const taskSource = state.tasksData || report || {}
       const tasksSourceTime = Date.parse(taskSource.generated_at)
       const tasksSourceLabel = 'Снимок статусов: ' + (Number.isFinite(tasksSourceTime)
@@ -4416,7 +4440,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                 taskRowsToShow.length
                   ? taskRowsToShow.map(item => h('div', { key: 'task-' + item.id },
                       h(TaskRow, { item, spendTask: spendTasks[item.id], rates, perPercent, ratesDaily,
-                        onOpen: openCard, onStats: openStats }),
+                        onOpen: openCard, onStats: openStats, queueReason: item.status === 'QUEUED' ? waitingByTask.get(item.id)?.reason : null }),
                       h(TaskContext, { info: signals.details.get(item.id) })))
                   : h('div', { style: { ...muted, fontSize: 11.5, padding: '1px 0' } }, searching ? 'Совпадений нет' : taskEmptyText)),
               !searching && !runningOnly && taskTabValue === 'active' && openTotal > openTasks.length
@@ -4483,14 +4507,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                 : null),
 
             h(MoneyBlock, { id: panelId + '-budget', report, economy }),
-            h('div', { id: panelId + '-quota', style: { ...small, fontWeight: 600 } }, 'Подписки и очередь'),
-
-            h(CodexBlock, {
-              report, economy, queue, waiting,
-              updatedText: queueUpdatedText, ageMinutes: queueAgeMinutes,
-              lastRun, lastRunColor, runFile, runError, ellipsis: queueEllipsis,
-              onStats: openStats,
-            }),
+            h(CodexBlock, { id: panelId + '-quota', report, economy }),
 
             h(ModelsBlock, { economy }),
           ),
@@ -4502,6 +4519,11 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             ratesDaily,
             perPercent,
             card: cardFor(view.id),
+            receipt: state.attention?.receipts?.[view.id],
+            attention: signals.details.get(view.id),
+            queued: waitingByTask.get(view.id),
+            queueUpdatedAt: queue?.updated_at,
+            lastRun: queue?.last?.task === view.id ? queue.last : null,
             onOpenCard: openCard,
             onCopy: copyCommand,
           }),

@@ -90,7 +90,23 @@ def versions(step, proofs):
     return {d: proofs[d].get("_version") for d in step["after"]}
 
 
-def state(parts, proofs, root, failed=()):
+WAIT_REVIEW = "ожидает проверки"
+RECONCILE = "проверить запуск"
+CONFIRMED_FAILURE = "подтверждённый сбой"
+
+
+def run_state(result):
+    if result.get("card_conflict"):
+        return RECONCILE
+    if result.get("ok") is True:
+        return WAIT_REVIEW
+    if result.get("executed") is False or (type(result.get("exit")) is int and result["exit"] != 0):
+        return CONFIRMED_FAILURE
+    return RECONCILE
+
+
+def state(parts, proofs, root, runs=None):
+    runs = runs or {}
     result = {}
     for step in parts:
         key = step["id"]
@@ -106,7 +122,16 @@ def state(parts, proofs, root, failed=()):
             valid = valid and evidence.get("_parents", {}) == versions(step, proofs)
             result[key] = "принято" if valid else "перепроверить"
         else:
-            result[key] = "остановлено" if key in failed else "готово к запуску"
+            outcome = runs.get(key)
+            if outcome == WAIT_REVIEW:
+                result[key] = WAIT_REVIEW
+            elif outcome == CONFIRMED_FAILURE:
+                result[key] = "остановлено"
+            elif key in runs:
+                # Старое "ошибка" могло означать таймаут или неизвестный исход.
+                result[key] = RECONCILE
+            else:
+                result[key] = "готово к запуску"
     return result
 
 
@@ -151,13 +176,15 @@ def load_steps(parts, scope, folder):
     files_by_step = {p["id"]: folder / ("step-" + scope + "-" + p["id"] + ".json") for p in parts}
     proofs, runs = {}, {}
     for key, path in files_by_step.items():
-        if (folder / ("started-" + scope + "-" + key)).exists():
-            runs[key] = "проверить запуск"
+        marker = folder / ("started-" + scope + "-" + key)
+        retry_started = marker.with_name(marker.name + "-retry").exists()
+        if marker.exists() or retry_started:
+            runs[key] = RECONCILE
         if path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))
             if "proof" in saved:
                 proofs[key] = saved["proof"]
-            if "run" in saved:
+            if "run" in saved and (not retry_started or saved.get("attempt") == "retry"):
                 runs[key] = saved["run"]
     return files_by_step, proofs, runs
 
@@ -173,8 +200,10 @@ def check_completion(meta, body, folder):
 
 
 def checkpoint(meta, body, scope, key, action, reason=""):
-    hub._mutate(meta["id"], "заметка", reference=hub.task_ref(meta, body),
-                note=f"[steps:{scope}:{key}:{action}] " + " ".join(reason.split())[:240])
+    with hub.task_write_lock():
+        hub._mutate(meta["id"], "заметка", reference=hub.task_ref(meta, body),
+                    expected_status="RUNNING",
+                    note=f"[steps:{scope}:{key}:{action}] " + " ".join(reason.split())[:240])
 
 
 def operate(args, meta, body, scope, root, parts, folder, files_by_step, proofs, runs):
@@ -223,6 +252,10 @@ def operate(args, meta, body, scope, root, parts, folder, files_by_step, proofs,
         required = "остановлено" if args.retry else "готово к запуску"
         if args.retry and f"[steps:{scope}:{key}:retry]" in body:
             raise ValueError("Повтор уже использован. Нужно решение владельца")
+        if status[key] == WAIT_REVIEW:
+            raise ValueError("Этап уже выполнен. Примите результат через --verify; повтор не разрешён")
+        if status[key] == RECONCILE:
+            raise ValueError("Исход прогона не подтверждён. Сверьте артефакты и расход; повтор не разрешён")
         if status[key] != required or not brief["ready"] or not route:
             raise ValueError("Запуск остановлен. Проверьте зависимости и бриф")
         if delegate.ROUTES[route]["billing"] == "api" and not price:
@@ -238,10 +271,10 @@ def operate(args, meta, body, scope, root, parts, folder, files_by_step, proofs,
         checkpoint(meta, body, scope, key, action, args.reason or "")
         lock.touch(exist_ok=False)
         runs[key] = "проверить запуск"
-        hubio.write_json_atomic(file, {"run": runs[key]})
+        hubio.write_json_atomic(file, {"run": runs[key], "attempt": action})
         result = delegate.execute(plan, execute=True)
-        runs[key] = "ожидает проверки" if result["ok"] else "ошибка"
-        hubio.write_json_atomic(file, {"run": runs[key]})
+        runs[key] = run_state(result)
+        hubio.write_json_atomic(file, {"run": runs[key], "attempt": action})
         print(runs[key])
         return 0 if result["ok"] else 3
     return 0

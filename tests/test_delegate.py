@@ -421,6 +421,24 @@ class ExecuteTests(DelegateFixture):
             launch.assert_called_once_with(plan)
 
 
+    def test_direct_execution_obeys_scope_conflict_before_launch(self):
+        from dispatch import scope_conflict
+        meta = {"title": "Исправление", "status": "RUNNING", "type": "code-change", "level": "L1"}
+        body = "## Цель\nПроверить без правок.\n## Критерии готовности\n- Доклад.\n"
+        scope = delegate.hub.scope_digest(meta, body)
+        meta["approved_scope"] = scope
+        plan = {"task": "T-0001", "scope": scope, "type": "code-change"}
+        self.assertTrue(scope_conflict(body, "code-change"))
+        self.assertFalse(scope_conflict(body, "code-review"))
+        self.assertFalse(scope_conflict("## Цель\nИсправить панель.\n## Требования\nНе менять config.json.\n", "code-change"))
+        with patch.object(delegate.hub, "get_task_path"), patch.object(
+            delegate.hub, "read_task", return_value=(meta, body)
+        ), patch.object(delegate, "_execute") as launch:
+            with self.assertRaisesRegex(delegate.DelegateError, "запрет правок"):
+                delegate.execute(plan, execute=True)
+            launch.assert_not_called()
+
+
 class CardGuardTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -444,36 +462,19 @@ class CardGuardTests(unittest.TestCase):
             "artifacts": str(self.root / "artifacts"),
         }
 
-    def test_snapshot_and_restore(self):
-        (self.root / "tasks" / "T-00010.md").write_text("original", encoding="utf-8")
+    def test_card_detection_does_not_restore_deleted_or_changed_card(self):
+        other = self.root / "tasks" / "T-00010.md"
+        other.write_text("original", encoding="utf-8")
+        current = self.root / "tasks" / "T-0001.md"
         before = delegate.snapshot_cards(self.root)
-        (self.root / "tasks" / "T-0001.md").write_text("hacked", encoding="utf-8")
-        (self.root / "tasks" / "T-0002.md").write_text("new", encoding="utf-8")
-        (self.root / "tasks" / "T-00010.md").write_text("updated", encoding="utf-8")
-        (self.root / "plans").mkdir()
-        (self.root / "plans" / "P-0001.md").write_text("new", encoding="utf-8")
+        current.unlink()
+        other.write_text("updated", encoding="utf-8")
+        self.assertEqual(delegate.current_card_changes(before, delegate.snapshot_cards(self.root),
+                                                       "T-0001"), ["tasks/T-0001.md"])
+        self.assertFalse(current.exists())
+        self.assertEqual(other.read_text(encoding="utf-8"), "updated")
 
-        changed = delegate.restore_cards(before, self.root, "T-0001")
-
-        self.assertEqual(changed, ["tasks/T-0001.md"])
-        self.assertEqual((self.root / "tasks" / "T-0001.md").read_text(encoding="utf-8"),
-                         "original")
-        self.assertEqual((self.root / "tasks" / "T-0002.md").read_text(encoding="utf-8"), "new")
-        self.assertEqual((self.root / "tasks" / "T-00010.md").read_text(encoding="utf-8"),
-                         "updated")
-        self.assertEqual((self.root / "plans" / "P-0001.md").read_text(encoding="utf-8"), "new")
-
-    def test_restore_recreates_deleted_task_card(self):
-        card = self.root / "tasks" / "T-0001-example.md"
-        (self.root / "tasks" / "T-0001.md").rename(card)
-        before = delegate.snapshot_cards(self.root)
-        card.unlink()
-
-        self.assertEqual(delegate.restore_cards(before, self.root, "T-0001"),
-                         ["tasks/T-0001-example.md"])
-        self.assertEqual(card.read_text(encoding="utf-8"), "original")
-
-    def test_execute_reverts_card_edits(self):
+    def test_execute_stops_at_conflict_and_preserves_card_edits(self):
         script = ("from pathlib import Path;"
                   "Path('tasks/T-0001.md').write_text('hacked', encoding='utf-8');"
                   "Path('tasks/T-0002.md').write_text('new', encoding='utf-8');"
@@ -485,9 +486,10 @@ class CardGuardTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertFalse(result["suspicious"])
         self.assertEqual(result["card_violation"], ["tasks/T-0001.md"])
-        self.assertIn("карточки", result["error"])
+        self.assertIn("изменения сохранены", result["error"])
+        self.assertTrue(result["card_conflict"])
         self.assertEqual((self.root / "tasks" / "T-0001.md").read_text(encoding="utf-8"),
-                         "original")
+                         "hacked")
         self.assertEqual((self.root / "tasks" / "T-0002.md").read_text(encoding="utf-8"), "new")
         self.assertEqual((self.root / "plans" / "P-0001.md").read_text(encoding="utf-8"), "new")
         run = json.loads(Path(result["run_dir"], "run.json").read_text(encoding="utf-8"))

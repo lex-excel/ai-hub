@@ -1,4 +1,3 @@
-import { activeSchedule } from '../../../../shared/office-schedule';
 // Desenho do mundo por frame: camada externa -> pisos -> paredes/itens de parede -> entidades
 // ordenadas por profundidade -> luz/escuridão -> ícones. A passada em espaço de tela (texto
 // nítido) fica em overlay.ts.
@@ -1002,9 +1001,6 @@ export class Renderer {
     if (shell && ch.shellStage === 'nap' && ch.pose === 'sleep') {
       // cochilando: "zzz" flutuando acima e à direita da ampulheta (o selo "×N" fica embaixo)
       this.pushIcon(x + 10, head.y - 13, 'zzz', Math.round(Math.sin(now / 500) * 1.5), ch.alpha, 0);
-    }
-    if (activeSchedule(ch.info)) {
-      this.pushIcon(x, name ? head.y - 14 : head.y - 2, 'schedule', 0, ch.alpha, 0);
     }
     // pipoca pulando do balde de vez em quando
     if (shell && ch.pose === 'wait' && ch.held === 'popcorn' && sprite && now >= ch.popcornAt) {

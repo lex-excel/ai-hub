@@ -1,6 +1,7 @@
 // Modelo de apresentação da UI: agrupamento salas -> agentes -> subagentes, filtros, contadores e rótulos.
 // Funções puras (sem DOM), testadas em ui/model.test.ts.
 import type { AccountInfo, Activity, AgentInfo, AgentStatus, OfficeSnapshot, RoomInfo, ShellJob, TaskItem } from '../../../shared/types';
+import { isPermanentStaff } from '../world/sim/behavior';
 import { formatElapsed, normalizeSearch } from './format';
 import { tr } from '../../../shared/i18n';
 
@@ -16,12 +17,13 @@ export const STATUS_LABEL: Record<AgentStatus, string> = {
 /** Ordem de urgência (menor = mais urgente), usada para destacar quem precisa de atenção. */
 const STATUS_URGENCY: Record<AgentStatus, number> = { waiting: 0, shell: 1, working: 2, idle: 3, done: 4, offline: 5 };
 
-export function statusLabel(status: AgentStatus): string {
+export function statusLabel(status: AgentStatus, agent?: Pick<AgentInfo, 'permanent' | 'hubProfile'>): string {
+  if (status === 'offline' && agent && isPermanentStaff(agent)) return tr('Desconectado');
   return STATUS_LABEL[status];
 }
 
 /** Texto da linha de atividade quando o agente ainda não tem nenhuma (ex.: sessão recém-aberta, sem pedido). */
-export function activityFallback(agent: Pick<AgentInfo, 'status' | 'waitingFor'>): string {
+export function activityFallback(agent: Pick<AgentInfo, 'status' | 'waitingFor' | 'permanent' | 'hubProfile'>): string {
   switch (agent.status) {
     case 'working':
       return tr('Trabalhando…');
@@ -32,7 +34,7 @@ export function activityFallback(agent: Pick<AgentInfo, 'status' | 'waitingFor'>
     case 'done':
       return tr('Concluiu a tarefa');
     case 'offline':
-      return tr('Saindo do escritório');
+      return isPermanentStaff(agent) ? tr('Desconectado') : tr('Saindo do escritório');
     default:
       return tr('Aguardando instruções');
   }

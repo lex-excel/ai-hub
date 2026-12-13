@@ -61,6 +61,34 @@ class RecordTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.ledger = Path(self.tmp.name) / "learning.jsonl"
 
+    def test_same_run_updates_verdict_without_double_cost(self):
+        details = dict(model="fixture", cost=1.25, currency="USD", run_id="run-x", ledger=self.ledger)
+        learn.record("T-0001", "code-change", "fast", **details)
+        learn.record("T-0001", "code-change", "fast", accepted=True, **details)
+        learn.record("T-0001", "code-change", "fast", **details)
+        rows = learn.load_ledger(self.ledger)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["accepted"])
+        self.assertEqual(learn.aggregate(rows)[0]["cost_per_success"], 1.25)
+
+    def test_rewriting_first_run_preserves_attempt_order(self):
+        a = dict(run_id="a", cost=5, currency="USD", ledger=self.ledger)
+        b = dict(run_id="b", cost=3, currency="USD", ledger=self.ledger)
+        learn.record("T-0001", "plan", "fast", accepted=False, **a)
+        learn.record("T-0001", "plan", "fast", accepted=True, **b)
+        learn.record("T-0001", "plan", "fast", accepted=False, **a)
+        rows = learn.load_ledger(self.ledger)
+        self.assertEqual([r["run_id"] for r in rows], ["a", "b"])
+        scored = learn.aggregate(rows)[0]
+        self.assertEqual((scored["cost_per_success"], scored["first_pass_rate"], scored["avg_attempts"]), (8, 0, 2))
+
+    def test_accepting_existing_run_retains_previous_attempt_count(self):
+        opts = dict(run_id="run", cost=5, currency="USD", ledger=self.ledger)
+        learn.record("T-0001", "plan", "fast", attempts=3, **opts)
+        learn.record("T-0001", "plan", "fast", accepted=True, **opts)
+        row = learn.aggregate(learn.load_ledger(self.ledger))[0]
+        self.assertEqual((row["avg_attempts"], row["first_pass_rate"]), (3, 0))
+
     def test_record_and_load(self):
         learn.record("T-0001", "code-change", "fast", model="deepseek-flash",
                      cost=0.5, currency="USD", accepted=True, ledger=self.ledger)
@@ -68,6 +96,15 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["route"], "fast")
         self.assertTrue(entries[0]["accepted"])
+
+    def test_known_cost_of_unreviewed_run_is_not_dropped_before_final_verdict(self):
+        unknown = dict(entry("T-1", "plan", "fast", accepted=None, cost=5), run_id="attempt-1")
+        ok = dict(entry("T-1", "plan", "fast", accepted=True, cost=3), run_id="attempt-2")
+        comparable = learn.aggregate([unknown, ok])[0]
+        self.assertEqual(comparable["first_pass_rate"], 0)
+        self.assertEqual(comparable["avg_attempts"], 2)
+        self.assertEqual(comparable["cost_per_success"], 8)
+        self.assertEqual(learn.aggregate([ok, unknown]), [])
 
     def test_retry(self):
         failed = entry("T-1", "plan", "fast", False, 2)
@@ -126,6 +163,10 @@ class AdviseTests(unittest.TestCase):
                               config={"min_samples": 3})
         self.assertEqual(result["recommended"], "standard")
         self.assertIn(result["confidence"], ("medium", "high"))
+
+    def test_mixed_is_not_a_route_recommendation(self):
+        rows = [entry(f"T-{i}", "summary", "mixed") for i in range(4)]
+        self.assertIsNone(learn.advise("summary", rows, config={"min_samples": 3})["recommended"])
 
     def test_too_few_samples(self):
         result = learn.advise("code-change", [entry("T-1", "code-change", "fast")],
@@ -188,9 +229,23 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual({row["task"] for row in rows}, {"T-0001", "T-0002"})
         routes = {row["task"]: row["route"] for row in rows}
+        confirmed = next(row for row in rows if row["task"] == "T-0001")
+        self.assertIsNone(confirmed["attempts"])
+        self.assertIsNone(learn.aggregate([confirmed])[0]["first_pass_rate"])
         self.assertEqual(routes["T-0001"], "fast")
         self.assertEqual(routes["T-0002"], "standard")
         self.assertFalse(next(row for row in rows if row["task"] == "T-0002")["accepted"])
+
+    def test_sync_does_not_assign_multi_model_work_to_first_model(self):
+        report = json.loads(self.spend.read_text(encoding="utf-8"))
+        report["tasks"]["T-0001"]["list"] = [{"model": "gpt-6.2-sol"}]
+        report["tasks"]["T-0001"]["sessions"] = 2
+        self.spend.write_text(json.dumps(report), encoding="utf-8")
+        learn.sync(spend_path=self.spend, tasks_dir=self.tasks, ledger=self.ledger,
+                   config={"min_samples": 3, "routes": []})
+        row = next(r for r in learn.load_ledger(self.ledger) if r["task"] == "T-0001")
+        self.assertEqual((row["route"], row["model"], row["sessions_observed"]), ("mixed", "", 2))
+        self.assertIsNone(row["attempts"])
 
     def test_sync_does_not_guess_type(self):
         result = learn.sync(spend_path=self.spend, tasks_dir=self.tasks, ledger=self.ledger,

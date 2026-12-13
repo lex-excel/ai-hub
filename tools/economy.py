@@ -710,6 +710,7 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
     renewals: list[dict] = []
 
     # --- бюджет недели ---
+    state = None
     cap = budget_tool.load_cap(budget_config_path)
     try:
         state = budget_tool.load_state(budget_state_path, moment)
@@ -724,7 +725,8 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
         else:
             # Процент журнала резервов; фактический расход недели — в control.budget.
             budget["journal_percent"] = round(totals["used"] / cap * 100, 1)
-    except budget_tool.BudgetError as error:
+    except (budget_tool.BudgetError, ArithmeticError, TypeError, ValueError) as error:
+        state = None
         budget = {"week": None, "cap": cap, "used": None, "currency": config["currency"]}
         _warn(warnings, "budget-unreadable", "critical",
               f"журнал бюджета не читается: {error}", "проверить storage/budget.json")
@@ -929,33 +931,53 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
         "spent_rub": spent_rub,
         "spend_fresh": spend_fresh,
         "unknown_prices": unknown_prices,
-        "left_rub": None if spent_rub is None else round(cap - spent_rub, 2),
-        "percent": (None if spent_rub is None or cap <= 0
-                    else round(spent_rub / cap * 100, 1)),
+        "observed_rub": spent_rub,
+        "available_rub": None,
+        "left_rub": None,
+        "committed_rub": None,
+        "separate_rub": None,
+        "reserved_rub": None,
+        "percent": None,
         "missing_rates": missing_rates,
         "rates_source": "official" if (daily_days and week_rows
                                        and fallback_days < len(week_rows)) else "manual",
     }
-    # Прогноз: средний расход за прошедшие дни недели → сколько дней до нуля.
+    if state is not None:
+        try:
+            amounts = budget_tool.aggregate_amounts(state, budget_rub, moment)
+        except (budget_tool.BudgetError, ArithmeticError, TypeError, ValueError) as error:
+            budget_rub["available_reason"] = str(error)
+        else:
+            committed = sum(amounts.values())
+            left = float(budget_tool.Decimal(str(cap)) - committed)
+            budget_rub.update(
+                available_rub=left, left_rub=left, committed_rub=float(committed),
+                separate_rub=float(amounts["separate"]), reserved_rub=float(amounts["reserved"]),
+                percent=None if cap <= 0 else round(float(committed) / cap * 100, 1),
+            )
+    else:
+        budget_rub["available_reason"] = "журнал бюджета недоступен"
+    # Прогноз темпа: по наблюдаемой трате, не по неподтверждённым резервам.
     if spent_rub is not None and spent_rub > 0 and cap > 0:
         average_daily = spent_rub / days_elapsed
         budget_rub["days_to_zero"] = max(0, int((cap - spent_rub) / average_daily))
     else:
         budget_rub["days_to_zero"] = None
     week_label = week_start_day.strftime("%d.%m")
-    if cap > 0 and spent_rub is not None:
+    if cap > 0 and budget_rub["percent"] is not None:
         percent = budget_rub["percent"]
+        committed = budget_rub["committed_rub"]
         if percent >= 100:
             _warn(warnings, "budget-exhausted", "critical",
-                  f"расход API с начала недели ({week_label}) исчерпал лимит: "
-                  f"{spent_rub:g} из {cap:g} {config['currency']}",
+                  f"траты и резервы API с начала недели ({week_label}) заняли лимит: "
+                  f"{committed:g} из {cap:g} {config['currency']}",
                   "остановить платные вызовы или поднять weekly_cap решением владельца")
         elif percent >= float(config["spend_warn_percent"]):
             days = budget_rub.get("days_to_zero")
             tail = f"; при текущем темпе хватит на {days} дн." if days is not None else ""
             _warn(warnings, "budget-pressure", "warn",
-                  f"израсходовано {percent:g}% недельного лимита API "
-                  f"({spent_rub:g} из {cap:g} {config['currency']}, с {week_label}){tail}",
+                  f"занято {percent:g}% недельного лимита API "
+                  f"({committed:g} из {cap:g} {config['currency']}, с {week_label}){tail}",
                   "сократить объём или выбрать более дешёвый маршрут")
 
     codex_quota = codex_quota_snapshot(balances_path, now=moment, config=config)
@@ -1058,7 +1080,9 @@ def render(result: dict) -> str:
             lines.append(
                 f"Бюджет недели: потрачено {spent:g} из {cap:g} {currency}"
                 + (f" ({percent:g}%)" if isinstance(percent, (int, float)) else "")
-                + f", осталось {left:g} {currency} — API с начала календарной недели{since}"
+                + (f", доступно для новых запусков {left:g} {currency}" if left is not None
+                   else ", доступный остаток неизвестен")
+                + f" — API с начала календарной недели{since}"
                 + (f"; при текущем темпе хватит на {weekly['days_to_zero']} дн."
                    if weekly.get("days_to_zero") is not None else "")
             )

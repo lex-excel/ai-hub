@@ -80,6 +80,65 @@ def _card_files(tasks_dir: Path):
     return sorted(Path(tasks_dir).glob("T-[0-9][0-9][0-9][0-9]*.md"))
 
 
+def panel_receipts(*, tasks_dir: Path = TASKS_DIR,
+                   artifacts_dir: Path | None = None, limit: int = 5) -> dict:
+    """Индекс запусков L0/L1 для локального пульта; не выгружает полные артефакты."""
+    import math
+
+    artifacts_dir = Path(artifacts_dir) if artifacts_dir is not None else Path(tasks_dir).parent / "artifacts"
+    result = {}
+    for card in _card_files(tasks_dir):
+        try:
+            meta, _ = hubio.read_card(card)
+        except (OSError, ValueError):
+            continue
+        task_id = str(meta.get("id") or "")
+        if meta.get("level") not in ("L0", "L1") or not re.fullmatch(r"T-\d{4,}", task_id):
+            continue
+        task_path = artifacts_dir / task_id
+        if task_path.is_symlink() or not task_path.is_dir():
+            continue
+        paths = sorted(task_path.glob("*/run.json"), reverse=True)
+        entries = []
+        for path in paths[:max(0, limit)]:
+            if (path.is_symlink() or path.parent.is_symlink()
+                    or not path.resolve().is_relative_to(artifacts_dir.resolve())):
+                continue
+            try:
+                if path.stat().st_size > 1024 * 1024:
+                    continue
+                run = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if (not isinstance(run, dict) or run.get("task") != task_id
+                    or run.get("executed") is not True):
+                continue
+            row = {}
+            for key in ("route", "model", "worker", "effort", "part_id"):
+                val = run.get(key)
+                if isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9_./:+-]{1,120}", val):
+                    row[key] = val
+            select = run.get("model_selection")
+            why = select.get("why") if isinstance(select, dict) else None
+            if isinstance(why, str):
+                row["why"] = " ".join(why.split())[:250]
+            accounting = run.get("budget")
+            if isinstance(accounting, dict):
+                status = accounting.get("status")
+                if status in ("settled", "pending_reconciliation", "released"):
+                    row["accounting"] = status
+                for key in ("actual_rub", "reserved_rub"):
+                    val = accounting.get(key)
+                    if type(val) in (int, float) and 0 <= val <= 1e9 and math.isfinite(val):
+                        row[key] = val
+            row["ok"] = run.get("ok") is True
+            row["id"] = path.parent.name
+            entries.append(row)
+        if entries:
+            result[task_id] = {"runs": entries, "truncated": len(paths) > limit}
+    return result
+
+
 def _money_items(economy_file: Path, routes_file: Path, now: datetime) -> list[dict]:
     """Деньги: только сигнал и ссылка, без сумм (уровень L2 не уходит в чат)."""
     items: list[dict] = []

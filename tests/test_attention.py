@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -49,6 +51,41 @@ class CollectTests(unittest.TestCase):
             **kwargs,
         )
 
+    def test_panel_receipts_lower_levels_and_allowlisted_fields_only(self):
+        artifacts = self.dir / "runs"
+        for name, level in (("T-0901", "L1"), ("T-0902", "L2")):
+            (self.dir / (name + "-demo.md")).write_text(
+                f"---\nid: {name}\nlevel: {level}\n---\n", encoding="utf-8")
+            for dirname, executed in (("run-started", True), ("run-not-started", False)):
+                path = artifacts / name / dirname
+                path.mkdir(parents=True)
+                (path / "run.json").write_text(json.dumps({
+                    "task": name, "executed": executed, "route": "fast", "worker": "opencode",
+                    "model": "deepseek/flash", "prompt": "secret", "command": ["secret"],
+                    "ok": True, "budget": {"actual_rub": 0.125, "status": "settled", "id": "secret"},
+                    "model_selection": {"why": "для проверки"}}), encoding="utf-8")
+        rows = attention.panel_receipts(tasks_dir=self.dir, artifacts_dir=artifacts)
+        self.assertEqual(list(rows), ["T-0901"])
+        self.assertEqual(rows["T-0901"]["runs"], [{
+            "id": "run-started", "route": "fast", "worker": "opencode", "model": "deepseek/flash",
+            "ok": True, "actual_rub": 0.125, "accounting": "settled", "why": "для проверки"}])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js отсутствует")
+    def test_attention_host_preserves_only_normalized_receipts(self):
+        script = """
+            import { normalizeReceipts } from './plugins/attention-panel/index.js';
+            import assert from 'node:assert/strict';
+            assert.deepEqual(normalizeReceipts(undefined), {});
+            assert.deepEqual(normalizeReceipts({bad: {runs: []},
+              'T-0203': {runs: [{ id: 'safe', route: 'fast', actual_rub: 0,
+                                accounting: 'settled', command: 'secret', ok: true }]}}),
+              {'T-0203': {runs: [{id: 'safe', ok: true, route: 'fast',
+                                 accounting: 'settled', actual_rub: 0}], truncated: false}});
+        """
+        result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=HUB,
+                                capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_dashboard(self):
         for level in ("L1", "L2"):
             p = write_card(self.dir, "T-0001", "RUNNING")
@@ -71,8 +108,11 @@ class CollectTests(unittest.TestCase):
         self.assertIn("T-0004", ids)
 
     def test_stale_running_is_reported(self):
-        write_card(self.dir, "T-0010", "RUNNING", age_days=3)
-        write_card(self.dir, "T-0011", "RUNNING", age_days=0)
+        # mtime задаём от self.now: иначе тест зависит от текущего времени суток.
+        for task_id, hours in (("T-0010", 72), ("T-0011", 0)):
+            path = write_card(self.dir, task_id, "RUNNING")
+            stamp = (self.now - timedelta(hours=hours)).timestamp()
+            os.utime(path, (stamp, stamp))
         items = self.collect(stale_hours=24)
         ids = [item["id"] for item in items]
         self.assertEqual(ids, ["T-0010"])

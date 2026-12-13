@@ -9,7 +9,7 @@ import { foregroundWaiting } from './shell';
  * Modo de alto nível do personagem (deriva do status do agente).
  * 'shell' = esperando um shell terminar: fica na mesa (sem passear) com a gag da espera (sim/shell.ts).
  */
-export type Mode = 'work' | 'wait' | 'idle' | 'shell' | 'deliver' | 'leave';
+export type Mode = 'work' | 'wait' | 'idle' | 'standby' | 'shell' | 'deliver' | 'leave';
 
 export function isHubTaskCharacter(id: string): boolean {
   return id.startsWith('ai-hub-task-');
@@ -37,11 +37,17 @@ export function isLiveWorking(info: Pick<AgentInfo, 'id' | 'status'>): boolean {
   return isLiveAgent(info) && (info.status === 'working' || info.status === 'shell');
 }
 
+// A registered role remains in the office even if its real session or telemetry is offline.
+export function isPermanentStaff(info: Pick<AgentInfo, 'permanent' | 'hubProfile'>): boolean {
+  return info.permanent === true || info.hubProfile === true;
+}
+
 export function modeFor(
   status: AgentStatus,
-  opts: { kind: AgentKind; missing?: boolean; parentGone?: boolean; shells?: readonly ShellJob[]; now?: number },
+  opts: { kind: AgentKind; missing?: boolean; permanent?: boolean; parentGone?: boolean; shells?: readonly ShellJob[]; now?: number },
 ): Mode {
-  if (opts.missing || status === 'offline') return 'leave';
+  if (opts.missing) return 'leave';
+  if (status === 'offline') return opts.permanent ? 'standby' : 'leave';
   if (status === 'done') return opts.kind === 'sub' ? 'deliver' : 'idle';
   if (opts.kind === 'sub' && opts.parentGone) return 'leave';
   if (status === 'waiting') return 'wait';

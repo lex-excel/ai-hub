@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from hubio import write_json_atomic
@@ -11,9 +12,12 @@ MODES = ("checklist", "evidence", "independent")
 
 
 def mode(meta):
-    if meta.get("type") == "infra":
+    task_type = meta.get("type")
+    if meta.get("weight") == "heavy":
+        default = "independent"
+    elif task_type == "infra":
         default = "evidence"
-    elif meta.get("type") == "code-change" and meta.get("weight") != "light":
+    elif task_type == "code-change" and meta.get("weight") != "light":
         default = "independent"
     else:
         default = "checklist"
@@ -34,7 +38,7 @@ def fingerprint(root, relative):
     path = (root / requested).resolve(strict=True)
     if not path.is_relative_to(root) or not path.is_file() or path.stat().st_size == 0:
         raise ValueError("Нужен непустой файл внутри каталога артефактов задачи.")
-    if (path.name.lower() in {"acceptance.json", "run.json"} or
+    if (path.name.lower() in {"acceptance.json", "run.json", "result.json"} or
             path.suffix.lower() not in (".txt", ".log", ".md", ".json")):
         raise ValueError("Используйте отдельный файл отчёта .txt, .log, .md или .json.")
     digest = hashlib.sha256()
@@ -63,7 +67,47 @@ def validate_review(executor, reviewer, review):
         raise ValueError("Исполнитель не может быть независимым проверяющим своей работы.")
 
 
-def record(root, meta, scope, *, checked, artifacts, executor=None, reviewer=None, review=None):
+def requires_result(meta):
+    return meta.get("type") == "code-change" and mode(meta) == "independent"
+
+
+def result_snapshot(root, meta, names):
+    """Hash only explicitly reviewed project files, never a whole working tree."""
+    if not isinstance(names, list) or not names:
+        raise ValueError("Для проверки версии кода повторите task verify с --result-file для каждого файла.")
+    project = root.parent.parent
+    if (meta.get("project") or "general").casefold() != "general":
+        from delegate import project_dir
+        project = project_dir(meta)
+    blocked = {"storage", "backups", "artifacts", "security", "keys", "secrets",
+               "credentials", "private", "tasks", "plans"}
+    files = {}
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Нужно имя файла результата.")
+        rel = Path(name.replace("\\", "/"))
+        if (rel.anchor or ":" in name or not rel.parts or
+                any(part.startswith(".") or part.endswith((" ", ".")) or
+                    part.casefold() in blocked or
+                    re.search(r"(^|[._-])(auth|env|(?:api|private)?keys?|secrets?|tokens?|credentials?|"
+                              r"passwords?|id_rsa|id_ed25519|pem|pfx|p12|kdbx|jks|db)([._-]|$)", part, re.I)
+                    for part in rel.parts)):
+            raise ValueError("Недопустимый путь файла результата.")
+        path = project / rel
+        if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("Нужен обычный файл результата без ссылок внутри проекта.")
+        if rel in files:
+            raise ValueError("Файл результата указан дважды.")
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        files[rel] = digest.hexdigest()
+    return [{"path": rel.as_posix(), "sha256": files[rel]} for rel in sorted(files)]
+
+
+def record(root, meta, scope, *, checked, artifacts, executor=None, reviewer=None, review=None,
+           result_files=None):
     required = mode(meta)
     checked = text(checked)
     if not checked or not artifacts:
@@ -80,6 +124,21 @@ def record(root, meta, scope, *, checked, artifacts, executor=None, reviewer=Non
     path = root / "acceptance.json"
     if path.is_symlink():
         raise ValueError("Файл acceptance.json не должен быть ссылкой.")
+    if requires_result(meta) or result_files:
+        proof["result_files"] = result_snapshot(root, meta, result_files)
+        if path.is_file() and requires_result(meta):
+            old = json.loads(path.read_bytes())
+            if (isinstance(old, dict) and old.get("scope") == scope
+                    and old.get("result_files") != proof["result_files"]):
+                # A new snapshot must not simply re-label the previous reports.
+                try:
+                    prior = {a["sha256"] for a in old["artifacts"]}
+                    old_review = old["review"]["artifact"]["sha256"]
+                except (KeyError, TypeError) as error:
+                    raise ValueError("Повреждён старый протокол приёмки, проверьте его перед заменой.") from error
+                if (all(a["sha256"] in prior for a in proof["artifacts"]) or
+                        old_review == proof["review"]["artifact"]["sha256"]):
+                    raise ValueError("Версия результата изменилась. Обновите проверку и независимое ревью.")
     write_json_atomic(path, proof)
 
 
@@ -117,4 +176,11 @@ def verify(root, meta, scope):
         if entry["sha256"] in {a["sha256"] for a in artifacts}:
             raise ValueError("Отчёт ревью совпадает с доказательствами исполнителя.")
         summary += f"; независимое ревью: {reviewer}"
+    if requires_result(meta) or "result_files" in proof:
+        files = proof.get("result_files")
+        if not isinstance(files, list) or not files or not all(isinstance(f, dict) for f in files):
+            raise ValueError("Нет версии результата. Повторите проверку и task verify с --result-file.")
+        if result_snapshot(root, meta, [f.get("path") for f in files]) != files:
+            raise ValueError("Версия результата изменилась. Повторите проверку и task verify.")
+        summary += f"; файлов результата: {len(files)}"
     return f"{summary}; acceptance.json SHA-256 {hashlib.sha256(raw).hexdigest()}"
