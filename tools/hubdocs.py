@@ -174,31 +174,50 @@ def _source_parsers(path: Path) -> set[str] | None:
 
 
 def _loop_parsers(text: str) -> set[str]:
-    """Команды, зарегистрированные в цикле: for name in ("check", "mask"): add_parser(name)."""
+    """Команды, зарегистрированные в цикле.
+
+    Поддерживаются как перебор имён (`for name in ("check", "mask")`), так и
+    перебор пар (`for name, help_text in [("show", "..."), ("check", "...")]`).
+    """
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return set()
     names: set[str] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
+        if not isinstance(node, ast.For):
             continue
-        if not isinstance(node.iter, (ast.Tuple, ast.List)):
+        values: dict[str, set[str]] = {}
+        if isinstance(node.target, ast.Name):
+            if isinstance(node.iter, (ast.Tuple, ast.List)):
+                values[node.target.id] = {
+                    item.value for item in node.iter.elts
+                    if isinstance(item, ast.Constant)
+                    and isinstance(item.value, str)}
+        elif isinstance(node.target, (ast.Tuple, ast.List)):
+            target_names = [item.id if isinstance(item, ast.Name) else None
+                            for item in node.target.elts]
+            if (all(target_names)
+                    and isinstance(node.iter, (ast.Tuple, ast.List))):
+                for row in node.iter.elts:
+                    if not isinstance(row, (ast.Tuple, ast.List)):
+                        continue
+                    if len(row.elts) != len(target_names):
+                        continue
+                    for name, item in zip(target_names, row.elts):
+                        if (isinstance(item, ast.Constant)
+                                and isinstance(item.value, str)):
+                            values.setdefault(name, set()).add(item.value)
+        if not values:
             continue
-        targets = [item.value for item in node.iter.elts
-                   if isinstance(item, ast.Constant) and isinstance(item.value, str)]
-        if not targets:
-            continue
-        registered = any(
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Attribute)
-            and call.func.attr == "add_parser"
-            and call.args
-            and isinstance(call.args[0], ast.Name)
-            and call.args[0].id == node.target.id
-            for call in ast.walk(node))
-        if registered:
-            names.update(targets)
+        for call in ast.walk(node):
+            if not (isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "add_parser"
+                    and call.args
+                    and isinstance(call.args[0], ast.Name)):
+                continue
+            names.update(values.get(call.args[0].id, set()))
     return names
 
 

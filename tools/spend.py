@@ -80,7 +80,7 @@ PERIODS = {"1": 1, "7": 7, "30": 30, "90": 90, "all": None}
 class Cache:
     """Кэш разобранных журналов: файл перечитывается только при изменении."""
 
-    VERSION = 4
+    VERSION = 5
 
     def __init__(self, path: Path | None, enabled: bool = True):
         self.path = path
@@ -138,6 +138,20 @@ def project_of(cwd) -> str | None:
         return None
     name = re.split(r"[\\/]+", cwd.strip().rstrip("\\/"))[-1]
     return name or None
+
+
+# Подтверждённые имена рабочих папок, отличающиеся от ID в каталоге.
+PROJECT_FOLDER_ALIASES = {}
+
+
+def entry_project(entry: dict, cards: dict) -> str:
+    """Карточка определяет проект; рабочая папка — резервный признак."""
+    card = cards.get(entry.get("task") or "") or {}
+    name = str(card.get("project") or "").strip()
+    if name:
+        return name.casefold()
+    folder = str(entry.get("project") or "").strip().casefold()
+    return PROJECT_FOLDER_ALIASES.get(folder, folder) or "без проекта"
 
 
 def task_from_cwd(cwd) -> str | None:
@@ -441,7 +455,7 @@ def window_consumption(marks: list[dict]) -> dict:
     считается новым окном, поэтому падение процента не даёт минуса.
     """
     result = {"five": 0.0, "week": 0.0, "five_now": None, "week_now": None,
-              "five_reset": None, "week_reset": None}
+              "five_reset": None, "week_reset": None, "week_comparable": False}
     for key, name in (("five", "five"), ("week", "week")):
         previous = None
         previous_reset = None
@@ -452,6 +466,8 @@ def window_consumption(marks: list[dict]) -> dict:
                 continue
             reset = mark.get(f"{name}_reset")
             if previous is not None and (reset is None or previous_reset is None or reset == previous_reset):
+                if name == "week":
+                    result["week_comparable"] = True
                 if value >= previous:
                     total += value - previous
             previous = value
@@ -571,6 +587,7 @@ def parse_codex_rollout(text: str, path: Path, mtime: int, titles: dict) -> dict
         "codex_week": windows["week"],
         "codex_5h_now": windows["five_now"],
         "codex_week_now": windows["week_now"],
+        "codex_week_missing": not windows["week_comparable"],
         "codex_windows": [
             {"reset": reset, "used_percent": round(value, 1)}
             for reset, value in sorted(levels.items())
@@ -771,6 +788,10 @@ def add_entry(bucket: dict, entry: dict) -> None:
     bucket["cache_read"] += entry["cache_read"]
     bucket["tokens_out"] += entry["tokens_out"]
     bucket["sessions"] += 1
+    if entry.get("unpriced"):
+        bucket["unknown_price"] = bucket.get("unknown_price", 0) + 1
+    if entry.get("source") == "codex" and entry.get("billing") == "plan" and entry.get("codex_week_missing"):
+        bucket["missing_week"] = bucket.get("missing_week", 0) + 1
     if entry.get("task"):
         bucket["tasks"].add(entry["task"])
     if entry.get("codex_5h"):
@@ -813,6 +834,8 @@ def finish_bucket(bucket: dict) -> dict:
         "tasks": len(bucket["tasks"]),
         "codex_5h": bucket["codex_5h"],
         "codex_week": bucket["codex_week"],
+        "estimate_gaps": {"unknown_price": bucket.get("unknown_price", 0),
+                          "missing_week": bucket.get("missing_week", 0)},
     }
     if days:
         result["by_day"] = [
@@ -846,7 +869,7 @@ def aggregate_entries(entries: list[dict], cards: dict) -> dict:
             **empty_bucket(),
         })
         add_dated(bucket, entry, day)
-        project = entry.get("project") or "без проекта"
+        project = entry_project(entry, cards)
         add_dated(by_project.setdefault(project, {"project": project, **empty_bucket()}),
                   entry, day)
         status = (cards.get(entry.get("task") or "", {}).get("status")) or "без задачи"
@@ -932,7 +955,7 @@ def task_details(entries: list[dict], cards: dict) -> dict:
             **empty_bucket(),
         })
         add_dated(api, entry, day)
-        item["list"].append(compact_entry(entry))
+        item["list"].append(compact_entry(dict(entry, project=entry_project(entry, cards))))
         item["at"] = max(item.get("at") or 0, entry["at"])
 
     for item in result.values():

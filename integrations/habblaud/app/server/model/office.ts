@@ -433,6 +433,20 @@ export class Office {
     this.markDirty();
   }
 
+  /** Live role activity is independent from the persisted history and feed. */
+  setHubRoleActivity(id: string, activity?: Activity): void {
+    if (!id.startsWith('ai-hub-role-')) return;
+    const info = this.agents.get(id)?.info;
+    if (!info) return;
+    const current = info.activity;
+    if (current?.id === activity?.id && current?.text === activity?.text
+      && current?.detail === activity?.detail && current?.kind === activity?.kind
+      && current?.icon === activity?.icon) return;
+    if (activity) info.activity = activity;
+    else delete info.activity;
+    this.markDirty();
+  }
+
   setSchedule(id: string, schedule?: string): void {
     const info = this.agents.get(id)?.info;
     if (!info || info.schedule === schedule) return;
@@ -751,7 +765,7 @@ export class Office {
    * Registra uma atividade. `feed: false` = só histórico (ex.: releitura do fim de um transcript
    * antigo ao abrir uma sessão retomada — não é novidade para o feed ao vivo).
    */
-  addActivity(id: string, activity: Activity, current: boolean, opts: { feed?: boolean; filler?: boolean } = {}): void {
+  addActivity(id: string, activity: Activity, current: boolean, opts: { feed?: boolean; filler?: boolean; historyOnly?: boolean } = {}): void {
     const rec = this.agents.get(id);
     if (!rec) return;
     const info = rec.info;
@@ -773,12 +787,14 @@ export class Office {
     info.recent = [...info.recent, activity].slice(-RECENT_LIMIT);
     rec.history.push(activity);
     if (rec.history.length > HISTORY_LIMIT) rec.history.splice(0, rec.history.length - HISTORY_LIMIT);
-    if (current || !info.activity) info.activity = activity;
-    if (activity.at > info.lastEventAt) info.lastEventAt = activity.at;
+    if (!opts.historyOnly) {
+      if (current || !info.activity) info.activity = activity;
+      if (activity.at > info.lastEventAt) info.lastEventAt = activity.at;
+    }
     // Uma instrução nova começa um turno (base do "Concluiu em X").
-    if (activity.kind === 'prompt') rec.turnStart = activity.at;
+    if (!opts.historyOnly && activity.kind === 'prompt') rec.turnStart = activity.at;
     // `filler` (só preenche o balão do personagem) nunca vai para o feed.
-    if (!opts.filler && (!info.journaled || opts.feed !== false)) {
+    if (!opts.historyOnly && !opts.filler && (!info.journaled || opts.feed !== false)) {
       const item: FeedItem = {
         id: info.journaled ? JSON.stringify([id, activity.id]) : activity.id,
         agentId: id,

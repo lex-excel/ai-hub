@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { pinAiHubRooms, readHubTaskBoard, syncHubRoles } from './ai-hub';
+import { pinAiHubRooms, readHubTaskBoard, roleHistoryPath, roleStates, RoleHistory, syncHubRoles } from './ai-hub';
 import { NameStore } from './model/names';
 import { Office } from './model/office';
 import { tempDir } from './test/fixtures';
@@ -54,6 +54,46 @@ test('task board exposes stage history but not a restricted title or project', a
     expect(restricted?.history.map(e => e.label)).toEqual(['Добавлена заметка', 'Ждёт согласования']);
     expect(JSON.stringify(restricted)).not.toContain('private content');
     expect(visible).toMatchObject({ id: 'T-0001', title: 'example title', project: 'example-project' });
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+
+test('a draft plan does not mark the analyst as working', () => {
+  const role = roleStates([], [{ id: 'P-0034', stage: 'DRAFT' }], { stage: 'ok', ageHours: 0 }).get('analyst');
+  expect(role?.status).toBe('idle');
+  expect(role?.title).toContain('P-0034');
+  expect(role?.workKey).toBeUndefined();
+});
+
+test('role history is preserved but never becomes current after restart', () => {
+  const tmp = tempDir();
+  try {
+    const root = tmp.dir;
+    mkdirSync(join(root, 'agents'));
+    writeFileSync(join(root, 'agents', 'office.json'), JSON.stringify([
+      { id: 'analyst', name: 'Analyst', role: 'Planning', profile: 'analyst.md', room: 'work', source: 'role' },
+    ]));
+    const office = new Office({
+      names: new NameStore(null), version: 't', startedAt: 1,
+      accounts: () => [], sources: () => [], accountName: () => undefined, terminal: false,
+    });
+    const rooms = pinAiHubRooms(office, root);
+    const history = new RoleHistory(roleHistoryPath(root));
+    history.add('analyst', { at: 123, role: 'analyst', workKey: 'analyst:task:T-0099:PLANNING',
+      title: 'T-0099 planning', kind: 'plan', icon: 'plan' });
+    const current = { status: 'working', title: 'T-0240 planning',
+      workKey: 'analyst:task:T-0240:PLANNING', kind: 'plan', icon: 'plan' } as const;
+    history.add('analyst', { ...current, at: 456, role: 'analyst' });
+    const id = 'ai-hub-role-analyst';
+    syncHubRoles(office, root, rooms, new Map([['analyst', current]]), history);
+    expect(office.get(id)?.activity?.text).toBe('T-0240 planning');
+    expect(office.get(id)?.recent.map(x => x.text)).toContain('T-0099 planning');
+    syncHubRoles(office, root, rooms, new Map(), history);
+    expect(office.get(id)?.status).toBe('idle');
+    expect(office.get(id)?.activity).toBeUndefined();
+    expect(history.list('analyst')).toHaveLength(2);
   } finally {
     tmp.cleanup();
   }

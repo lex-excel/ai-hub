@@ -2,6 +2,7 @@
 """Check repository-local paths in maintained Markdown without network access."""
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 import subprocess
 from pathlib import Path
@@ -11,7 +12,27 @@ ROOT = Path(__file__).resolve().parent.parent
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 LINK = re.compile(r"!?\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))")
 DEFINITION = re.compile(r"^\s{0,3}\[[^\]\n]+\]:\s*(?:<([^>]+)>|([^\s]+))")
-EXCLUDED = ("integrations/habblaud/app/", "archive/", "tasks/T-", "plans/P-")
+# Artifact snapshots are not maintained docs; release overlays are checked where they are shipped.
+EXCLUDED = (".tmp/", "integrations/habblaud/app/", "archive/", "artifacts/", "tasks/T-", "plans/P-")
+RELEASE_OVERLAYS = {"release/README.md", "release/CHANGELOG.md"}
+WORKSPACE_DOCS = {"AGENTS.md", "BOOTSTRAP.md", "ENVIRONMENT.md", "OPERATIONS.md",
+                  "PROJECTS.md", "RULES.md", "SKILLS.md", "WORK.md", "curator/tests/remotion/readme.md"}
+
+
+@lru_cache(maxsize=8192)
+def link_target(base: Path, link: str):
+    target = (base / link).resolve()
+    return target, target.exists()
+
+
+def link_ok(root: Path, rel: str, link: str, workspace: Path | None = None) -> bool:
+    file = root / (Path(rel).name if rel in RELEASE_OVERLAYS else rel)
+    base = root if link.startswith("/") else file.parent
+    target, exists = link_target(base, link.lstrip("/"))
+    local = rel in WORKSPACE_DOCS or (rel.startswith("projects/") and rel.endswith("/PROJECT.md"))
+    return exists and (target.is_relative_to(root) or (
+        workspace is not None and local and target.is_relative_to(workspace)
+    ))
 
 
 def destinations(text: str):
@@ -40,14 +61,15 @@ def destinations(text: str):
 def main():
     raw = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"], cwd=ROOT)
     files = sorted({name for name in raw.decode("utf-8").split("\0") if name and not name.startswith(EXCLUDED)})
+    # The work checkout has both local entry points; portable checkouts remain repo-only.
+    workspace = ROOT.parent if (ROOT / "WORK.md").is_file() and (ROOT / "PROJECTS.md").is_file() else None
     bad = []
     for rel in files:
         path = ROOT / rel
         if not path.is_file():
             continue  # Staged deletion and the working tree need not match.
         for number, link in destinations(path.read_text(encoding="utf-8-sig")):
-            candidate = ((ROOT / link.lstrip("/")) if link.startswith("/") else (path.parent / link)).resolve()
-            if not candidate.is_relative_to(ROOT) or not candidate.exists():
+            if not link_ok(ROOT, rel, link, workspace):
                 bad.append(f"{rel}:{number}: {link}")
     for line in bad:
         print(line)

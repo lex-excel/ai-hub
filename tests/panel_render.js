@@ -193,10 +193,10 @@ async function main() {
     const groupName = 'Что показать в задачах'
     const getTabs = () => tabsByGroup.get(groupName) || new Map()
     const hasOwner = expected.shift() === 'owner'
-    const labels = ['Ждут вас', 'Открытые', 'Последние']
+    const labels = ['Ждут вас', 'В работе', 'Отложенные', 'Все']
     const check = (condition, message) => { if (!condition) problems.push(message) }
     const active = () => [...getTabs()].find(([, p]) => p['aria-selected'] === 'true')?.[0]
-    check([...getTabs().keys()].join('|') === labels.join('|'), 'Вкладки задач должны совпадать с вкладками планов')
+    check([...getTabs().keys()].join('|') === labels.join('|'), 'Неверный порядок вкладок задач')
     check(active() === (hasOwner ? labels[0] : labels[1]), 'Неверная вкладка задач по умолчанию')
     const waiting = getTabs().get(labels[0])
     check(waiting && !waiting.disabled && waiting['aria-disabled'] !== 'true', 'Вкладка Ждут вас должна быть доступна')
@@ -208,8 +208,12 @@ async function main() {
       if (!hasOwner) check(!text.some(part => part.includes('решение за вами:')), 'При нуле видна подсказка о требуемом решении')
       getTabs().get(labels[0])?.onKeyDown({ key: 'ArrowRight', preventDefault() {}, currentTarget: {} })
       await paint()
-      check(active() === labels[1], 'Стрелка не вернула на Открытые')
+      check(active() === labels[1], 'Стрелка не вернула на «В работе»')
       check(text.includes('Проверка очереди'), 'Открытая задача не показана')
+      getTabs().get(labels[1])?.onKeyDown({ key: 'End', preventDefault() {}, currentTarget: {} })
+      await paint()
+      check(active() === labels[3], 'Клавиша End не открыла Все')
+      check(text.includes('Закрытая задача стенда'), 'Закрытая задача отсутствует во вкладке Все')
     }
   }
   if (expected[0] === '--sections') {
@@ -237,18 +241,24 @@ async function main() {
       await paint()
       if (tabsByGroup.get(groupName)?.get(label)?.['aria-selected'] !== 'true') problems.push('не выбрана вкладка ' + label)
     }
-    expectTabs(plan, ['Ждут вас', 'Открытые', 'Последние'])
+    expectTabs(plan, ['Ждут вас', 'В работе', 'Отложенные', 'Все'])
     expectTabs(economy, ['Бюджет', 'Остатки API', 'Платежи'])
     if (tabsByGroup.has(subscriptions)) problems.push('В лимитах осталась вкладка очереди')
     assertText('Очередь', false)
     assertText('План решения')
     assertText('План стенда', false)
-    await select(plan, 'Открытые')
+    await select(plan, 'В работе')
     assertText('План стенда')
     assertText('План решения', false)
-    assertText('Отложенные: 1')
-    await select(plan, 'Последние', 'End')
+    assertText('План отложен', false)
+    await select(plan, 'Отложенные', 'ArrowRight')
+    assertText('План отложен')
+    assertText('План на паузе из полного списка')
+    assertText('План стенда', false)
+    assertText('План из архива', false)
+    await select(plan, 'Все', 'End')
     assertText('План из архива')
+    assertText('План отложен')
     assertText('Недельный бюджет API')
     await select(economy, 'Остатки API')
     assertText('Пополнять не нужно')
@@ -259,6 +269,24 @@ async function main() {
     assertText('19.12.2026 · через 1 дн. · 1 234 ₸')
     assertText('worker ещё не запускался', false)
     assertText('Лимиты Codex и ZCode')
+  }
+  if (expected[0] === '--project-costs') {
+    expected.shift()
+    tabsByGroup.get('Разделы рабочей панели').get('Проекты').onClick()
+    await paint()
+    const check = (ok, msg) => { if (!ok) problems.push(msg) }
+    check(text.includes('Как считаются расходы'), 'Нет выноски о формуле')
+    check(text.includes('Курсы, подписка и неполные данные'), 'Нет деталей формулы')
+    check(text.includes('245 ₽') && text.includes('225 ₽') && text.includes('20 ₽'), 'Суммы не сошлись')
+    check(!text.some(s => s.includes('(часть)') || s === 'нет оценки'), 'Текст смешан с суммой')
+    const tooltip = [...buttons.entries()].find(([label]) => label.startsWith('Неполная оценка.') && label.includes('нет пары замеров'))
+    check(!!tooltip, 'Не показывает неполноту в день с известным Codex')
+    if (tooltip) {
+      tooltip[1].onClick()
+      await paint()
+      check(text.some(s => s.startsWith('Неполная оценка.') && s.includes('нет пары замеров')), 'Значок не открывает пояснение')
+    }
+    expected.push('Как считаются расходы')
   }
   if (expected[0] === '--receipt') {
     expected.shift()

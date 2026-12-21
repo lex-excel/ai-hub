@@ -302,6 +302,7 @@ def money_block(row: dict | None, start: int | None) -> dict:
         "codex_5h": row.get("codex_5h") or 0,
         "codex_week": row.get("codex_week") or 0,
         "sessions": row.get("sessions") or 0,
+        "estimate_gaps": row.get("estimate_gaps"),
         "start": start,
     }
 
@@ -334,6 +335,7 @@ def merge_unattributed(periods: dict, known: set[str]) -> dict:
     all_sessions = 0
     all_codex_week = 0.0
     all_codex_5h = 0.0
+    all_gaps = None
     for key in keys:
         block_rows = (periods.get(key) or {}).get("by_project") or []
         money: dict = {}
@@ -341,6 +343,7 @@ def merge_unattributed(periods: dict, known: set[str]) -> dict:
         sessions = 0
         codex_week = 0.0
         codex_5h = 0.0
+        gaps = None
         for row in block_rows:
             project = str(row.get("project") or "без проекта")
             if project in known:
@@ -349,6 +352,10 @@ def merge_unattributed(periods: dict, known: set[str]) -> dict:
             _add_money(money, row.get("money") or {})
             codex_week += _number(row.get("codex_week"))
             codex_5h += _number(row.get("codex_5h"))
+            if isinstance(row.get("estimate_gaps"), dict):
+                gaps = gaps if gaps is not None else {"unknown_price": 0, "missing_week": 0}
+                for field in gaps:
+                    gaps[field] += _int(row["estimate_gaps"].get(field))
             for day in row.get("by_day") or []:
                 bucket = days.setdefault(str(day.get("day")), {
                     "money": {}, "sessions": 0, "codex_5h": 0.0, "codex_week": 0.0,
@@ -363,9 +370,10 @@ def merge_unattributed(periods: dict, known: set[str]) -> dict:
             "sessions": sessions,
             "codex_week": round(codex_week, 1),
             "codex_5h": round(codex_5h, 1),
+            "estimate_gaps": gaps,
         }
         if key == "all":
-            all_money, all_days = money, days
+            all_money, all_days, all_gaps = money, days, gaps
             all_sessions, all_codex_week, all_codex_5h = sessions, codex_week, codex_5h
     result.update({
         "money": all_money,
@@ -373,6 +381,7 @@ def merge_unattributed(periods: dict, known: set[str]) -> dict:
         "sessions": all_sessions,
         "codex_week": round(all_codex_week, 1),
         "codex_5h": round(all_codex_5h, 1),
+        "estimate_gaps": all_gaps,
     })
     return result
 

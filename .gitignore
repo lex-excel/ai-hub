@@ -46,3 +46,9 @@ config/branding.json
 config/backup.json
 config/subscriptions.yaml
 config/budget.yaml
+
+# Optional local web panel
+integrations/web-panel/web-panel.pid
+integrations/web-panel/startup.log
+integrations/web-panel/__pycache__/
+integrations/web-panel/node_modules/

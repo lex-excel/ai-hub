@@ -41,6 +41,33 @@ class PanelRenderTests(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_project_costs_show_amount_and_disclosure(self):
+        files = {
+            "projects": {
+                "projects": [{"id": "demo", "title": "Стенд", "tasks": {}, "periods": {"30": {
+                    "days": [{"day": "2026-12-16", "money": {"USD": 1}},
+                             {"day": "2026-12-17", "money": {"USD": 1}}],
+                    "money": {"USD": 2}, "codex_week": 5,
+                    "estimate_gaps": {"missing_week": 1, "unknown_price": 0},
+                }}}],
+                "unattributed": {"periods": {"30": {
+                    "days": [{"day": "2026-12-17", "money": {"RUB": 20}}], "money": {"RUB": 20},
+                }}},
+            },
+            "economy": {"control": {
+                "rates": {"USD": 70},
+                "rates_daily": {"days": {"2026-12-16": {"USD": 100}, "2026-12-17": {"USD": 105}}},
+                "codex": {"per_percent_rub": 4},
+            }},
+        }
+        for name, data in files.items():
+            (self.fixture / (name + ".json")).write_text(json.dumps(data), encoding="utf-8")
+        result = subprocess.run(
+            ["node", str(HUB / "tests/panel_render.js"), str(HUB / "plugins/balances-panel/client.js"),
+             str(self.fixture), "--project-costs"], capture_output=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_no_balances(self):
         (self.fixture / "balances.json").unlink()
         self.test_panel_renders_without_errors()
@@ -65,6 +92,11 @@ class PanelRenderTests(unittest.TestCase):
         self._check_task_tabs("owner")
 
     def _check_task_tabs(self, waiting):
+        tasks_path = self.fixture / "tasks.json"
+        data = json.loads(tasks_path.read_text(encoding="utf-8"))
+        data["tasks"]["items"].append(
+            {"id": "T-0428", "title": "Закрытая задача стенда", "status": "COMPLETED"})
+        tasks_path.write_text(json.dumps(data), encoding="utf-8")
         result = subprocess.run(
             ["node", str(HUB / "tests" / "panel_render.js"),
              str(HUB / "plugins" / "balances-panel" / "client.js"), str(self.fixture), "--task-tabs", waiting],
@@ -82,7 +114,8 @@ class PanelRenderTests(unittest.TestCase):
         archived = {"id": "P-0073", "title": "План из архива", "status": "DONE"}
         plans["items"].insert(0, owner)
         plans["paused"] = {"items": [paused], "total": 1}
-        plans["recent"] = {"items": [*plans["items"], paused, archived], "total": 4}
+        extra = {"id": "P-0074", "title": "План на паузе из полного списка", "status": "PAUSED"}
+        plans["recent"] = {"items": [*plans["items"], paused, archived, extra], "total": 5}
         tasks_path.write_text(json.dumps(data), encoding="utf-8")
         economy = {"renewals": [
             {"name": "Codex тестовая подписка", "renewal": "cancelled", "paid_until": "2026-12-15"},

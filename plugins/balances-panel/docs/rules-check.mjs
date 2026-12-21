@@ -7,9 +7,17 @@ import { runInNewContext } from 'node:vm'
 const docs = dirname(fileURLToPath(import.meta.url))
 const hub = join(docs, '..', '..', '..')
 const bookPath = join(docs, 'rules-sources.json')
-const refresh = process.argv[2] === '--refresh'
-if (process.argv.length > 3 || (process.argv[2] && !refresh)) {
-  throw new Error('Запуск: node plugins/balances-panel/docs/rules-check.mjs [--refresh]')
+const args = process.argv.slice(2)
+const refresh = args[0] === '--refresh'
+const expected = []
+const usage = 'Запуск: node plugins/balances-panel/docs/rules-check.mjs [--refresh --expect <путь> [--expect <путь> ...]]'
+if (args.length && !refresh) throw new Error(usage)
+for (let i = 1; i < args.length; i += 2) {
+  if (args[i] !== '--expect' || !args[i + 1] || args[i + 1].startsWith('--')) {
+    throw new Error(usage)
+  }
+  if (expected.includes(args[i + 1])) throw new Error('Повтор источника в --expect: ' + args[i + 1])
+  expected.push(args[i + 1])
 }
 
 const client = readFileSync(join(docs, '..', 'client.js'), 'utf8')
@@ -59,7 +67,7 @@ try {
   if (!refresh || error.code !== 'ENOENT') throw error
 }
 const changed = [...new Set([...Object.keys(current), ...Object.keys(previous)])]
-  .filter(source => current[source] !== previous[source])
+  .filter(source => current[source] !== previous[source]).sort()
 
 for (const source of changed) {
   const state = !Object.hasOwn(current, source) ? 'убран из каталога'
@@ -67,11 +75,20 @@ for (const source of changed) {
   console.log(source + ' (' + state + ')')
   for (const label of references.get(source) || []) console.log('  ' + label)
 }
-if (refresh && changed.length) {
-  writeFileSync(bookPath, JSON.stringify(current, null, 2) + '\n', 'utf8')
-  console.log('Версии сверенных источников обновлены.')
+if (refresh) {
+  const missing = changed.filter(source => !expected.includes(source))
+  const extra = expected.filter(source => !changed.includes(source))
+  if (!expected.length || missing.length || extra.length) {
+    console.error('Отпечатки не записаны: --expect должен точно перечислять все изменившиеся источники после ручной сверки.')
+    if (missing.length) console.error('Не указаны: ' + missing.join(', '))
+    if (extra.length) console.error('Лишние: ' + extra.join(', '))
+    process.exitCode = 1
+  } else {
+    writeFileSync(bookPath, JSON.stringify(current, null, 2) + '\n', 'utf8')
+    console.log('Версии сверенных источников обновлены. Файлов: ' + changed.length)
+  }
 } else if (changed.length) {
-  console.error('Сверьте затронутые формулировки и источники, затем запустите проверку с --refresh.')
+  console.error('Сверьте затронутые формулировки и источники; для каждого изменившегося пути явно укажите --expect <путь> вместе с --refresh.')
   process.exitCode = 1
 } else {
   console.log('Источники вкладки «Правила» актуальны. Проверено файлов: ' + references.size)

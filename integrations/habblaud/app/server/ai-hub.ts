@@ -537,14 +537,13 @@ export function roleStates(tasks: Iterable<HubTask>, plans: PlanState[],
 
   const plan = plans.filter(item => item.stage === 'DRAFT')
     .sort((left, right) => right.id.localeCompare(left.id, undefined, { numeric: true }))[0];
-  if (plan) {
-    const label = planStageLabels[plan.stage] ?? plan.stage;
-    result.set('analyst', roleWork('analyst', 'working', `plan:${plan.id}:${plan.stage}`,
-      `${plan.id} · ${label}`, { kind: 'plan', icon: '📝' }));
-  } else if (planning.length) {
+  if (planning.length) {
     const state = taskWork('analyst', 'working', planning[0]!, 'plan', '📝');
     if (planning.length > 1) state.title += ` (+${planning.length - 1})`;
     result.set('analyst', state);
+  } else if (plan) {
+    const label = planStageLabels[plan.stage] ?? plan.stage;
+    result.set('analyst', { status: 'idle', title: `${plan.id} · ${label}` });
   } else {
     result.set('analyst', { status: 'idle' });
   }
@@ -702,7 +701,7 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
           id: `${id}#history:${entry.workKey}:${entry.at}`, at: entry.at,
           kind: entry.kind, icon: entry.icon, text: entry.title,
           ...(entry.detail ? { detail: entry.detail } : {}),
-        }, false, { feed: false });
+        }, false, { feed: false, historyOnly: true });
       }
     }
     office.setStatus(id, state.status, state.status === 'waiting' ? state.reason : undefined);
@@ -715,13 +714,16 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
         ...(state.detail ? { detail: state.detail } : {}),
         kind: state.kind ?? 'other', icon: state.icon ?? '📋',
       });
-      if (added) {
-        office.addActivity(id, {
-          id: `${id}#work:${state.workKey}`, at, kind: state.kind ?? 'other',
+      const currentAt = history.list(profile.id).at(-1)?.at ?? at;
+      const activity = {
+          id: `${id}#work:${state.workKey}:${currentAt}`, at: currentAt, kind: state.kind ?? ('other' as const),
           icon: state.icon ?? '📋', text: state.title,
           ...(state.detail ? { detail: state.detail } : {}),
-        }, true, { feed: true });
-      }
+      };
+      if (added) office.addActivity(id, activity, true, { feed: true });
+      office.setHubRoleActivity(id, activity);
+    } else {
+      office.setHubRoleActivity(id);
     }
     office.applyTranscript(id, { title: state.title ?? profile.role, tasks: [], stats: agent.stats });
   }

@@ -1917,6 +1917,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       attention: { color: '#c08a1e', label: 'внимание' },
       stale: { color: '#c07a1e', label: 'устарело' },
       unknown: { color: '#8a8a8a', label: 'нет данных' },
+      planned: { color: '#5885bb', label: 'запланировано' },
+      disabled: { color: '#8a8a8a', label: 'отключено' },
     }
     const ROOM_DOT = { management: '#3b82c4', work: '#2e9e6b', control: '#8a6bbf' }
     const SOURCE_KIND = { windows: 'Планировщик Windows', dsh: 'DSH' }
@@ -1961,7 +1963,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const nextText = item.next_run ? agentMoment(item.next_run) : '—'
       // Всё, что не «ок», видно без раскрытия: цветная рамка и полоса слева.
       const meta = AUTO_STATUS[item.status] || AUTO_STATUS.unknown
-      const needsLook = item.status !== 'ok'
+      const needsLook = ['attention', 'stale', 'unknown'].includes(item.status)
       return h('details', {
         style: {
           border: `1px solid ${needsLook ? `${meta.color}99` : 'rgba(128,128,128,.2)'}`,
@@ -2052,7 +2054,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     }
 
     // Порядок строк: сначала то, что требует человека, потом «нет данных», потом «ок».
-    const AUTO_RANK = { attention: 0, stale: 0, unknown: 1, ok: 2 }
+    const AUTO_RANK = { attention: 0, stale: 0, unknown: 1, planned: 2, ok: 2, disabled: 3 }
 
     // Подпись флагов — теми же словами, что статусы строк: иначе «внимание: 1»
     // не находится в списке, где та же строка подписана «нет данных».
@@ -2079,7 +2081,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const flagged = problems + unknown
       const flagText = autoFlagText(problems, unknown) || (autotasks.length ? 'все в норме' : 'нет данных')
       const rank = item => (AUTO_RANK[item.status] === undefined ? 2 : AUTO_RANK[item.status])
-      const rows = (onlyFlagged ? autotasks.filter(item => item.status !== 'ok') : autotasks)
+      const rows = (onlyFlagged ? autotasks.filter(item => ['attention', 'stale', 'unknown'].includes(item.status)) : autotasks)
         .filter(item => matches([item.name, item.id, item.agent_name, item.agent, item.when_text, item.next_text]))
         .sort((left, right) => rank(left) - rank(right))
 
@@ -2114,15 +2116,21 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         },
           rows.length
             ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
-                rows.map(item => h(AutoRow, {
-                  key: item.id, item, onCopy: props.onCopy, onOpenFile: props.onOpenFile,
-                })))
+                [['common', 'Общие · AI-Hub'], ['local', 'Локальные · этот компьютер']].map(([scope, title]) => {
+                  const group = rows.filter(item => (item.scope || 'common') === scope)
+                  if (!group.length) return null
+                  return h('div', { key: scope, style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+                    h('h4', { style: { margin: '6px 0', fontSize: 11, ...muted } }, title),
+                    group.map(item => h(AutoRow, {
+                      key: item.id, item, onCopy: props.onCopy, onOpenFile: props.onOpenFile,
+                    })))
+                }))
             : h('div', { style: { ...muted, fontSize: 11.5 } },
                 autotasks.length
                   ? needle ? 'Нет подходящих действий' : 'Нет сигналов для проверки'
                   : 'Автодействия не описаны в config/autotasks.yaml'),
           h('div', { style: { ...muted, fontSize: 10.5 } },
-            'Реестр — config/autotasks.yaml, живые статусы — storage/*.json; Планировщик не опрашивается.')),
+            'Общие и локальные расписания описаны в отдельных реестрах.')),
 
         section === 'agents' && h(PanelSection, {
           title: 'Агенты',
@@ -2296,10 +2304,15 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     const PROJECT_GREY = '#8a8a8a'
     const PROJECT_ACTIVE_DAYS = 30
 
-    const PROJECT_MONEY_LABEL = 'API + оценка Codex'
-
     function projectBlock(project, period) {
       return project?.periods?.[period] || (period === 'all' ? project?.money : null)
+    }
+
+    function coverageNotes(gaps) {
+      const result = []
+      if (gaps?.unknown_price) result.push('цена модели не определена для ' + gaps.unknown_price + ' сесс.')
+      if (gaps?.missing_week) result.push('нет пары замеров недельного окна Codex для ' + gaps.missing_week + ' сесс.')
+      return result
     }
 
     function periodMoney(block, rates, ratesDaily, perPercent) {
@@ -2309,15 +2322,19 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ? codexPoints * perPercent : null
       const missing = rub.missing.map(code => 'курс ' + code)
       if (codexPoints && codex === null) missing.push('цена п.п. Codex')
-      if ((block?.codex_5h && !codexPoints)
-        || block?.days?.some(day => day.codex_5h && !day.codex_week)) {
+      const gaps = block?.estimate_gaps
+
+      if (!gaps && ((block?.codex_5h && !codexPoints)
+        || block?.days?.some(day => day.codex_5h && !day.codex_week))) {
         missing.push('доля недельного окна Codex')
       }
       return {
         api: rub.any ? rub.amount : null,
         codex,
         codexPoints,
-        missing,
+        missing: [...missing, ...coverageNotes(gaps)],
+        basicMissing: missing,
+        gaps,
         apiMissing: rub.missing.length > 0,
         map: block?.money || {},
         sessions: block?.sessions ?? null,
@@ -2330,8 +2347,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     }
 
     function projectMoneyText(money) {
-      if (money.total === null) return money.missing.length ? 'нет оценки' : '—'
-      return rubAmount(money.total) + (money.missing.length ? ' (часть)' : '')
+      return money.total === null ? '—' : rubAmount(money.total)
     }
 
     function projectApiText(money) {
@@ -2344,17 +2360,68 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     }
 
     function projectMoneyTitle(money) {
-      return ['API ' + projectApiText(money), 'оценка Codex ' + projectCodexText(money),
+      return ['API ' + rubAmount(money.api), 'оценка Codex ' + rubAmount(money.codex),
         money.missing.length ? 'Не хватает: ' + money.missing.join(', ') : '']
         .filter(Boolean).join(' · ')
     }
 
     function sumProjectMoney(values) {
       const known = values.filter(value => value.total !== null)
+      const gaps = { unknown_price: 0, missing_week: 0 }
+      for (const value of values) {
+        for (const field of Object.keys(gaps)) gaps[field] += value.gaps?.[field] || 0
+      }
       return {
         total: known.length ? known.reduce((sum, value) => sum + value.total, 0) : null,
-        missing: [...new Set(values.flatMap(value => value.missing))],
+        api: values.some(value => value.api !== null) ? values.reduce((sum, value) => sum + (value.api ?? 0), 0) : null,
+        codex: values.some(value => value.codex !== null) ? values.reduce((sum, value) => sum + (value.codex ?? 0), 0) : null,
+        missing: [...new Set(values.flatMap(value => value.basicMissing || value.missing)), ...coverageNotes(gaps)],
       }
+    }
+
+
+    function ProjectInfoIcon() {
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16',
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round',
+        focusable: 'false', 'aria-hidden': 'true', style: { display: 'block' } },
+        h('circle', { cx: 8, cy: 8, r: 6.15 }),
+        h('path', { d: 'M8 7.6v3.25' }),
+        h('circle', { cx: 8, cy: 5.15, r: 0.68, fill: 'currentColor', stroke: 'none' }))
+    }
+
+    function ProjectCostGuide(props) {
+      return h('aside', { 'aria-label': 'Как считаются расходы', style: { ...cardStyle, minWidth: 0, padding: '7px 9px' } },
+        h('strong', { style: { fontSize: 12 } }, 'Как считаются расходы'),
+        h('div', { style: { ...small, lineHeight: 1.4, marginTop: 3 } },
+          'Итого = учтённые расходы API в рублях + оценка использования Codex. Это не сумма списаний.'),
+        h('details', { style: { ...small, marginTop: 3 } },
+          h('summary', { style: { cursor: 'pointer' } }, 'Курсы, подписка и неполные данные'),
+          h('ul', { style: { paddingLeft: 17, margin: '4px 0', lineHeight: 1.5 } },
+            h('li', null, 'API: по курсу ЦБ на день расхода; если в истории курса нет, используется запасной курс.'),
+            h('li', null, 'Codex: прирост недельного лимита в п.п. × стоимость 1 п.п. (месячная цена подписки ÷ среднее число недель ÷ 100). Платёж за подписку отдельно не прибавляется.',
+              Number.isFinite(props.perPercent) && props.perPercent > 0
+                ? ' Сейчас 1 п.п. ≈ ' + rubAmount(props.perPercent) + '.' : ''),
+            h('li', null, 'Значок информации у суммы раскрывает, чего не хватает. Неоценённые расходы не входят в итог; прочерк означает, что суммы нет.'),
+            h('li', null, 'Общий итог включает строку «без проекта». Фильтр списка проектов общий итог не меняет.'))))
+    }
+
+    function ProjectAmount(props) {
+      const money = props.money
+      const [opened, setOpened] = React.useState(false)
+      const missing = money.missing.length > 0
+      const title = props.title || projectMoneyTitle(money)
+      const flagTitle = (money.total === null ? 'Нет оценки. ' : 'Неполная оценка. ') + title
+      const badgeStyle = { display: 'inline-flex', alignItems: 'center', verticalAlign: 'middle', lineHeight: 1, ...muted, flexShrink: 0 }
+      return h('span', { style: { display: 'inline-flex', gap: 4, alignItems: 'baseline',
+        flexWrap: 'wrap', justifyContent: props.alignEnd ? 'flex-end' : 'flex-start', minWidth: 0 } },
+        h('span', { title, style: { whiteSpace: 'nowrap' } }, projectMoneyText(money)),
+        missing ? (props.passive
+          ? h('span', { role: 'img', 'aria-label': flagTitle, title: flagTitle, style: badgeStyle }, h(ProjectInfoIcon))
+          : h('button', { type: 'button', className: 'ahp-btn', 'aria-label': flagTitle,
+              'aria-expanded': opened, title: flagTitle, onClick: () => setOpened(!opened),
+              style: { ...badgeStyle, padding: '3px 4px', borderRadius: 5, cursor: 'pointer' } }, h(ProjectInfoIcon))) : null,
+        missing && opened && !props.passive ? h('span', { style: { ...small, ...muted, flexBasis: '100%',
+          whiteSpace: 'normal', textAlign: 'left', fontFamily: 'inherit', lineHeight: 1.35 } }, flagTitle) : null)
     }
 
     function projectTraffic(project) {
@@ -2406,7 +2473,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         { label: 'проектов', value: String(props.total), hint: `активных ${props.active}` },
         { label: 'в работе', value: String(props.wip), hint: 'включая проверку' },
         { label: 'ждут вас', value: String(props.waiting), hint: 'задачи и планы' },
-        { label: 'за период', value: props.money, hint: props.moneyHint },
+        { label: 'за период', value: h(ProjectAmount, { money: props.money }) },
       ]
       return h('div', {
         className: 'ahp-kpis',
@@ -2428,7 +2495,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h('span', {
               style: { marginLeft: 'auto', fontFamily: mono, fontSize: 11, ...numberStyle, flexShrink: 0 },
               title: row.title,
-            }, projectMoneyText(row.value))),
+            }, h(ProjectAmount, { money: row.value, title: row.title, alignEnd: true }))),
           row.note ? h('div', { style: { ...muted, fontSize: 10, marginTop: -1 } }, row.note) : null,
           row.value.total === null ? null : h('div', {
             role: 'img',
@@ -2512,11 +2579,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       moneyRows.sort((a, b) => (b.value.total ?? -Infinity) - (a.value.total ?? -Infinity))
 
       return h(React.Fragment, null,
-        h(ProjectPulse, {
-          total: all.length, active: activeCount, wip, waiting,
-          money: projectMoneyText(portfolioMoney),
-          moneyHint: [PROJECT_MONEY_LABEL, ...portfolioMoney.missing].join(' · '),
-        }),
+        h(ProjectCostGuide, { perPercent: props.perPercent }),
+        h(ProjectPulse, { total: all.length, active: activeCount, wip, waiting, money: portfolioMoney }),
 
         h(PanelSection, {
           title: 'Портфель',
@@ -2551,7 +2615,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                     title: [project.workdir, projectMoneyTitle(money), project.activity?.text].filter(Boolean).join(' · '),
                   },
                     h('span', { className: 'ahp-filters' }, statusDot(tasks.blocked ? 'BLOCKED' : 'QUEUED', traffic.color),
-                      h('strong', null, project.title || project.id), h('b', { className: 'ahp-num' }, projectMoneyText(money))),
+                      h('strong', null, project.title || project.id), h('b', { className: 'ahp-num' }, h(ProjectAmount, { money, passive: true, alignEnd: true }))),
                     h('span', { className: 'ahp-filters', style: { fontSize: 11.5 } },
                       'В работе ' + (tasks.wip || 0) + ' · Закрыто ' + (block?.closed ?? '—'),
                       waitingCount > 0 && h('span', { className: 'ahp-chip' }, 'Ждут ' + waitingCount),
@@ -2567,9 +2631,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           ariaLabel: 'Деньги по проектам',
           right: h('div', { style: { fontSize: 10.5, ...muted } }, periodText),
         },
-          h(ProjectMoneyRows, { rows: moneyRows }),
-          h('div', { style: { ...muted, fontSize: 10.5 } },
-            PROJECT_MONEY_LABEL + ' · курс API на день траты, Codex по доле недельного окна')))
+          h(ProjectMoneyRows, { rows: moneyRows })))
     }
 
     function ProjectQueueGroup(props) {
@@ -2776,11 +2838,11 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           h(StatBox, { label: 'блок', value: String(tasks.blocked || 0), hint: tasks.blocked ? 'нужно решение' : 'нет' }),
           h(StatBox, { label: 'закрыто', value: String(block?.closed ?? '—'), hint: `за ${periodText}` }),
           h(StatBox, { label: 'медиана', value: leadText, hint: `по ${block?.lead_count ?? '—'} закрытым` }),
-          h(StatBox, { label: '₽ за период', value: projectMoneyText(money), hint: PROJECT_MONEY_LABEL }),
-          h(StatBox, { label: '₽ на закрытую', value: perClosed !== null ? rubAmount(perClosed) : '—', hint: 'оценка' }),
+          h(StatBox, { label: '₽ за период', value: h(ProjectAmount, { money }) }),
+          h(StatBox, { label: 'расходы / закрытые', value: perClosed !== null ? rubAmount(perClosed) : '—', hint: 'за период' }),
           h(StatBox, {
             label: 'деньги в WIP',
-            value: projectMoneyText(wipMoney),
+            value: h(ProjectAmount, { money: wipMoney }),
             hint: 'за всё время · ' + (wipRows.length ? 'задач ' + wipRows.length : 'нет данных'),
           })),
 
@@ -2906,10 +2968,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           hasProjectMoney(money)
             ? h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
                 h('div', { style: { fontFamily: mono, fontSize: 20, lineHeight: 1.1, ...numberStyle } },
-                  projectMoneyText(money)),
-                h('span', { style: { fontSize: 10.5, ...muted } }, PROJECT_MONEY_LABEL),
-                money.missing.length ? h('span', { style: { ...small, ...muted } },
-                  'Не хватает: ' + money.missing.join(', ')) : null)
+                  h(ProjectAmount, { money })))
             : h('div', { style: { ...muted, fontSize: 11.5 } },
                 `Нет данных о расходе за ${periodText}`),
           apiShare !== null && !money.missing.length
@@ -2951,10 +3010,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                   h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } },
                     row.item.title),
                   h('span', { style: { fontFamily: mono, ...numberStyle, flexShrink: 0 } },
-                    projectMoneyText(row.cost)))),
+                    h(ProjectAmount, { money: row.cost, passive: true, alignEnd: true })))),
                 wipRows.length > 0
                   ? h('div', { style: { fontSize: 10.5, ...muted } },
-                      `в незавершённых: ${projectMoneyText(wipMoney)} (${wipRows.length})`)
+                      'в незавершённых: ', h(ProjectAmount, { money: wipMoney }), ' · задач: ' + wipRows.length)
                   : h('div', { style: { fontSize: 10.5, ...muted } }, 'стоимость незавершённых: нет данных'))
             : h('div', { style: { fontSize: 10.5, ...muted } }, 'Расхода по задачам проекта нет')),
 
@@ -3554,7 +3613,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const tokensIn = (totals.tokens_in || 0) + (totals.cache_read || 0)
       const budget = (props.economy && props.economy.control && props.economy.control.budget) || null
       const sourceSessions = spend.sources
-        ? (spend.sources.dsh.sessions || 0) + (spend.sources.codex.sessions || 0) + (spend.sources.zcode.sessions || 0)
+        ? (spend.sources.dsh.sessions || 0) + (spend.sources.codex.sessions || 0)
         : 0
 
       const withValue = (row) => ({ row, value: rowRubValue(row, props.rates, props.ratesDaily, props.perPercent) })
@@ -3764,7 +3823,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         h('div', { style: { fontSize: 10.5, ...muted } },
           [
             spend.sources
-              ? `источники: DSH ${spend.sources.dsh.sessions} · Codex ${spend.sources.codex.sessions} · ZCode ${spend.sources.zcode.sessions} · всего ${sourceSessions} ${pluralWord(sourceSessions, 'сессия', 'сессии', 'сессий')}`
+              ? `источники: DSH ${spend.sources.dsh.sessions} · Codex ${spend.sources.codex.sessions} · всего ${sourceSessions} ${pluralWord(sourceSessions, 'сессия', 'сессии', 'сессий')}`
               : '',
             spend.generated_at
               ? `собрано ${new Date(spend.generated_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`
@@ -4129,20 +4188,20 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ['RUNNING', 'REVIEW', 'BLOCKED', 'PLANNING', 'WAITING_APPROVAL', 'QUEUED', 'DEFERRED'].includes(item.status))]
         .map(item => [item.id, item])).values())
       const plans = (taskSource.plans && taskSource.plans.items) || []
-      // Отложенные планы: не в очереди решений, но владелец должен их видеть.
-      const pausedPlans = (taskSource.plans && taskSource.plans.paused && taskSource.plans.paused.items) || []
-      const pausedPlansTotal = (taskSource.plans && taskSource.plans.paused && taskSource.plans.paused.total) || pausedPlans.length
-      // Архив планов для вкладки «Последние» (T-0150): сборщик отдаёт все планы,
-      // включая закрытые. Если storage/tasks.json ещё старого формата — показываем
-      // хотя бы открытые и отложенные, чтобы вкладка не пустовала.
-      const recentPlanSource = (taskSource.plans && taskSource.plans.recent) || {}
+      const pausedSnapshot = taskSource.plans?.paused?.items || []
+      // Вкладка «Все»: полный список, включая закрытые планы; старый снимок может быть неполным.
+      const recentPlanSource = taskSource.plans?.recent || {}
       const recentPlans = (Array.isArray(recentPlanSource.items) && recentPlanSource.items.length
         ? recentPlanSource.items
-        : plans.concat(pausedPlans))
+        : plans.concat(pausedSnapshot))
         .slice()
         .sort((a, b) => String(b.created || '').localeCompare(String(a.created || ''))
           || String(b.id || '').localeCompare(String(a.id || '')))
       const recentPlansTotal = Number(recentPlanSource.total) || recentPlans.length
+      // Полный снимок может содержать PAUSED за пределами короткой секции paused.items.
+      const pausedPlans = Array.from(new Map([...pausedSnapshot, ...recentPlans]
+        .filter(item => item.status === 'PAUSED').map(item => [item.id, item])).values())
+      const pausedPlansTotal = Math.max(Number(taskSource.plans?.paused?.total) || 0, pausedPlans.length)
       // Планы, которые стоят именно из-за владельца: остальным нужен агент.
       const ownerPlans = plans.filter(item => item.waiting && item.waiting.on === 'owner')
       const activePlans = plans.filter(item => item.waiting?.on !== 'owner')
@@ -4322,7 +4381,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const reviewTasks = openTasks.filter(item => item.status === 'REVIEW')
       // На согласовании идут первыми: с них начинается работа, приёмка — после.
       const ownerTasks = waitingTasks.concat(reviewTasks)
-      const activeTasks = openTasks.filter(item => !OWNER_STATUSES[item.status])
+      const deferredTasks = openTasks.filter(item => item.status === 'DEFERRED')
+        .sort((a, b) => String(b.created || '').localeCompare(String(a.created || ''))
+          || String(b.id || '').localeCompare(String(a.id || '')))
+      const activeTasks = openTasks.filter(item => item.status !== 'DEFERRED' && !OWNER_STATUSES[item.status])
       const workingTasks = openTasks.filter(item => RUNNING_STATUSES[item.status])
       const ownerWaiting = ownerTasks.length + ownerPlans.length
       const ownerTasksHint = ownerTasks.length
@@ -4343,10 +4405,12 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const taskTabs = [
         { key: 'waiting', label: 'Ждут вас', count: ownerTasks.length,
           dot: OWNER_WAITING_COLOR, title: 'Показать: задачи, ждущие вашего решения' },
-        { key: 'active', label: 'Открытые', count: activeTasks.length,
-          dot: '#3b82c4', title: 'Открытые задачи без согласования и приёмки' },
-        { key: 'recent', label: 'Последние', count: recentTotal,
-          dot: '#2e9e6b', title: 'Показать: последние задачи' },
+        { key: 'active', label: 'В работе', count: activeTasks.length,
+          dot: '#3b82c4', title: 'Открытые задачи без отложенных, согласования и приёмки' },
+        { key: 'deferred', label: 'Отложенные', count: deferredTasks.length,
+          dot: '#8a8a8a', title: 'Показать: отложенные задачи' },
+        { key: 'recent', label: 'Все', count: recentTotal,
+          dot: '#2e9e6b', title: 'Все задачи, включая закрытые' },
       ]
       const taskTabValue = taskTabs.some(tab => tab.key === taskTab) ? taskTab : ownerTasks.length ? 'waiting' : 'active'
       const cards = new Map([...tasks, ...openTasks].map(item => [item.id, item]))
@@ -4355,23 +4419,27 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         .map(item => item.project).filter(Boolean))].sort()
       const scope = scopeOptions.includes(projectScope) ? projectScope : ''
       const taskSelection = taskTabValue === 'waiting' ? ownerTasks
+        : taskTabValue === 'deferred' ? deferredTasks
         : taskTabValue === 'recent' ? tasks
         : runningOnly ? workingTasks : activeTasks
       const taskEmptyText = taskTabValue === 'waiting' ? 'Задач, ждущих вашего решения, нет'
+        : taskTabValue === 'deferred' ? 'Отложенных задач нет'
         : taskTabValue === 'recent' ? 'Задач пока нет'
         : 'Открытых задач нет'
       // Как у задач: решения владельца отделены от остальных открытых.
-      // Отложенные остаются доступны отдельным списком внутри «Открытых».
       const planTabs = [
         { key: 'waiting', label: 'Ждут вас', count: ownerPlansTotal,
           dot: OWNER_WAITING_COLOR, title: 'Планы, ждущие вашего решения' },
-        { key: 'open', label: 'Открытые', count: Math.max(activePlans.length, plansTotal - ownerPlansTotal),
+        { key: 'open', label: 'В работе', count: Math.max(activePlans.length, plansTotal - ownerPlansTotal),
           dot: '#3b82c4', title: 'Открытые планы без решения владельца' },
-        { key: 'recent', label: 'Последние', count: recentPlansTotal,
-          dot: '#2e9e6b', title: 'Последние планы, включая завершённые и отменённые' },
+        { key: 'paused', label: 'Отложенные', count: pausedPlansTotal,
+          dot: '#8a8a8a', title: 'Планы на паузе' },
+        { key: 'recent', label: 'Все', count: recentPlansTotal,
+          dot: '#2e9e6b', title: 'Все планы, включая завершённые и отменённые' },
       ]
       const planTabValue = planTabs.some(tab => tab.key === planTab) ? planTab : ownerPlansTotal ? 'waiting' : 'open'
       const planSelection = planTabValue === 'waiting' ? ownerPlans
+        : planTabValue === 'paused' ? pausedPlans
         : planTabValue === 'recent' ? recentPlans
         : activePlans
       const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -4500,7 +4568,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h(PanelSection, {
               id: panelId + '-tasks', title: 'Задачи',
               dot: '#3b82c4',
-              ariaLabel: 'Задачи: ждут вас, открытые, последние',
+              ariaLabel: 'Задачи: ждут вас, в работе, все',
               right: h('button', {
                 type: 'button',
                 className: 'ahp-link',
@@ -4556,7 +4624,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h(PanelSection, {
               id: panelId + '-plans', title: 'Планы',
               dot: OWNER_WAITING_COLOR,
-              ariaLabel: 'Планы: открытые, отложенные и последние',
+              ariaLabel: 'Планы: ждут вас, в работе, отложенные, все',
               right: h('button', {
                 type: 'button',
                 className: 'ahp-link',
@@ -4592,17 +4660,9 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                     }))
                   : h('div', { style: { ...muted, fontSize: 11.5, padding: '1px 0' } },
                       searching ? 'Совпадений нет' : planTabValue === 'waiting' ? 'Планов, ждущих вашего решения, нет'
+                        : planTabValue === 'paused' ? 'Отложенных планов нет'
                         : planTabValue === 'recent' ? 'Планов пока нет'
                         : 'Открытых планов нет')),
-              !searching && planTabValue === 'open' && pausedPlansTotal
-                ? h('details', { style: { minWidth: 0 } },
-                    h('summary', { style: { ...muted, fontSize: 10.5, cursor: 'pointer' } }, 'Отложенные: ' + pausedPlansTotal),
-                    h('div', { className: 'ahp-list' },
-                      pausedPlans.map(item => h(PlanRow, { key: 'paused-' + item.id, item, onOpen: openCard }))),
-                    pausedPlansTotal > pausedPlans.length
-                      ? h('div', { style: small }, `ещё ${pausedPlansTotal - pausedPlans.length} — в папке plans`)
-                      : null)
-                : null,
               !searching && planRowsTotal > planRowsToShow.length
                 ? h('div', { style: { ...muted, fontSize: 10.5, paddingLeft: 3 } },
                     `ещё ${planRowsTotal - planRowsToShow.length} — в папке plans`)
