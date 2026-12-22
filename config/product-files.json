@@ -59,6 +59,8 @@
     "tools/adapters/run-opencode.sh",
     "tools/agents.py",
     "tools/attention.py",
+    "tools/attention_snapshot.py",
+    "tools/automation_cycle.py",
     "tools/available.py",
     "tools/backup.py",
     "tools/balances.py",

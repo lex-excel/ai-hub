@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import json
+import os
 import math
 import re
 import sys
@@ -104,6 +105,8 @@ STATUS_LABELS = {
     "attention": "внимание",
     "stale": "устарело",
     "unknown": "нет данных",
+    "planned": "Запланировано",
+    "running": "В работе",
 }
 
 
@@ -702,9 +705,29 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
         else:
             last_text = "нет журнала запуска"
 
-    following = next_run_for(job, last, now)
+    since = parse_dt(job.get("since"))
+    if since and now < since:
+        status, last, last_text, detail = "planned", None, f"первый запуск {since:%d.%m.%Y %H:%M}", ""
+    if job.get("cycle_runner") == "true":
+        import automation_cycle
+        cycle_id = str(job.get("id") or "")
+        if cycle_id in automation_cycle.JOBS:
+            receipt = automation_cycle.status(hub, cycle_id, now)
+            if receipt and (not since or now >= since):
+                run_state = receipt.get("state")
+                last = parse_dt(receipt.get("finished_at") or receipt.get("started_at"))
+                status = {"completed": "ok", "partial": "attention", "failed": "attention", "running": "running"}.get(run_state, "unknown")
+                last_text = {"completed": "результат подтверждён", "partial": "частичный результат", "failed": "ошибка запуска", "running": "запуск в работе"}.get(run_state, "нет результата")
+                detail = str(receipt.get("evidence") or "")
+                if status == "running" and last and (now-last).total_seconds() > 45*60:
+                    status, last_text = "attention", "запуск без итога; нужна проверка"
+            elif not since or now >= since:
+                status, last_text = "attention", "нет результата текущего периода"
+                detail = "Независимый запуск ещё не подтвердил результат; прежний журнал сохранён."
+    following = since if since and now < since else next_run_for(job, last, now)
     return {
         "id": str(job.get("id") or ""),
+        "scope": job.get("scope", "common"),
         "name": str(job.get("name") or ""),
         "agent": str(job.get("agent") or ""),
         "what": str(job.get("what") or ""),
@@ -735,8 +758,40 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
 
 
 def load_autotasks(hub: Path) -> list[dict]:
-    text = read_text(hub / "config" / "autotasks.yaml")
-    return parse_autotasks(text)
+    common = parse_autotasks(read_text(hub / "config" / "autotasks.yaml"))
+    jobs = {job["id"]: dict(job, scope="common") for job in common}
+    if len(jobs) != len(common):
+        raise ValueError("Повтор id в config/autotasks.yaml")
+
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        return list(jobs.values())
+    local_path = Path(local_app_data) / "AI-Hub" / "automations" / "autotasks.yaml"
+    if not local_path.is_file():
+        return list(jobs.values())
+    text = local_path.read_text(encoding="utf-8-sig")
+    match = re.search(r"^hub: (.+)$", text, re.M)
+    if not match:
+        raise ValueError(f"Нет привязки hub в {local_path}")
+    if Path(match[1]).resolve() != hub.resolve():
+        return list(jobs.values())
+
+    seen = set()
+    for job in parse_autotasks(text):
+        job_id = job["id"]
+        if job_id in seen:
+            raise ValueError(f"Повтор id {job_id} в {local_path}")
+        seen.add(job_id)
+        if job_id in jobs:
+            allowed = {"id", "schedule_id", "since"}
+            if job.get("cycle_runner") == "true" and job.get("source_kind") in ("windows", "dot"):
+                allowed = {"id", "source_kind", "source_note", "source_script", "automation_id", "cycle_runner", "since"}
+            if jobs[job_id].get("source_kind") != "dsh" or set(job) - allowed:
+                raise ValueError(f"Недопустимая локальная привязка {job_id}")
+            jobs[job_id].update(job)
+        else:
+            jobs[job_id] = dict(job, scope="local")
+    return list(jobs.values())
 
 
 # --------------------------------------------------------------- сборка

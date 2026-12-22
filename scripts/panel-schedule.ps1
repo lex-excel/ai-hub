@@ -5,7 +5,7 @@
 #
 # Jobs:
 #   AI-Hub balances  every 2 minutes  -> storage\balances.json, storage\spend.json (network + logs)
-#   AI-Hub tasks     every 1 minute   -> storage\tasks.json (cards and open plans, no network)
+#   AI-Hub tasks     every 1 minute   -> storage\tasks.json and attention fallback (cards and open plans, no model calls)
 # The panel itself only reads these files, so the cadence here is the freshness the owner sees.
 [CmdletBinding()]
 param([switch]$TasksOnly, [switch]$PlanOnly)

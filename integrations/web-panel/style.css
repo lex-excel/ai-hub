@@ -83,3 +83,8 @@
 .ahp-board .ahp-scroll[aria-label="Расходы"] section:not([aria-label]){background:var(--surface)!important;border:1px solid var(--border)!important;border-radius:10px;padding:9px 10px!important}
 .ahp-board .ahp-scroll[aria-label="Расходы"] section:not([aria-label])>div:first-child{border-bottom:1px solid var(--border);padding-bottom:5px}
 .ahp-board .ahp-btn[aria-pressed=false]{border-color:var(--border)!important;opacity:1!important}
+/* Раскрываемые блоки в пульте: сетка выделяет реальную высоту содержимого, а не сжимает строку при нехватке места. */
+@media(min-width:801px){.ahp-board .ahp-dashboard{grid-auto-rows:max-content;align-content:start}}
+.ahp-board .ahp-dashboard>.ahp-warning{min-width:0;max-width:100%;align-self:stretch;flex-shrink:0}
+.ahp-board .ahp-warning[open]{overflow:auto;max-height:44vh;overscroll-behavior:contain}
+.ahp-board .ahp-warning p{margin:6px 0;overflow-wrap:anywhere}

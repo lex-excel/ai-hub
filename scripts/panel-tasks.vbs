@@ -2,7 +2,7 @@
 ' Runs every minute from the scheduled task "AI-Hub tasks".
 ' Writes storage/tasks.json so open and closed cards and pending ideas stay current between balance runs.
 ' Then writes storage/agents.json for the panel's Agents section (roles, skills, autotasks).
-Dim shell, fso, hub, py, candidate, candidates, script, out
+Dim shell, fso, hub, py, candidate, candidates, script, out, rc
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 hub = fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName))
@@ -25,3 +25,8 @@ shell.Run """" & py & """ -3 -B """ & script & """ --tasks-only --out """ & out 
 script = hub & "\tools\agents.py"
 out = hub & "\storage\agents.json"
 shell.Run """" & py & """ -3 -B """ & script & """ --out """ & out & """", 0, False
+
+' Fallback signals when Harness is closed; fresh snapshots are skipped.
+script = hub & "\tools\attention_snapshot.py"
+rc = shell.Run("""" & py & """ -3 -B """ & script & """", 0, True)
+If rc <> 0 Then WScript.Quit rc

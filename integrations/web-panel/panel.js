@@ -206,7 +206,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ['Кодировка и переносимость', 'Текст читают в UTF-8 и сохраняют исходные переводы строк и BOM. Чистый контур разворачивают из общего слоя; личные файлы переносят отдельно.', 'AGENTS.md', 'docs/LAYERS.md'],
       ]],
       ['Расписания и восстановление', [
-        ['Где планируются повторы', 'Расписания ИИ создаются в DSH desktop, реестр описывает их без универсальных ID. Системными заданиями Windows управляют владелец или штатные скрипты хаба.', 'docs/BACKGROUND_TASKS.md', 'config/autotasks.yaml'],
+        ['Где планируются повторы', 'Для каждого автодействия выбирается один триггер: Windows либо согласованный ИИ-клиент. Реестр и фактические квитанции хранятся в AI-Hub; Harness открывать не обязательно.', 'docs/BACKGROUND_TASKS.md', 'config/autotasks.yaml'],
         ['Сбой и догоняющий запуск', 'После простоя сверяют последний подтверждённый результат и догоняют только незавершённое. Для частого сборщика достаточно свежего снимка.', 'docs/WORKFLOW.md', 'docs/BACKGROUND_TASKS.md'],
         ['Фоновая работа', 'Сборщики запускаются без консольных окон и смены фокуса. Результат или ошибка видны в артефакте, журнале или статусе панели.', 'docs/BACKGROUND_TASKS.md', 'plugins/balances-panel/docs/DETAIL.md'],
         ['Полный бэкап и восстановление', 'Полный комплект охватывает хаб, профиль Harness, рабочую панель и офис. Локальные Git-снимки решают другую задачу. Проверяют свежесть, целостность и восстановление отдельно.', 'docs/LAYERS.md', 'docs/BACKUP-AND-RESTORE.md'],
@@ -1860,9 +1860,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       unknown: { color: '#8a8a8a', label: 'нет данных' },
       planned: { color: '#5885bb', label: 'запланировано' },
       disabled: { color: '#8a8a8a', label: 'отключено' },
+      running: { color: '#2e9e6b', label: 'в работе' },
     }
     const ROOM_DOT = { management: '#3b82c4', work: '#2e9e6b', control: '#8a6bbf' }
-    const SOURCE_KIND = { windows: 'Планировщик Windows', dsh: 'DSH' }
+    const SOURCE_KIND = { windows: 'Планировщик Windows', dsh: 'Harness', dot: 'Dot' }
 
     // ISO-время сборщика (2026-12-06T17:44:00) → 06.12 17:44.
     function agentMoment(value) {
