@@ -133,7 +133,7 @@ class RecoveryDrill(unittest.TestCase):
                 self.assertEqual(worker.main(["once"]), 2)
                 self.assertEqual(hub.read_task(hub.get_task_path("T-9102"))[0]["status"], "BLOCKED")
                 self.assertIsNone(hubio.read_json(queue)["active"])
-                self.assertIn(worker.graph_blocker(*worker.eligible_tasks()[0]), ("Многоэтапная задача: следующий шаг выбирает Кондуктор через tools/steps.py",))
+                self.assertIn(worker.graph_blocker(*worker.eligible_tasks()[0]), ("Многоэтапная задача: следующий шаг выбирает Координатор через tools/steps.py",))
                 self.assertEqual(worker.main(["once"]), 0)
                 execute.assert_not_called()
                 launch.assert_not_called()

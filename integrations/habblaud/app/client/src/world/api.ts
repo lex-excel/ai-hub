@@ -72,7 +72,17 @@ export interface SoundCue {
   count?: number;
 }
 
+export type TourTarget = 'overview' | 'reception' | 'management' | 'work' | 'control' | 'directors' | 'analyst' | 'conductor' | 'auditor';
+
+export interface TourView {
+  focus(target: TourTarget, inset: { top: number; bottom: number }, reducedMotion: boolean): void;
+  bounds(): { x: number; y: number; w: number; h: number } | null;
+  restore(): void;
+}
+
 export interface WorldApi {
+  /** Временный режиссёрский режим: только кадр и отображение, без изменения задач. */
+  startTour?(): TourView | undefined;
   /** Seleciona (ou limpa) um agente/sala. `focus` move a câmera até ele. */
   select(sel: Selection, opts?: { focus?: boolean }): void;
   getSelection(): Selection;

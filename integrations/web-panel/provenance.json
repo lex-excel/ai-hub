@@ -1,5 +1,5 @@
 {
   "source": "plugins/balances-panel/client.js",
-  "sha256": "f70edae7382221aef6a96dbfd62ff9e2f64efb843077e7ea8d225ecde8cd0843",
+  "sha256": "cad05ab65bc4c28e790e5acb2489e91aeeff98ba179a783804c610cbb5172a45",
   "adaptation": "standalone React export + responsive dashboard classes + constrained release link + standalone theme surface and contrast tokens"
 }

@@ -36,6 +36,7 @@ import { TimelapsePlayer } from './timelapse';
 import { Toasts } from './toasts';
 import { UpdateToaster } from './version';
 import { TopBar } from './topbar';
+import { officeTourButton } from './office-tour';
 import { UpdateBanner } from './update';
 import { WorldPopups } from './world/world-popups';
 import { WorldChip } from './world/world-chip';
@@ -234,6 +235,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
   help = new HelpDialog();
   const day = new DayLauncher(ctx, (el) => root.append(el));
   topbar.addPanelButton(day.button);
+  if (world.startTour) topbar.addPanelButton(officeTourButton(root, world, () => !inCity() && !timelapse.isOpen && !help.isOpen && !settings.isOpen && !worldDialog.isOpen && !document.querySelector('dialog[open]')));
   // Botão direito numa sala (lista lateral ou escritório): renomear.
   const renamer = new RoomRenamer(ctx);
   ctx.renameRoom = (id, at) => renamer.open(id, at);
@@ -306,7 +308,7 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
     target: window,
     timeout: () => idleOverviewMs(prefs.idleOverview),
     // Таймлапс показывает другой день, а в скрытой вкладке анимации всё равно не видно.
-    ready: () => !document.hidden && !ctx.isTimelapseOpen(),
+    ready: () => !document.hidden && !ctx.isTimelapseOpen() && !root.classList.contains('office-tour-obscured'),
     reset: () => ctx.camera('overview'),
   });
   idleOverview.attach();
@@ -349,10 +351,12 @@ export function createUI(root: HTMLElement, store: OfficeStore, world: WorldApi,
   }, SHELL_CLOCK_MS);
 
   addEventListener('keydown', (e) => onKey(e));
-  addEventListener('habblaud:center', () => ctx.camera('overview'));
+  addEventListener('habblaud:center', () => {
+    if (!root.classList.contains('office-tour-obscured')) ctx.camera('overview');
+  });
 
   function onKey(e: KeyboardEvent): void {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || root.classList.contains('office-tour-obscured')) return;
     // Na cidade os atalhos do escritório ficam desligados: Esc fecha o cartão aberto ou volta ao escritório.
     if (inCity()) {
       if (e.key === 'Escape') {

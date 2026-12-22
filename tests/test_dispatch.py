@@ -1,4 +1,4 @@
-"""Проверки кондуктора (tools/dispatch.py)."""
+"""Проверки координатора (tools/dispatch.py)."""
 
 from __future__ import annotations
 

@@ -46,7 +46,7 @@ OPEN_STATUSES = (
     "BLOCKED", "WAITING_APPROVAL", "REVIEW", "RUNNING", "QUEUED", "PLANNING", "DEFERRED",
 )
 
-# Задачи, которые сейчас в зоне агента. Пересечения нормальны: кондуктор отвечает
+# Задачи, которые сейчас в зоне агента. Пересечения нормальны: координатор отвечает
 # за весь конвейер, профильные агенты — за свой этап.
 TASK_ZONES = {
     "conductor": lambda item: item["status"] in OPEN_STATUSES,

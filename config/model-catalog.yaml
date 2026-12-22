@@ -184,7 +184,7 @@ models:
     status: active
     delegable: false
     sources: [https://learn.chatgpt.com/docs/developer-commands?surface=cli]
-    note: Кандидат для кондуктора и сложной приёмки; в делегирование не берётся.
+    note: Кандидат для координатора и сложной приёмки; в делегирование не берётся.
 
   gpt-6.1-terra:
     provider: openai-codex

@@ -2119,7 +2119,7 @@ def main():
     mutating = bool(command and getattr(args, command, None) in write_cmds.get(args.cmd, set()))
     if mutating and os.environ.get("AI_HUB_DELEGATED") == "1":
         sys.exit("Дочерний запуск не управляет карточками: статус, согласование и закрытие "
-                 "делает кондуктор после приёмки.")
+                 "делает координатор после приёмки.")
     if mutating and args.func != cmd_task_launch:  # launch сам блокирует только запись, не сессию
         with task_write_lock():
             args.func(args)

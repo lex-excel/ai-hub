@@ -188,7 +188,7 @@ def graph_blocker(task, reference):
         return "Карточка изменилась"
     scope = hub.scope_digest(meta, body)
     if hub.stages_required(body, scope, hub.HUB / "artifacts" / task_id):
-        return "Многоэтапная задача: следующий шаг выбирает Кондуктор через tools/steps.py"
+        return "Многоэтапная задача: следующий шаг выбирает Координатор через tools/steps.py"
     return ""
 
 

@@ -355,7 +355,10 @@ export class Renderer {
 
   // =================================================================== frame
 
-  frame(now: number, dt: number, opts: WorldOptions, sel: { agent: string | null; room: string | null; hover: string | null }): void {
+  private presentation = false;
+
+  frame(now: number, dt: number, opts: WorldOptions, sel: { agent: string | null; room: string | null; hover: string | null }, presentation = false): void {
+    this.presentation = presentation;
     const { ctx, camera } = this;
     this.date.setTime(this.clock());
     this.dt = dt;
@@ -700,7 +703,7 @@ export class Renderer {
             board.y += 6;
             board.h -= 6;
           }
-          this.safe(() => this.art.drawBoard(ctx, board, vis.room?.board ?? [], now));
+          if (!this.presentation) this.safe(() => this.art.drawBoard(ctx, board, vis.room?.board ?? [], now));
         }
         return;
       }
@@ -711,7 +714,7 @@ export class Renderer {
         ctx.drawImage(s.base.canvas, o.x, o.y + rise);
         const r = s.base.rects?.tv;
         if (vis.id === DIRECTORS_ID) {
-          if (r) drawExecutiveScreen(ctx, o.x + r.x, o.y + rise + r.y, r.w, r.h, this.sim.executive?.report ?? null);
+          if (r && !this.presentation) drawExecutiveScreen(ctx, o.x + r.x, o.y + rise + r.y, r.w, r.h, this.sim.executive?.report ?? null);
           return;
         }
         // roda na TV do lounge: o programa escolhido (futebol, novela, desenho) ou o videogame

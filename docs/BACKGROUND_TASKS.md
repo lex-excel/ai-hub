@@ -122,7 +122,7 @@ Windows-задания и расписания DSH представлены в `
 
 Недельные процедуры, которые в Планировщике не стоят и остаются ручными:
 
-- `py -3 -B tools\learn.py sync` и `stats` (`docs/LEARNING.md`) — кондуктор
+- `py -3 -B tools\learn.py sync` и `stats` (`docs/LEARNING.md`) — координатор
   делает их после задачи или раз в неделю, отдельного задания нет;
 - `py -3 -B tools\backup.py check --deep` (`agents/backup.md`) — проверка
   git bundle и состава tree; запускается вручную, когда нужна глубокая сверка.

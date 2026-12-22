@@ -1,7 +1,7 @@
 ---
 name: ai-hub-conductor
 description: "Dot ведёт поручение AI-Hub до проверки результата, экономит лимиты Codex через DeepSeek и продолжает задачу по карточке."
-when: [личный кондуктор, экономить лимиты Codex, делегировать DeepSeek, продолжить задачу, Dot, ai-hub-conductor]
+when: [личный координатор, личный кондуктор, экономить лимиты Codex, делегировать DeepSeek, продолжить задачу, Dot, ai-hub-conductor]
 tags: [conductor, dot, deepseek, codex]
 level: L1
 cost: paid

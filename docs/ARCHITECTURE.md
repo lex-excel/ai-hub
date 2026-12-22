@@ -3,7 +3,7 @@
 ## Текущий контур
 
 ```text
-Владелец → Кондуктор (Harness или подключённый Dot)
+Владелец → Координатор (Harness или подключённый Dot)
   → Аналитик → DRAFT-план или карточка T-XXXX
   → intake → task approve → task start → dispatch brief --json
   → launch.allow + route / model / effort / scope

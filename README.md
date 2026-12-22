@@ -67,7 +67,7 @@ DeepSeek Harness, ИИ-офис и сами настройки Harness. Вмес
 - [docs/INSTALL.md](docs/INSTALL.md) — установка и первичная настройка.
 - [docs/UPDATE.md](docs/UPDATE.md) — обновление экземпляра.
 - [docs/BACKUP-AND-RESTORE.md](docs/BACKUP-AND-RESTORE.md) — резервные копии и восстановление.
-- [docs/WORKFLOW.md](docs/WORKFLOW.md) — цикл работы кондуктора.
+- [docs/WORKFLOW.md](docs/WORKFLOW.md) — цикл работы координатора.
 - [Приёмка и закрытие задач](docs/DELEGATION.md#гейт-закрытия): проверка результата,
   доказательства для инфраструктуры и отдельное ревью важных изменений.
 - [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md) — протокол задач и статусы.

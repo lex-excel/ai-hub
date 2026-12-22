@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Кондуктор AI-Hub: единый бриф на задачу, приём вопросов, запись исхода.
+"""Координатор AI-Hub: единый бриф на задачу, приём вопросов, запись исхода.
 
 Собирает в одном месте то, что раньше приходилось держать в голове:
 уровень данных, маршрут, подходящие навыки, уроки прошлых задач и экономику.
@@ -679,7 +679,7 @@ def render_brief(brief: dict) -> str:
     if second and not brief.get("selected_route"):
         lines.append(f"Следующая ступень: маршрут {second.get('route')} "
                      f"({second.get('billing') or '?'}: {second.get('provider') or '—'}/"
-                     f"{second.get('model') or '—'}) — только явным решением кондуктора.")
+                     f"{second.get('model') or '—'}) — только явным решением координатора.")
 
     candidates = brief.get("candidates") or []
     if candidates:
@@ -793,7 +793,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-    parser = argparse.ArgumentParser(description="Кондуктор AI-Hub")
+    parser = argparse.ArgumentParser(description="Координатор AI-Hub")
     sub = parser.add_subparsers(dest="command", required=True)
 
     intake = sub.add_parser("intake", help="пробелы постановки и вопросы владельцу")

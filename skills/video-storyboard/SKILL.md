@@ -5,7 +5,7 @@ when: [напиши сценарий ролика, раскадровка мул
 tags: [video, script, storyboard, animation]
 level: L2
 cost: free
-requires: []
+requires: [ux-copy-ru]
 agents: [creative-producer, analyst]
 ---
 
@@ -38,3 +38,6 @@ agents: [creative-producer, analyst]
 
 [Пример одного сюжета в четырёх жанрах](examples/four-formats.md).
 [Источники и общий порядок](../../docs/CREATIVE_PRODUCTION.md).
+
+## Речь и титры
+На этапе чернового сценария и перед финальной сборкой примени [ux-copy-ru](../ux-copy-ru/SKILL.md) и [сценарный редактор](../ux-copy-ru/references/presentation-copy.md). Человеческий рассказ — конкретная ситуация, действие и итог; титры не повторяют выноски, из текста убираются лозунги и искусственные противопоставления. Проверь фразы вслух с реальным временем сцены.

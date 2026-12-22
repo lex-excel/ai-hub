@@ -5,7 +5,7 @@ when: [сделай презентацию, оформи слайды для р�
 tags: [presentations, powerpoint, storytelling, data-viz]
 level: L2
 cost: free
-requires: []
+requires: [ux-copy-ru]
 agents: [creative-producer, analyst]
 ---
 
@@ -32,3 +32,6 @@ agents: [creative-producer, analyst]
 с порогом → какие данные перепроверяем → кто отвечает и к какому сроку.
 Не подставлять вымышленные цифры в рабочий доклад.
 [Microsoft: доступные слайды](https://support.microsoft.com/ru-ru/accessibility/powerpoint/make-your-powerpoint-presentations-accessible-to-people-with-disabilities).
+
+## Редактура перед отрисовкой
+До верстки и после неё примени [ux-copy-ru](../ux-copy-ru/SKILL.md) и [проверку текста слайдов](../ux-copy-ru/references/presentation-copy.md). Сначала конкретная проблема аудитории и один доказательный пример; заголовок не должен быть лозунгом, вывод не повторяет вступление. Для существенной презентации проведи вычитку другим читателем, проверь смысл и доступность, затем финальный экран.

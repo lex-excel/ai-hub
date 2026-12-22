@@ -3,9 +3,9 @@
 import * as artModule from '../art';
 import { TILE, type ArtModule } from '../art/api';
 import type { OfficeStore } from '../net/store';
-import { DEFAULT_WORLD_OPTIONS, seasonFor, seasonalThemeFor, type Selection, type SocialEvent, type SoundCue, type WorldApi, type WorldOptions, type WorldPlayback } from './api';
+import { DEFAULT_WORLD_OPTIONS, seasonFor, seasonalThemeFor, type Selection, type SocialEvent, type SoundCue, type TourTarget, type TourView, type WorldApi, type WorldOptions, type WorldPlayback } from './api';
 import { loadWorldAssets, type WorldAssets } from './assets';
-import { Camera, overviewFrame } from './camera';
+import { Camera, overviewFrame, type Bounds } from './camera';
 import { createDebug, type WorldDebug } from './debug';
 import { BUILDING_H, COL_W } from './constants';
 import { RECEPTION_ID } from './layout/core';
@@ -84,6 +84,8 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
   let suspended = false;
   let suspendedAt = 0;
   let overviewActive = true;
+  let tourActive = false;
+  let normalTourInsets: typeof camera.insets | null = null;
   let framed = false;
   let lastCols = -1;
   const abort = new AbortController();
@@ -192,6 +194,86 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
     const zoom = Math.min(4, Math.max(camera.minZoom, camera.snapZoom(fit, 'down')));
     const c = camera.centerFor(rect.x + rect.w / 2, rect.y + rect.h / 2, zoom);
     camera.animateTo(c.x, c.y, zoom, Date.now(), 420);
+  };
+
+  // На экскурсии скрыты все реальные названия, метки задач и всплывающие события.
+  // Симуляция живёт как прежде: управляем только кадром и видимостью интерфейса.
+  const roleId = (role: string): string => 'ai-hub-role-' + role;
+  const roomBounds = (id?: string): Bounds | null => {
+    if (!id) return null;
+    const r = (sim.rooms.get(id)?.layout ?? sim.building.core.find(room => room.id === id))?.rect;
+    return r ? { x: r.x * TILE, y: r.y * TILE, w: r.w * TILE, h: r.h * TILE } : null;
+  };
+  const hubRoomId = (room: 'management' | 'work' | 'control') =>
+    room === 'management' ? sim.person(roleId('conductor'))?.roomId ?? sim.person(roleId('analyst'))?.roomId
+      ?? [...sim.rooms.values()].find(r => r.info.name.includes('Управление'))?.id : 'ai-hub:' + room;
+  const startTour = (): TourView | undefined => {
+    if (tourActive || playback || visitMode || suspended) return;
+    const saved = { x: camera.x, y: camera.y, zoom: camera.zoom, follow: camera.follow, overview: overviewActive };
+    normalTourInsets = { ...camera.insets };
+    tourActive = true;
+    let target: TourTarget = 'overview';
+    let follows: string | null = null;
+    let restored = false;
+    const targetBounds = () => {
+      if (follows) {
+        const person = sim.person(follows);
+        if (person) return { x: person.x - 19, y: person.y - 34, w: 38, h: 41 };
+      }
+      switch (target) {
+        case 'reception': return roomBounds(RECEPTION_ID);
+        case 'directors': return roomBounds(DIRECTORS_ID) ?? roomBounds(RECEPTION_ID);
+        case 'management': case 'conductor': case 'analyst': return roomBounds(hubRoomId('management')) ?? roomBounds(RECEPTION_ID);
+        case 'control': case 'auditor': return roomBounds(hubRoomId('control'));
+        case 'work': return roomBounds(hubRoomId('work'));
+        default: return null;
+      }
+    };
+    return {
+      focus(next, inset, reduced) {
+        if (restored) return;
+        target = next;
+        camera.insets = { top: inset.top, bottom: inset.bottom, left: 0, right: 0 };
+        updateBounds();
+        follows = null;
+        if (!reduced && (next === 'conductor' || next === 'analyst' || next === 'auditor')) {
+          const id = roleId(next);
+          if (sim.person(id)) follows = id;
+        }
+        const rect = targetBounds();
+        if (!rect) { overview(!reduced); return; }
+        overviewActive = false;
+        camera.follow = follows;
+        camera.stop();
+        const zoom = Math.min(follows ? 3.5 : 4, Math.max(camera.minZoom, camera.fitZoom(rect, 25)));
+        const center = camera.centerFor(rect.x + rect.w / 2, rect.y + rect.h / 2, zoom);
+        if (reduced) { camera.x = center.x; camera.y = center.y; camera.zoom = zoom; camera.clamp(); }
+        else camera.animateTo(center.x, center.y, zoom, Date.now(), 850);
+      },
+      bounds() {
+        if (restored) return null;
+        const r = targetBounds();
+        if (!r) return null;
+        const a = camera.worldToScreen(r.x, r.y), b = camera.worldToScreen(r.x + r.w, r.y + r.h);
+        return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y };
+      },
+      restore() {
+        if (restored) return;
+        restored = true;
+        tourActive = false;
+        if (normalTourInsets) camera.insets = normalTourInsets;
+        normalTourInsets = null;
+        updateBounds();
+        camera.stop();
+        overviewActive = saved.overview;
+        if (saved.overview) overview(false);
+        else {
+          camera.x = saved.x; camera.y = saved.y; camera.zoom = saved.zoom;
+          camera.follow = saved.follow && sim.person(saved.follow) ? saved.follow : null;
+          camera.clamp();
+        }
+      },
+    };
   };
 
   let watched = '';
@@ -370,11 +452,13 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
       const followCh = camera.follow ? sim.person(camera.follow) : undefined;
       if (camera.follow && !followCh) camera.follow = null;
       camera.update(real, followCh ? camera.centerFor(followCh.x, followCh.y - 12, camera.zoom) : null, realDt, !overviewActive);
-      renderer.frame(now, dt, options, { agent: selection?.type === 'agent' ? selection.id : null, room: selection?.type === 'room' ? selection.id : null, hover });
-      overlay.draw(now, options, { agent: selection?.type === 'agent' ? selection.id : null, room: selection?.type === 'room' ? selection.id : null, hover });
+      const drawnSelection = tourActive ? { agent: null, room: null, hover: null }
+        : { agent: selection?.type === 'agent' ? selection.id : null, room: selection?.type === 'room' ? selection.id : null, hover };
+      renderer.frame(now, dt, options, drawnSelection, tourActive);
+      if (!tourActive) overlay.draw(now, options, drawnSelection);
       renderer.pruneHeads();
       // No timelapse o mundo fica mudo: o teclado e o elevador em alta velocidade só fariam barulho.
-      if (soundCbs.size && !playback) cues.update(now, (c) => soundCbs.forEach((cb) => cb(c)));
+      if (soundCbs.size && !playback && !tourActive) cues.update(now, (c) => soundCbs.forEach((cb) => cb(c)));
       if (mouse) {
         const hit = pick(mouse.x, mouse.y);
         setHover(hit?.type === 'agent' ? hit.id : null);
@@ -464,6 +548,7 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
     },
     focusAgent,
     focusRoom,
+    startTour,
     watchScene,
     overview: () => overview(true),
     zoomBy: (factor) => {
@@ -491,8 +576,10 @@ export function createWorld(canvas: HTMLCanvasElement, store: OfficeStore, o: Cr
     },
     setViewInsets: (ins) => {
       const v = (n: number | undefined, cur: number) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, n) : cur);
-      const cur = camera.insets;
-      camera.insets = { top: v(ins.top, cur.top), right: v(ins.right, cur.right), bottom: v(ins.bottom, cur.bottom), left: v(ins.left, cur.left) };
+      const cur = normalTourInsets ?? camera.insets;
+      const next = { top: v(ins.top, cur.top), right: v(ins.right, cur.right), bottom: v(ins.bottom, cur.bottom), left: v(ins.left, cur.left) };
+      if (tourActive) { normalTourInsets = next; return; }
+      camera.insets = next;
       refreshFrame(framed);
     },
     screenPositionOf: (id) => {

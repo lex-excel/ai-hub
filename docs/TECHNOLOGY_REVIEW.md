@@ -48,3 +48,10 @@
 - Маршрутизация и уровни: [docs/MODEL_ROUTING.md](MODEL_ROUTING.md)
 - Провайдеры: [config/providers.yaml](../config/providers.yaml)
 - План и задачи T-0138–T-0141 (личный слой: `plans/`, `tasks/`)
+
+## Журнал проверок инструментов
+
+| Инструмент / источник | Дата | Проверка | Вывод и решение |
+|---|---|---|---|
+| [writing-clearly](https://github.com/fockus/writing-clearly), [humanizer-ru](https://github.com/ilyautov/humanizer-ru), [presentation-creator](https://github.com/mblode/agent-skills/tree/main/skills/presentation-creator) | 22.12.2026 | Изучены инструкции, внешний код не исполнялся | Принципы адаптированы в ux-copy-ru, без установки внешних навыков. |
+| [OpenUltron](https://github.com/codeWithNitish01/OpenUltron), [OpenJarvis](https://github.com/open-jarvis/OpenJarvis) | 22.12.2026 | Документация, лицензия и открытые проблемы; запуск не проверялся | Голосовой интерфейс и метрики маршрутизации полезны как идеи. Не внедрять целиком; возможен отдельный пилот на синтетических данных и безопасных командах чтения. |

@@ -120,7 +120,7 @@ python tools/economy.py                 # человекочитаемый об�
 python tools/economy.py --json          # для скриптов
 python tools/economy.py --out storage/economy.json   # для рабочей панели
 python tools/economy.py --strict        # exit 3 при критичном предупреждении
-python tools/dispatch.py economy        # то же из кондуктора
+python tools/dispatch.py economy        # то же из координатора
 python tools/budget.py check --amount 40
 ```
 

@@ -173,7 +173,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ['Передать или продолжить работу', 'Передача идёт по номеру задачи. В карточке сохраняются проверенные результаты, решения, оставшийся шаг и ограничения. Новый чат начинает с task context.', 'AGENTS.md', 'docs/MEMORY_STANDARD.md'],
       ]],
       ['Агенты и офис', [
-        ['Роли исполнителя', 'Аналитик формулирует задачу, Кондуктор ведёт цикл, Разработчик меняет код, Техник помогает с окружением, Аудитор проверяет результат, Креатор ведёт видео и дизайн.', 'docs/WORKFLOW.md', 'agents/office.json'],
+        ['Роли исполнителя', 'Аналитик формулирует задачу, Координатор ведёт цикл, Разработчик меняет код, Техник помогает с окружением, Аудитор проверяет результат, Креатор ведёт видео и дизайн.', 'docs/WORKFLOW.md', 'agents/office.json'],
         ['Подключение роли', 'Роль подключают по совпадению задачи с условиями в реестре ролей. Роли логические: один исполнитель может применить несколько на этапах одной карточки.', 'docs/WORKFLOW.md', 'agents/office.json'],
         ['Креатор и бэкапы', 'Креатор отвечает за видео, презентации и визуальные материалы; это специальность в реестре, а не отдельный оркестратор. Резервные копии ведёт отдельный агент.', 'docs/CREATIVE_PRODUCTION.md', 'agents/office.json'],
         ['Делегирование', 'Бриф задаёт границы, уровень данных, маршрут, артефакт и проверку. Сухой прогон показывает команду, отдельный запуск выполняет её.', 'docs/DELEGATION.md', 'docs/RESULT-CONTRACT.md'],
@@ -1586,12 +1586,12 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const status = card.status
       if (status === 'WAITING_APPROVAL') return 'Владелец: согласовать постановку'
       if (status === 'REVIEW') return 'Владелец: принять результат или вернуть на доработку'
-      if (status === 'BLOCKED') return 'Кондуктор: разобраться с блокировкой'
-      if (status === 'FAILED') return 'Кондуктор: проверить ошибку и согласовать дальнейший шаг'
-      if (status === 'PLANNING') return 'Кондуктор: уточнить постановку'
-      if (status === 'DEFERRED') return 'Кондуктор: сверить условие возврата к задаче'
-      if (status === 'QUEUED') return queued ? 'Кондуктор / Codex worker: дождаться или устранить причину ожидания'
-        : 'Кондуктор: назначить или запустить исполнителя'
+      if (status === 'BLOCKED') return 'Координатор: разобраться с блокировкой'
+      if (status === 'FAILED') return 'Координатор: проверить ошибку и согласовать дальнейший шаг'
+      if (status === 'PLANNING') return 'Координатор: уточнить постановку'
+      if (status === 'DEFERRED') return 'Координатор: сверить условие возврата к задаче'
+      if (status === 'QUEUED') return queued ? 'Координатор / Codex worker: дождаться или устранить причину ожидания'
+        : 'Координатор: назначить или запустить исполнителя'
       if (status === 'RUNNING') return who + ': продолжить работу'
       if (status === 'COMPLETED' || status === 'CANCELLED') return 'Следующий шаг не нужен'
       return attention?.recommendation || 'Следующий шаг не записан'
@@ -3907,7 +3907,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               },
                 h('option', { value: 'base' }, 'Вход в AI-Hub'),
                 h('option', { value: 'developer' }, 'Разработчик Harness'),
-                h('option', { value: 'coordinator' }, 'Кондуктор с приёмкой'),
+                h('option', { value: 'coordinator' }, 'Координатор с приёмкой'),
                 preset === 'custom' ? h('option', { value: 'custom', disabled: true }, 'Свой набор') : null)),
             h('details', { className: 'ahp-rules-docs' },
               h('summary', null, 'Документы (' + selected.length + ')'),
