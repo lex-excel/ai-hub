@@ -7,8 +7,8 @@ async function api(path,kind='read') {
   if(!res.ok) throw new Error('Недоступно ('+res.status+')');
   return res.json();
 }
-async function readObservation() {
-  const res=await fetch('/api/coordination',{cache:'no-store',credentials:'same-origin'});
+async function readObservation(signal) {
+  const res=await fetch('/api/coordination',{cache:'no-store',credentials:'same-origin',signal});
   if(!res.ok) throw new Error('Источник событий недоступен');
   return res.json();
 }

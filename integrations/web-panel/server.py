@@ -6,10 +6,13 @@ import os
 import re
 import sys
 import time
+import hashlib
+import threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit, parse_qs
 from coordination_reader import read_coordination
+from signal_io import checked
 HOST = '127.0.0.1'
 DEFAULT_PORT = 8765
 BASE = Path(__file__).resolve().parent
@@ -39,12 +42,112 @@ def allowed(p, rules):
     if parts[0]=='skills' and parts[-1]=='SKILL.md':return True
     if parts[0]=='knowledge' and p.endswith('.md'):return True
     return False
+# The API still projects only validated observations. A revision contains local
+# metadata only, hashed and never returned to clients. SMB can hide a same-size
+# in-place change: a hard periodic re-read is mandatory even without a revision.
+MAX_REVISION_ENTRIES=4096
+OBSERVATION_FALLBACK=7.5
+
+def _signature(path, directory=False, optional=False):
+    try: info=checked(path,directory)
+    except FileNotFoundError:
+        if optional:return None
+        raise
+    return (info.st_dev,info.st_ino,info.st_mtime_ns,info.st_size,info.st_mode,info.st_nlink,
+            getattr(info,'st_file_attributes',0))
+
+def observation_revision(root, kind):
+    root=Path(root)
+    storage=root/'storage'
+    anchor=_signature(root,True)
+    storage_sig=_signature(storage,True,optional=True)
+    parent=storage/('role-signals' if kind=='roles' else 'coordination-events')
+    before=_signature(parent,True,optional=True) if storage_sig is not None else None
+    entries=[]
+    if before is not None:
+        with os.scandir(parent) as listing:
+            for index,entry in enumerate(listing):
+                if index>=MAX_REVISION_ENTRIES:raise ValueError('revision scan limit')
+                # Enumeration metadata is not an authorization decision. The
+                # ordinary-file checks, pinned bounded reads and link checks
+                # remain in the full reader; fallback also revalidates them.
+                # Windows DirEntry.stat omits device/inode/link count; use
+                # lstat for the actual identity and never follow a link.
+                i=os.lstat(entry.path)
+                entries.append((entry.name,i.st_mtime_ns,i.st_size,i.st_mode,i.st_dev,i.st_ino,i.st_nlink,
+                                getattr(i,'st_file_attributes',0)))
+        if before!=_signature(parent,True) or storage_sig[:2]!=_signature(storage,True)[:2]:
+            raise OSError('revision changed during enumeration')
+    other=[]
+    if kind=='roles':
+        for rel,is_dir in [('agents',True),('agents/office.json',False),
+                           ('tasks',True),('plans',True),('storage/tasks.json',False),
+                           ('config',True),('config/backup.json',False),
+                           ('storage/backup-status.json',False)]:
+            other.append((rel,_signature(root/rel,is_dir,optional=True)))
+    if anchor[:2]!=_signature(root,True)[:2]:raise OSError('root changed')
+    return hashlib.sha256(repr((anchor[:2],storage_sig[:2] if storage_sig else None,
+                                before,sorted(entries),other)).encode('utf8')).digest()
+
+def role_deadline(rows, wall_now):
+    # Never serve the cached API fresh flag across an actual expiry boundary.
+    deadlines=[]
+    now=wall_now*1000
+    for parent in rows or []:
+        for row in [parent,*parent.get('executions',[]),*parent.get('dot_attempts',[])]:
+            stamp=row.get('heartbeat')
+            if type(stamp) is not int:continue
+            phase=row.get('phase')
+            delta=120000 if phase in ('start','heartbeat') else 86400000 if phase in ('done','error') else 0
+            if row.get('freshness')=='fresh' and delta and stamp+delta<=now:return 0
+            if delta and stamp+delta>now:deadlines.append((stamp+delta-now)/1000)
+    return min(deadlines,default=OBSERVATION_FALLBACK)
+
+class ObservationCache:
+    """Per-server single-flight cache of an already validated public projection."""
+    def __init__(self, revision, read, valid, deadline=lambda value,now:OBSERVATION_FALLBACK,
+                 *, fallback=OBSERVATION_FALLBACK, monotonic=time.monotonic, wall=time.time,
+                 lock_timeout=3.8):
+        self.revision=revision;self.read=read;self.valid=valid;self.deadline=deadline
+        self.fallback=fallback;self.monotonic=monotonic;self.wall=wall
+        self.lock=threading.Lock();self.lock_timeout=lock_timeout
+        self.value=None;self.rev=None;self.expires=0
+    def get(self):
+        if not self.lock.acquire(timeout=self.lock_timeout):return None
+        try:
+            try: rev=self.revision()
+            except (OSError,ValueError,TypeError):rev=None
+            if rev is not None and rev==self.rev and self.value is not None and self.monotonic()<self.expires:
+                return self.value
+            # Clear before a full scan: failure/unavailability must never
+            # fall back to an earlier active observation.
+            self.value=None;self.rev=None;self.expires=0
+            try:value=self.read()
+            except (OSError,ValueError,TypeError,KeyError,UnicodeError,RecursionError):return None
+            if not self.valid(value):return value
+            if rev is not None:
+                # If something changed while the reader was running, the
+                # validated response may be returned once, but not reused.
+                try:after=self.revision()
+                except (OSError,ValueError,TypeError):after=None
+                if after==rev:
+                    self.value=value;self.rev=rev
+                    self.expires=self.monotonic()+max(0,min(self.fallback,self.deadline(value,self.wall())))
+            return value
+        finally:self.lock.release()
+
 class PanelServer(ThreadingHTTPServer):
     daemon_threads=True
     def __init__(self,root,port=DEFAULT_PORT,public=None,rules=None):
         self.root=Path(root).resolve(strict=True)
         self.public=Path(public or (BASE/'public')).resolve(strict=True)
         self.rules=frozenset(rules if rules is not None else json.loads((BASE/'rules-allowlist.json').read_text(encoding='utf-8')))
+        from role_signal import snapshot
+        self.roles_cache=ObservationCache(lambda:observation_revision(self.root,'roles'),lambda:snapshot(self.root),
+                                          lambda v:isinstance(v,list),role_deadline,lock_timeout=6.0)
+        self.coordination_cache=ObservationCache(lambda:observation_revision(self.root,'coordination'),
+                                                lambda:read_coordination(self.root),
+                                                lambda v:isinstance(v,dict) and v.get('status')=='ok')
         super().__init__((HOST,port),Handler)
     def resolve(self,raw):
         p=normalized(raw)
@@ -92,11 +195,11 @@ class Handler(BaseHTTPRequestHandler):
             ready=all((self.server.root/p).is_file() for p in ('storage/tasks.json','storage/balances.json'))
             return self._json(200,{'service':'aihub-web-panel','ready':ready,'version':'0.1.0'})
         if url.path=='/api/roles' and not url.query:
-            from role_signal import snapshot
-            roles=snapshot(Path(self.server.root))
+            roles=self.server.roles_cache.get()
             return self._json(200 if roles is not None else 503,roles or [])
         if url.path=='/api/coordination' and not url.query:
-            snapshot=read_coordination(self.server.root)
+            snapshot=self.server.coordination_cache.get()
+            if snapshot is None:snapshot={'source':'delegate','generated_at':None,'status':'unavailable','truncated':False,'runs':[]}
             return self._json(200 if snapshot['status']=='ok' else 503,snapshot)
         if url.path=='/api/file':
             try:
