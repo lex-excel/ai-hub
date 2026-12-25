@@ -11,6 +11,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 STATE = "artifacts/product-installed.json"
 INDEX = "product-manifest.json"
+# Explicit portable standalone panel paths only. Do not broaden to all integrations,
+# runtime caches, user data or snapshots; existing DLP and symlink checks still apply.
+PRODUCT_DOC_FILES = frozenset({"docs/ROLE_EXECUTION.md"})
+WEB_PANEL_PRODUCT_FILES = frozenset("integrations/web-panel/" + name for name in (
+    "panel.js", "coordination.js", "entry.jsx", "build.mjs", "package.json", "server.py",
+    "coordination_reader.py", "role-state.ts", "role_signal.py", "role_execution.py", "specialists.py", "backup_run.py", "signal_io.py",
+    "rules-allowlist.json", "launch.py", "install-windows-autostart.py",
+    "docs/DETAIL.md", "docs/rules-check.mjs", "docs/rules-sources.json",
+    "public/app.js", "public/index.html", "public/style.css", "public/favicon.svg",
+))
+
 
 
 def checked(root, name):
@@ -26,6 +37,8 @@ def allowed(root):
     if data["schema"] != 1 or not names or len({s.casefold() for s in names}) != len(names):
         raise ValueError("Некорректный список поставки")
     for name in names:
+        if name in WEB_PANEL_PRODUCT_FILES or name in PRODUCT_DOC_FILES:
+            continue
         if not re.fullmatch(r"(tools|plugins|harness/desktop|scripts)/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+", name):
             raise ValueError(f"Недопустимый путь: {name}")
         p = Path(name)

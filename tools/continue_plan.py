@@ -16,16 +16,13 @@ def check():
              "task_machine", "delegation_gate"]
     commands = [[sys.executable, "-c", "import sys,unittest,tokenize; sys.path.append('tools'); unittest.main(module=None)", "discover", "-s", "tests", "-p", f"test_{name}.py"]
                 for name in files]
-    commands.extend([["node", "--check", "plugins/attention-panel/" + f + ".js"]
-                     for f in ("client", "index")])
-    commands.append(["node", "tests/attention_ui.cjs"])
     failed = []
     for cmd in commands:
         try:
             result = subprocess.run(cmd, cwd=root, env=env, capture_output=True, timeout=120)
             output = (result.stderr + result.stdout).decode("utf-8", errors="replace")
             count = re.search(r"Ran (\d+) tests?", output)
-            ok = result.returncode == 0 and (cmd[0] == "node" or (count and int(count[1]) > 0))
+            ok = result.returncode == 0 and count and int(count[1]) > 0
             print("OK" if ok else "ОШИБКА", cmd[-1], count[1] if count else "")
             if not ok:
                 failed.append(cmd[-1])

@@ -106,7 +106,7 @@ class ProductTests(unittest.TestCase):
     def test_real_product_inventory(self):
         names = product.allowed(ROOT)
         self.assertNotIn("harness/desktop/cordis.patch.yml", names)
-        self.assertIn("plugins/balances-panel/client.js", names)
+        self.assertIn("plugins/continue-chat/client.js", names)
         self.assertTrue(all((ROOT / name).is_file() for name in names))
 
     def test_staging_is_fresh_and_local(self):

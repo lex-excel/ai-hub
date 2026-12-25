@@ -8,7 +8,6 @@ import { formatDateTime, relativeTime } from './format';
 import { pixelIcon } from './icons';
 import { safeLocalStorage } from './prefs';
 import { tr } from '../../../shared/i18n';
-import { BRAND } from './brand';
 import { officeHistory } from './office-history';
 
 /** Última versão nova já avisada neste navegador (o aviso sai uma vez por versão). */
@@ -116,7 +115,7 @@ export class UpdateToaster implements UiComponent {
     } catch {
       // Sem armazenamento: avisa uma vez por página aberta.
     }
-    this.push({ id: `update:${s.latest}`, level: 'success', text: `Новая версия ${BRAND}: v${s.latest}. Детали — в Настройки › О программе.`, at: this.ctx.now() });
+    this.push({ id: `update:${s.latest}`, level: 'success', text: `Новая версия AI-Hub: v${s.latest}. Детали — в Настройки › О программе.`, at: this.ctx.now() });
   }
 }
 
@@ -246,7 +245,7 @@ export class AboutGroup {
       'div',
       { class: 'ui-set-group ui-about', attrs: { id: 'ui-about' } },
       h('h3', { text: tr('Sobre'), tabIndex: -1 }),
-      h('div', { class: 'ui-about__head' }, h('span', { class: 'ui-about__name' }, `${BRAND} `, this.name), this.checkBtn),
+      h('div', { class: 'ui-about__head' }, h('span', { class: 'ui-about__name' }, `AI-Hub `, this.name), this.checkBtn),
       this.status,
       h('div', { class: 'ui-about__history' }, historyBtn),
       history.el,

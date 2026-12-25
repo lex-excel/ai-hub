@@ -91,12 +91,7 @@ class ConfigTests(unittest.TestCase):
         cfg = route.load_config()
         for task_type in ("code-change", "infra"):
             self.assertEqual(cfg["types"][task_type]["billing"], "plan")
-            # Вторая ступень после подписки — платный API, а не free: с T-0151
-            # это polza-sol, потому что подписка Codex кончается 2026-12-16.
-            fallback = cfg["types"][task_type]["fallback"]
-            self.assertEqual(fallback, "polza-sol")
-            self.assertIn(fallback, cfg["routes"])
-            self.assertNotEqual(cfg["routes"][fallback]["billing"], "free")
+            self.assertEqual(cfg["types"][task_type]["fallback"], "fast")
 
 
 if __name__ == "__main__":

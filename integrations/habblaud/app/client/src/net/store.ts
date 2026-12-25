@@ -1,3 +1,4 @@
+import { normalizeLegacyNotice } from './notice-copy';
 // Estado do escritório no navegador: recebe snapshots/feed/avisos do servidor via SSE
 // (ou do simulador local quando a URL tem ?mock=1) e notifica os assinantes.
 // Fonte alternativa (o timelapse, ui/timelapse.ts): pushReplay() publica snapshots reconstruídos e o
@@ -501,7 +502,7 @@ export class OfficeStore {
     es.addEventListener('notice', (ev) => {
       if (!current()) return;
       const n = this.parse<Notice>(ev, 'aviso');
-      if (n) this.emit('notice', n);
+      if (n) this.emit('notice', normalizeLegacyNotice(n));
     });
   }
 

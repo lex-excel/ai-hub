@@ -1,0 +1,68 @@
+{
+  "providers": {
+    "deepseek": {
+      "models": {
+        "deepseek-flash": {
+          "variants": [
+            {
+              "id": "aihub-none",
+              "body": {
+                "thinking": {
+                  "type": "disabled"
+                }
+              }
+            },
+            {
+              "id": "aihub-low",
+              "body": {
+                "thinking": {
+                  "type": "enabled"
+                },
+                "reasoning_effort": "low"
+              }
+            },
+            {
+              "id": "aihub-high",
+              "body": {
+                "thinking": {
+                  "type": "enabled"
+                },
+                "reasoning_effort": "high"
+              }
+            }
+          ]
+        },
+        "deepseek-v4-pro": {
+          "variants": [
+            {
+              "id": "aihub-none",
+              "body": {
+                "thinking": {
+                  "type": "disabled"
+                }
+              }
+            },
+            {
+              "id": "aihub-low",
+              "body": {
+                "thinking": {
+                  "type": "enabled"
+                },
+                "reasoning_effort": "low"
+              }
+            },
+            {
+              "id": "aihub-high",
+              "body": {
+                "thinking": {
+                  "type": "enabled"
+                },
+                "reasoning_effort": "high"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

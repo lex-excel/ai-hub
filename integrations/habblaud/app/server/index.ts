@@ -2,7 +2,7 @@ import { backupAgentId, observePublishedBackups } from './published-backups';
 import { join as officeJoin } from 'node:path';
 import { observeCurator } from './united-curator';
 import { observeAiHub, pinAiHubRooms, readHubProfiles } from './ai-hub';
-import { brandMark, brandName, injectBrand } from './branding';
+import { brandMark, brandName, DEFAULT_BRAND, injectBrand, readOfficeCast } from './branding';
 // Servidor do Habblaud: observa as sessões abertas do Claude Code (todas as contas),
 // mantém o modelo do escritório e transmite via SSE. Sem dependências de runtime.
 //   npm run dev    -> tsx server/index.ts --dev (Vite em middleware mode, HMR no mesmo servidor)
@@ -379,6 +379,7 @@ const ticker = setInterval(() => {
 
 const api = createApiHandler({
   aiHubRoot: hubRoot,
+  officeCast: hubRoot ? () => readOfficeCast(config.dataDir) : undefined,
   renameRoom: (id, name) => {
     const path = office.roomPath(id);
     if (!path) return undefined;
@@ -448,7 +449,7 @@ if (config.dev) {
 } else {
   // Бренд экземпляра (united): имя и знак из <hub>/config/branding.json попадают в index.html.
   const serveStatic = createStaticHandler(join(config.rootDir, 'dist', 'client'),
-    (html) => injectBrand(html, brandName(), brandMark()));
+    (html) => injectBrand(html, brandName(), brandMark(), DEFAULT_BRAND));
   fallback = (req, res, url) => serveStatic(req, res, url.pathname);
 }
 

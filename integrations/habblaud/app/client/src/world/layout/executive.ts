@@ -6,6 +6,8 @@ import type { AreaLayout } from './types';
 
 export const DIRECTORS_ID = 'core:directors';
 export const RECEPTION_WORK = { x: 9, y: 5 };
+export const WORK_RECEPTION_WORK = { x: 10, y: 3 };
+export const WORK_RECEPTION_GUEST = { x: 10, y: 5 };
 export const RECEPTION_GUEST = [{ x: 9, y: 7 }, { x: 10, y: 7 }] as const;
 export const OFFICE_DOOR = { x: 4, y: CORRIDOR_Y + 4 };
 export const WEST_ENTRANCE = SMOKE_DOOR;

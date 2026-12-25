@@ -116,11 +116,12 @@ class OfflineBrief(unittest.TestCase):
         self.enterContext(mock.patch.object(dispatch.route_tool, "date", wraps=date)).today.return_value = date(2026, 12, 12)
         self.availability = self.enterContext(mock.patch.object(
             dispatch, "_route_availability",
-            return_value={name: {"available": True} for name in (*dispatch.CANDIDATE_ROUTES, "polza-sol")}))
+            return_value={name: {"available": True} for name in dispatch.CANDIDATE_ROUTES}))
         self.enterContext(mock.patch.object(dispatch.learn, "load_ledger", return_value=[]))
+        paid_until = "2099-01-01"  # synthetic fixture; never use the owner subscription
         self.enterContext(mock.patch.object(
             dispatch.route_tool, "SUBSCRIPTIONS", hubtest.RUN_DIR / "subscriptions.yaml"))
-        dispatch.route_tool.SUBSCRIPTIONS.write_text("- provider: openai\n  paid_until: 2099-01-01\n",
+        dispatch.route_tool.SUBSCRIPTIONS.write_text(f"- provider: openai\n  paid_until: {paid_until}\n",
                                                      encoding="utf-8")
         self.enterContext(mock.patch.object(dispatch.budget_tool, "STATE", hubtest.RUN_DIR / "budget.json"))
         self.enterContext(mock.patch.object(dispatch.budget_tool, "load_cap", return_value=100))
@@ -213,7 +214,7 @@ class BriefTests(OfflineBrief):
             self.assertFalse(budget.check(1, path=budget.STATE, aggregate=True, report=report)["allow"])
 
     def test_interactive_launch_passes_brief_model_and_effort(self):
-        for weight, effort in (("light", "low"), ("heavy", "medium")):
+        for weight, effort in (("light", "low"), ("heavy", "low")):
             card = fake_card(level="L0")
             card[1].update(assignee="codex", weight=weight)
             args = SimpleNamespace(task_id="T-9000", reference=dispatch.hub.task_ref(*card[1:]),
@@ -230,8 +231,8 @@ class BriefTests(OfflineBrief):
                     mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
                 dispatch.hub.cmd_task_launch(args)
                 command = run.call_args.args[0]
-                self.assertEqual(command[3:8], ["-m", "gpt-6.2-sol", "-c",
-                                                f"model_reasoning_effort={effort}", "--no-daemon"])
+                self.assertEqual(command[3:10], ["-m", "gpt-6.2-sol", "-c",
+                                                f"model_reasoning_effort={effort}", "-c", 'service_tier="default"', "--no-daemon"])
 
     def test_high_requires_reason(self):
         with mock.patch.object(dispatch, "_read", return_value=fake_card()):
@@ -286,7 +287,7 @@ class BriefTests(OfflineBrief):
             brief = dispatch.build_brief("T-9000", include_economy=False)
         self.assertFalse(brief["ready"])
         self.assertIsNone(brief["selected_route"])
-        self.assertIn("polza-sol", dispatch.render_brief(brief))
+        self.assertIn("Следующая ступень: маршрут fast", dispatch.render_brief(brief))
 
     def test_alternate_subscription_respects_light_threshold(self):
         card = fake_card(task_type="summary")
@@ -326,7 +327,7 @@ class BriefTests(OfflineBrief):
         self.assertTrue(model["fresh"])
         self.assertIn("candidates", model)
         self.assertEqual((brief["launch"]["version"], brief["launch"]["allow"], brief["launch"]["model"],
-                          brief["launch"]["effort"]), (1, True, "gpt-6.2-sol", "medium"))
+                          brief["launch"]["effort"]), (1, True, "gpt-6.2-sol", "low"))
 
     def test_launch_status_matches_delegation(self):
         for status in ("RUNNING", "PLANNING", "WAITING_APPROVAL"):
@@ -358,7 +359,7 @@ class BriefTests(OfflineBrief):
         with mock.patch.object(dispatch, "_read", return_value=fake_card()):
             brief = dispatch.build_brief("T-9000", include_economy=False)
         self.assertEqual([row["route"] for row in brief["candidates"]],
-                         ["standard", "fast", "free", "polza-sol"])
+                         ["standard", "fast", "free"])
         free = next(row for row in brief["candidates"] if row["route"] == "free")
         self.assertFalse(free["allow"])
         self.assertIn("L0", free["reason"])

@@ -1,4 +1,4 @@
-// Проверяем реальный клиент DSH без файлов пользователя и сети.
+// Проверяем самостоятельную панель без файлов пользователя и сети.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
@@ -11,19 +11,8 @@ const react = {
   },
   useState() { return [group, value => { group = value }] },
 }
-for (const plugin of ['attention-panel', 'balances-panel']) {
-  const source = fs.readFileSync(path.join(__dirname, '../plugins', plugin, 'client.js'), 'utf8')
-  let options
-  const env = { window: {__ModuleLoader__: {load: o => {options = o}}}, Date,
-    expose: api => { helpers = api } }
-  vm.runInNewContext(source.replace('    function BalancesPanel(props) {',
-    '    expose({attentionState, Attention, TaskContext, rubRate})\n    function BalancesPanel(props) {'), env)
-  options.factory(() => react).apply({
-    effect: fn => fn(), sidebarRightTabs: {register(t) { tabs.push(t.title()) }},
-    slots: {inject: (_, fn) => fn(), register() {}},
-  })
-}
-assert.deepEqual(tabs, ['Рабочая панель'])
+const source=fs.readFileSync(path.join(__dirname,'../integrations/web-panel/panel.js'),'utf8').replace(/^import .*$/gm,'').replace(/^export .*$/gm,'')
+helpers=vm.runInNewContext(source+'\n;({attentionState, Attention, TaskContext, rubRate})',{React:react,Date})
 function find(node, type) {
   if (Array.isArray(node)) return node.flatMap(n => find(n, type))
   if (!node?.children) return []

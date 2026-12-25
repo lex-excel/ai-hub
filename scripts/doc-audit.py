@@ -24,8 +24,8 @@ AREAS = {
         ("docs/MODEL_ROUTING.md", "docs/ECONOMY.md"),
     ),
     "Панель и офис": (
-        ("plugins/balances-panel/client.js", "agents/office.json", "integrations/habblaud/app/client/src/"),
-        ("plugins/balances-panel/docs/DETAIL.md", "integrations/habblaud/README-united.md"),
+        ("integrations/web-panel/panel.js", "agents/office.json", "integrations/habblaud/app/client/src/"),
+        ("integrations/web-panel/docs/DETAIL.md", "integrations/habblaud/README-united.md"),
     ),
     "Установка, расписания и резервные копии": (
         ("scripts/setup-home.ps1", "scripts/install-", "scripts/build-release.py",
@@ -56,7 +56,7 @@ def drift(changed):
 # Устойчивые идентификаторы, не зависящие от даты или вывода инструмента.
 FINDING_KEYS = {
     "Markdown": ("markdown-links", "ai-hub"),
-    "Правила Harness": ("harness-rules", "harness"),
+    "Правила веб-панели": ("web-panel-rules", "ai-hub"),
     "Навыки": ("skills", "ai-hub"),
 }
 ACTIVE_STATUSES = {"QUEUED", "PLANNING", "RUNNING", "REVIEW", "WAITING_APPROVAL", "DEFERRED", "BLOCKED", "FAILED"}
@@ -151,7 +151,7 @@ def main():
         python = python.with_name("python.exe")
     commands = {
         "Markdown": (str(python), "-B", "scripts/check-doc-links.py"),
-        "Правила Harness": (shutil.which("node") or "node", "plugins/balances-panel/docs/rules-check.mjs"),
+        "Правила веб-панели": (shutil.which("node") or "node", "integrations/web-panel/docs/rules-check.mjs"),
         "Навыки": (str(python), "-B", "tools/skills.py", "check"),
     }
     for label, command in commands.items():

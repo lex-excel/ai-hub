@@ -1,5 +1,6 @@
 // Montagem do prédio: núcleo + corredor + salas de projeto -> grade de caminhabilidade e spots.
 import { FURNITURE } from '../../art/api';
+import { BRAND_MARK } from '../../ui/brand';
 import { BUILDING_H, COL_W } from '../constants';
 import { BLOCKED, FREE, SEAT, WalkGrid } from '../path/grid';
 import { furnitureBlocks, furnitureIsSeat } from './builder';
@@ -20,11 +21,16 @@ export interface BuildingLayout {
   spots: SpotDef[];
 }
 
-let coreCache: AreaLayout[] | null = null;
+const coreCache = new Map<boolean, AreaLayout[]>();
 
 /** Áreas fixas do núcleo (calculadas uma vez). */
-export function coreAreas(): AreaLayout[] {
-  return (coreCache ??= [layoutReception(), layoutDirectors(), layoutCafe(), layoutLounge()]);
+export function coreAreas(workLobby = BRAND_MARK === 'metiz'): AreaLayout[] {
+  let core = coreCache.get(workLobby);
+  if (!core) {
+    core = [layoutReception(workLobby), layoutDirectors(), layoutCafe(), layoutLounge()];
+    coreCache.set(workLobby, core);
+  }
+  return core;
 }
 
 /** Marca na grade as células caminháveis de uma área, os bloqueios e os assentos. */
@@ -53,8 +59,8 @@ export function buildWalkGrid(cols: number, areas: readonly AreaLayout[], versio
   return grid;
 }
 
-export function assembleBuilding(cols: number, rooms: readonly AreaLayout[], version = 0, smoke = false): BuildingLayout {
-  const core = coreAreas();
+export function assembleBuilding(cols: number, rooms: readonly AreaLayout[], version = 0, smoke = false, workLobby = BRAND_MARK === 'metiz'): BuildingLayout {
+  const core = coreAreas(workLobby);
   const corridor = layoutCorridor(cols, true);
   const all = [...core, corridor, ...rooms];
   const grid = buildWalkGrid(cols, all, version, smoke);

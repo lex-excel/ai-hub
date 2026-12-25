@@ -7,7 +7,7 @@ import { formatInt, formatUSD } from './format';
 const PROVIDER_LABEL: Record<ApiProvider, string> = {
   deepseek: 'DeepSeek API',
   openai: 'Codex API',
-  zai: 'Zcode API',
+  zai: 'Z.ai API',
 };
 
 const PERIODS = [7, 30, 90] as const;

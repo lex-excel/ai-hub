@@ -269,7 +269,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] 
     usageDir: resolve(env.HABBLAUD_USAGE_DIR?.trim() || join(home, '.habblaud', 'usage')),
     allowedHosts: parseAllowedHosts(env.HABBLAUD_ALLOWED_HOSTS),
     zcode: {
-      enabled: !env.HABBLAUD_ZCODE?.trim() || isTruthy(env.HABBLAUD_ZCODE),
+      enabled: isTruthy(env.HABBLAUD_ZCODE),
       home: resolve(env.HABBLAUD_ZCODE_HOME?.trim() || join(home, '.zcode', 'cli')),
       recentMs: readPositiveInt(env.HABBLAUD_ZCODE_RECENT_MS) ?? 2 * 3600_000,
     },

@@ -48,6 +48,7 @@ sys.path.insert(0, str(HUB / "tools"))
 
 import hub  # noqa: E402
 import codexbin  # noqa: E402
+from coordination_events import Observation  # noqa: E402
 import budget as budget_tool  # noqa: E402
 import catalog as catalog_tool  # noqa: E402
 import economy  # noqa: E402
@@ -313,9 +314,16 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
                                            effort=None if worker_attempt else effort,
                                            effort_reason=effort_reason)
     selected_model = selection.get("selected")
+    if key in ("fast", "deep") and (not selected_model or not selection.get("provider_policy")):
+        raise DelegateError(selection.get("why") or "DeepSeek policy was not established")
     if worker_attempt and (model != selected_model or effort != selection.get("effort")):
         raise DelegateError("модель или усилие изменились после брифа worker")
     if model is not None:
+        if key in ("fast", "deep"):
+            try:
+                model = "deepseek/" + catalog_tool.model_economics.api_model(model)
+            except ValueError as error:
+                raise DelegateError(str(error)) from error
         _check_requested_model(model, key, resolved_level)
         selected_model = model.strip()
         # Явный запрос модели — это смена выбора: причина должна остаться в плане.
@@ -369,8 +377,9 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
     elif selected_worker == "opencode":
         # OpenCode 2 uses the provider/model#variant selector; it has no --variant.
         # Never pass --auto: explicit permission checks must remain in force.
+        variant = (selection.get("provider_policy") or {}).get("legacy_variant", selected_effort)
         command = [shutil.which("opencode") or "opencode", "run", "-m",
-                   f"{selected_model}#{selected_effort}" if selected_effort else selected_model,
+                   f"{selected_model}#{variant}" if variant else selected_model,
                    "--format", "json", prompt]
     else:
         # http-воркер (T-0151): один OpenAI-совместимый исполнитель для Polza и
@@ -394,7 +403,7 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
         "weight": resolved_weight,
         "model_selection": {field: selection.get(field) for field in
                             ("selected", "why", "effort", "fallback", "catalog_as_of",
-                             "warnings")},
+                             "warnings", "provider_policy")},
         "provider": PROVIDERS.get(key, ""),
         "level": resolved_level,
         "type": resolved_type,
@@ -651,6 +660,8 @@ def _execute(plan: dict) -> dict:
     budget = (plan.get("preflight") or {}).get("budget")
     reservation = None
     process_started = False
+    observation = Observation(HUB, plan, run_id)
+    launch_attempted = False
     started = time.perf_counter()
     try:
         with stdout_path.open("w", encoding="utf-8", errors="replace") as out, \
@@ -665,19 +676,24 @@ def _execute(plan: dict) -> dict:
                     result.update({"executed": False, "ok": False,
                                    "error": "бюджет: " + verdict["reason"]})
                     hubio.write_json_atomic(run_dir / "run.json", result)
+                    observation.emit('blocked', receipt_written=True, ok=False)
                     return result
                 reservation = verdict["entry"]
             stdin = subprocess.PIPE if plan["worker"] in ("codex", "http") else None
             input_text = plan["prompt"] if stdin is not None else None
+            launch_attempted = True
             with subprocess.Popen(plan["command"], cwd=plan["cwd"], text=True,
                                   encoding="utf-8", errors="replace", stdin=stdin,
                                   stdout=out, stderr=err, env=_child_env()) as child:
                 process_started = True
+                observation.start()
                 try:
                     child.communicate(input_text, timeout=plan["timeout"])
                 except BaseException:
                     child.kill()
                     raise
+                finally:
+                    observation.stop()
         result.update({"exit": child.returncode,
                        "ok": child.returncode == 0,
                        "stdout": str(stdout_path), "stderr": str(stderr_path)})
@@ -739,6 +755,10 @@ def _execute(plan: dict) -> dict:
     if plan.get("note_card") and not result.get("card_conflict"):
         _note_card(plan, result)
     hubio.write_json_atomic(run_dir / "run.json", result)
+    if process_started:
+        observation.emit('finish' if result['ok'] else 'error', receipt_written=True, ok=result['ok'])
+    elif launch_attempted:
+        observation.emit('launch_error', receipt_written=True, ok=False)
     return result
 
 

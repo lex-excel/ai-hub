@@ -1,3 +1,6 @@
+import { roleState } from './role-state';
+import { executionSnapshot, summarizeExecution } from './role-execution';
+import {bounded} from './signal-io';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -55,12 +58,26 @@ export interface HubProfile {
   codexAutomation?: string;
 }
 
+// JSON.parse validates syntax but silently accepts duplicates; reject decoded duplicate keys
+// at every object depth, including escaped key aliases, before trusting the registry.
+function strictRegistry(text:string): unknown {
+  const value:unknown=JSON.parse(text), stack:(Set<string>|null)[]=[];
+  for(const token of text.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]/g)) {
+    const t=token[0];
+    if(t==='{')stack.push(new Set());else if(t==='[')stack.push(null);
+    else if(t==='}'||t===']')stack.pop();
+    else if(/^\s*:/.test(text.slice(token.index!+t.length))){
+      const set=stack.at(-1),key=JSON.parse(t);if(!set||set.has(key))throw Error('Duplicate registry field');set.add(key);
+    }
+  }
+  return value;
+}
 export function readHubProfiles(root: string): HubProfile[] {
-  const profiles: HubProfile[] = JSON.parse(readFileSync(join(root, 'agents', 'office.json'), 'utf8'));
+  const profiles = strictRegistry(bounded(root,['agents','office.json'],65536)) as HubProfile[];
   if (!Array.isArray(profiles)) throw new Error('Invalid AI-Hub agent registry');
   const ids = new Set<string>();
   for (const profile of profiles) {
-    if (!profile || typeof profile.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(profile.id)
+    if (!profile || typeof profile.id !== 'string' || !/^[a-z][a-z-]{0,39}$/.test(profile.id) || profile.id==='dot-work' || (profile.id==='backup'&&profile.source!=='backup')
       || ids.has(profile.id) || typeof profile.name !== 'string' || typeof profile.role !== 'string'
       || !Object.hasOwn(hubRooms, profile.room) || typeof profile.profile !== 'string'
       || !/^[a-z][a-z0-9-]*\.(?:md|toml)$/.test(profile.profile)
@@ -525,7 +542,7 @@ export function roleStates(tasks: Iterable<HubTask>, plans: PlanState[],
   if (running.length) {
     const head = running[0]!;
     const more = running.length - 1;
-    const state = roleWork('conductor', 'working',
+    const state = roleWork('conductor', 'idle',
       running.map(task => `${task.id}:${task.stage}`).join('|'),
       more ? `${head.id} · В работе (+${more})` : `${head.id} · В работе`,
       { ...(more || !head.title ? {} : { detail: head.title }), kind: 'delegate', icon: '📋' });
@@ -538,7 +555,7 @@ export function roleStates(tasks: Iterable<HubTask>, plans: PlanState[],
   const plan = plans.filter(item => item.stage === 'DRAFT')
     .sort((left, right) => right.id.localeCompare(left.id, undefined, { numeric: true }))[0];
   if (planning.length) {
-    const state = taskWork('analyst', 'working', planning[0]!, 'plan', '📝');
+    const state = taskWork('analyst', 'idle', planning[0]!, 'plan', '📝');
     if (planning.length > 1) state.title += ` (+${planning.length - 1})`;
     result.set('analyst', state);
   } else if (plan) {
@@ -550,7 +567,7 @@ export function roleStates(tasks: Iterable<HubTask>, plans: PlanState[],
 
   const assigned = running.filter(task => task.assignee !== 'unassigned');
   if (assigned.length) {
-    const state = taskWork('developer', 'working', assigned[0]!, 'run', '🛠️');
+    const state = taskWork('developer', 'idle', assigned[0]!, 'run', '🛠️');
     if (assigned.length > 1) state.title += ` (+${assigned.length - 1})`;
     result.set('developer', state);
   } else {
@@ -562,7 +579,7 @@ export function roleStates(tasks: Iterable<HubTask>, plans: PlanState[],
     state.reason = `Провалено: ${failed.map(task => task.id).join(', ')}`;
     result.set('auditor', state);
   } else if (review.length) {
-    const state = taskWork('auditor', 'working', review[0]!, 'git', '🔍');
+    const state = taskWork('auditor', 'idle', review[0]!, 'git', '🔍');
     if (review.length > 1) state.title += ` (+${review.length - 1})`;
     result.set('auditor', state);
   } else {
@@ -673,6 +690,17 @@ export class RoleHistory {
   }
 }
 
+// Only avatars previously created in this reserved canonical-role namespace; never task, backup or personal Dot.
+function clearUnconfirmedRoles(office: Office, current: ReadonlySet<string>, title: string): void {
+  for(const agent of office.list()) {
+    const match=/^ai-hub-role-([a-z][a-z-]{0,39})$/.exec(agent.id);
+    if(!match||match[1]==='backup'||match[1]==='dot-work'||current.has(match[1]!))continue;
+    office.setStatus(agent.id,'offline');
+    office.setHubRoleActivity(agent.id);
+    office.applyTranscript(agent.id,{title,tasks:[],stats:agent.stats});
+  }
+}
+
 export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom, string>,
                              states: Map<string, RoleState>,
                              history = new RoleHistory(roleHistoryPath(root))): void {
@@ -680,12 +708,42 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
   try {
     profiles = readHubProfiles(root);
   } catch {
-    return; // Нет реестра ролей — офис задач продолжает работать.
+    clearUnconfirmedRoles(office,new Set(),'Реестр ролей недоступен · Нет подтверждения');
+    return; // Офис задач, бэкап и личный Dot не затрагиваются.
   }
+  const currentRoles=new Set(profiles.filter(p=>p.source==='role'&&p.id!=='backup').map(p=>p.id));
+  clearUnconfirmedRoles(office,currentRoles,'Роль вне актуального реестра · Нет подтверждения');
+  const executions=executionSnapshot(root,currentRoles);
   for (const profile of profiles) {
-    if (profile.source !== 'role') continue;
+    if (profile.source !== 'role'||profile.id==='backup') continue;
     const id = 'ai-hub-role-' + profile.id;
-    const state = states.get(profile.id) ?? { status: 'idle' as AgentStatus };
+    const context = states.get(profile.id);
+    let label = 'Нет подтверждения';
+    let ref = '';
+    try {
+        const r=JSON.parse(bounded(root,['storage','role-signals',profile.id+'.json'],1024));
+        if(r.role===profile.id && Object.keys(r).sort().join(',')==='execution,heartbeat,phase,plan_id,role,source,started,task_id'
+            && typeof r.execution==='string' && /^[a-f0-9]{32}$/.test(r.execution)){
+          label=roleState(r);
+          if(label!=='Нет подтверждения')ref=[r.task_id,r.plan_id].filter(Boolean).join(' · ');
+        }
+    } catch { /* no proof */ }
+    const explicit=summarizeExecution(executions.rows.get(profile.id)??[],executions.coverage,label,ref);
+    const scheduledLabel=label;
+    label=explicit.label;
+    const state:RoleState={...context,status:label==='Работает'?'working':
+      context?.status==='waiting'?'waiting':label==='Нет подтверждения'||label==='Сигнал устарел'?'offline':'idle',
+      reason:context?.status==='waiting'?label+' · '+context.reason:label,
+      title:[explicit.title,explicit.key?null:ref].filter(Boolean).join(' · ')};
+    state.detail=[explicit.detail,context?.title?'Контекст · '+context.title:''].filter(Boolean).join('; ');
+    if(!state.detail)delete state.detail;
+    if(label==='Нет подтверждения' && context?.workKey && context.title){
+      const key='context:'+context.workKey;
+      history.add(profile.id,{at:Date.now(),role:profile.id,workKey:key,title:'Контекст · '+context.title,kind:'other',icon:'ℹ'});
+    }
+    if(explicit.key)state.workKey='execution:'+explicit.key;
+    else if(label==='Нет подтверждения')delete state.workKey;
+    else state.workKey='role:'+scheduledLabel+':'+ref;
     let created = false;
     if (!office.get(id)) {
       office.addMain({ id, displayName: profile.name, account: 'ai-hub', sessionId: id,
@@ -785,6 +843,7 @@ export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms
       }
       failures = 0;
     } catch {
+      if(!stopped)try {syncHubRoles(office,root,rooms,new Map(),history)} catch { /* retry */ }
       if (!stopped && ++failures === 3) for (const task of visible.values()) show(task, 'offline');
     } finally {
       if (!stopped) timer = setTimeout(() => { void refresh(); }, pollMs).unref();

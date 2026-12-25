@@ -1,6 +1,6 @@
 # Прайс API за 1 млн токенов, USD. Только для источников с денежным биллингом.
-# Подписки (Codex, ZCode) считают не деньги, а окно лимита и токены.
-# Источник цен DeepSeek: https://api-docs.deepseek.com/quick_start/pricing (сверено 2026-11-15,
+# Подписка Codex учитывает не деньги, а окно лимита и токены.
+# Источник цен DeepSeek: https://api-docs.deepseek.com/quick_start/pricing (сверено 2026-12-25,
 # те же значения использует офис Habblaud). Цены меняются — обновляйте этот файл, не код.
 #
 # Поля: model — имя из журнала сессии; provider — идентификатор источника;
@@ -35,6 +35,36 @@
   output: 3.96
 
 - model: deepseek-pro
+  provider: deepseek-account
+  currency: USD
+  input: 1.32
+  cache_read: 0.044
+  output: 3.96
+
+# Current verified aliases / returned model versions. Peak price, no off-peak discount in hold.
+
+- model: deepseek-v4-flash
+  provider: deepseek-account
+  currency: USD
+  input: 0.3
+  cache_read: 0.006
+  output: 1.2
+
+- model: deepseek-v4-flash-vision-exp
+  provider: deepseek-account
+  currency: USD
+  input: 0.3
+  cache_read: 0.006
+  output: 1.2
+
+- model: deepseek-v4.1-flash-1214
+  provider: deepseek-account
+  currency: USD
+  input: 0.3
+  cache_read: 0.006
+  output: 1.2
+
+- model: deepseek-v4-pro-0813
   provider: deepseek-account
   currency: USD
   input: 1.32

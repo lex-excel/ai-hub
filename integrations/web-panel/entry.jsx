@@ -7,6 +7,11 @@ async function api(path,kind='read') {
   if(!res.ok) throw new Error('Недоступно ('+res.status+')');
   return res.json();
 }
+async function readObservation() {
+  const res=await fetch('/api/coordination',{cache:'no-store',credentials:'same-origin'});
+  if(!res.ok) throw new Error('Источник событий недоступен');
+  return res.json();
+}
 const remote={workspaceFiles:{
   read:(_session,path)=>api(path),
   stat:(_session,path)=>api(path,'stat')
@@ -26,7 +31,7 @@ function App() {
  h('div',{className:'header-actions'},h('span',{className:'connection '+health,role:'status'},h('i'),health==='ok'?'Локально':health==='partial'?'Не все данные':health==='offline'?'Нет связи':'Проверка'),
  h('button',{className:'icon-button',title:'Обновить панель', 'aria-label':'Обновить панель',onClick:()=>setRefresh(x=>x+1)},icon('↻')),
  h('button',{className:'icon-button',title:theme==='dark'?'Светлая тема':'Тёмная тема','aria-label':'Сменить тему',onClick:()=>setTheme(x=>x==='dark'?'light':'dark')},icon(theme==='dark'?'☀':'☾')))),
- h('main',{className:'main'},h(BalancesPanel,{key:refresh,remote,sessionId:'local-web',openTask})),
+ h('main',{className:'main'},h(BalancesPanel,{key:refresh,remote,sessionId:'local-web',openTask,readObservation})),
  h('dialog',{ref:dialog,className:'doc-dialog',onCancel:close,onClose:close},file&&h(React.Fragment,null,
  h('header',{className:'doc-head'},h('div',null,h('div',{className:'doc-label'},'Документ AI-Hub · только чтение'),h('strong',null,file.path)),
  h('button',{className:'icon-button',type:'button','aria-label':'Закрыть документ',onClick:close},'×')),

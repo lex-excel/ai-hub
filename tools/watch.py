@@ -197,6 +197,13 @@ def review(proposal_id: str, status: str, note: str = "", *,
     raise WatchError(f"предложение {proposal_id} не найдено")
 
 
+def progress(args):
+    try:
+        from automation_cycle import watch_progress
+        watch_progress(HUB,args.period,args.attempt)
+    except (ImportError,OSError,ValueError):
+        print('model-watch: сигнал недоступен',file=sys.stderr)
+
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -222,6 +229,9 @@ def main(argv: list[str] | None = None) -> int:
     mark = sub.add_parser("mark", help="отметить источник проверенным без предложения")
     mark.add_argument("--source", required=True)
     mark.add_argument("--note", default="")
+    for command in (mark,rec):
+        command.add_argument("--period")
+        command.add_argument("--attempt")
 
     lst = sub.add_parser("list", help="предложения")
     lst.add_argument("--status", default="pending", choices=("all", *PROPOSAL_STATUSES))
@@ -254,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "record":
             proposal = record(args.source, args.summary, args.action, args.impact,
                               confidence=args.confidence, url=args.url, note=args.note)
+            progress(args)
             print(json.dumps(proposal, ensure_ascii=False))
             return 0
 
@@ -264,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise WatchError(f"неизвестный источник {args.source!r}")
             state["last_checked"][args.source] = datetime.now(timezone.utc).isoformat()
             save_state(state)
+            progress(args)
             print(f"{args.source}: отмечен проверенным" + (f" — {args.note}" if args.note else ""))
             return 0
 

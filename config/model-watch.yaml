@@ -28,6 +28,18 @@ sources:
     kind: models
     cadence_days: 7
     trust: official
+  - id: deepseek-pricing
+    name: DeepSeek Pricing
+    url: https://api-docs.deepseek.com/quick_start/pricing/
+    kind: pricing
+    cadence_days: 7
+    trust: official
+  - id: deepseek-thinking
+    name: DeepSeek Thinking Mode
+    url: https://api-docs.deepseek.com/guides/thinking_mode/
+    kind: models
+    cadence_days: 7
+    trust: official
   - id: zai-blog
     name: Z.ai Blog
     url: https://z.ai/blog

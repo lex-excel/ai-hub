@@ -108,7 +108,6 @@ opencode.ai/docs/rules); каталог моделей берётся из model
 | Claude Code | `~/.claude/CLAUDE.md` | В хабе `CLAUDE.md` импортирует `AGENTS.md`. Для просмотра используйте `/memory`. [Документация](https://code.claude.com/docs/en/memory) |
 | Codex | `$CODEX_HOME/AGENTS.md` или `~/.codex/AGENTS.md` | Загружает `AGENTS.md` проекта. `AGENTS.override.md` имеет приоритет в своём каталоге. [Документация](https://learn.chatgpt.com/docs/agent-configuration/agents-md) |
 | DeepSeek Harness | `$DSH_HOME/AGENTS.md` или `~/.dsh/AGENTS.md` | Стандартный профиль использует плагин `dsh-agent-instructions`. [Документация](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/context/agent-instructions/README.md) |
-| ZCode | `~/.zcode/AGENTS.md` | Загружает `AGENTS.md` корня рабочей папки. Встроенный Explore эти файлы не получает, поэтому правила передаются в поручении. [Правила проекта](https://zcode.z.ai/en/docs/agents#project-instructions-file) · [Субагенты](https://zcode.z.ai/en/docs/subagents) |
 | OpenCode | `~/.config/opencode/AGENTS.md` | Глобальный файл загружается всегда, затем `AGENTS.md` от рабочей папки вверх. Без глобального файла читает `~/.claude/CLAUDE.md`. [Документация](https://opencode.ai/docs/instructions/) |
 | Cursor | `~/.cursor/rules/*.mdc` | Правило `ai-hub.mdc` с `alwaysApply: true`; правила проекта — `.cursor/rules/`. |
 

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -69,22 +67,6 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(rows["T-0901"]["runs"], [{
             "id": "run-started", "route": "fast", "worker": "opencode", "model": "deepseek/flash",
             "ok": True, "actual_rub": 0.125, "accounting": "settled", "why": "для проверки"}])
-
-    @unittest.skipUnless(shutil.which("node"), "Node.js отсутствует")
-    def test_attention_host_preserves_only_normalized_receipts(self):
-        script = """
-            import { normalizeReceipts } from './plugins/attention-panel/index.js';
-            import assert from 'node:assert/strict';
-            assert.deepEqual(normalizeReceipts(undefined), {});
-            assert.deepEqual(normalizeReceipts({bad: {runs: []},
-              'T-0203': {runs: [{ id: 'safe', route: 'fast', actual_rub: 0,
-                                accounting: 'settled', command: 'secret', ok: true }]}}),
-              {'T-0203': {runs: [{id: 'safe', ok: true, route: 'fast',
-                                 accounting: 'settled', actual_rub: 0}], truncated: false}});
-        """
-        result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=HUB,
-                                capture_output=True, text=True, encoding="utf-8", timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_dashboard(self):
         for level in ("L1", "L2"):

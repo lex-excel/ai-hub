@@ -72,6 +72,17 @@ class DocChecksTest(unittest.TestCase):
         issues = hubdocs.documentation_problems(self.root)
         self.assertFalse(any("нет команды" in issue for issue in issues), issues)
 
+    def test_loop_tuple_registered_commands_are_known(self):
+        # automation.py объявляет show/check в цикле по парам имя/подсказка.
+        self._write("tools/automation.py",
+                    'for name, help_text in [("show", "a"), ("check", "b")]:\n'
+                    '    sub.add_parser(name, help=help_text)\n')
+        self._write("docs/a.md",
+                    "python tools/automation.py show backup\n"
+                    "python tools/automation.py check backup\n")
+        issues = hubdocs.documentation_problems(self.root)
+        self.assertFalse(any("нет команды" in issue for issue in issues), issues)
+
     def test_version_mismatch_is_reported(self):
         self._write("README.md", "Установлен LiteLLM 9.9.9.\n")
         with mock.patch.object(hubdocs.importlib.metadata, "version",
@@ -95,6 +106,17 @@ class DocChecksTest(unittest.TestCase):
         self._write("knowledge/howto/office.md",
                     "Тесты: `node node_modules/vitest/vitest.mjs run --root .`\n")
         self.assertEqual(hubdocs.documentation_problems(self.root), [])
+
+    def test_next_line_command_is_not_an_action(self):
+        # `hub.py doctor` и следующая строка `python -m unittest` — две разные
+        # команды: действие не должно тянуться через перевод строки (T-0143).
+        self._write("tools/hub.py", 'sub.add_parser("doctor")\n')
+        self._write("docs/a.md",
+                    "python tools\\hub.py doctor\n"
+                    "python -m unittest discover -s tests -t tests\n")
+        issues = hubdocs.documentation_problems(self.root)
+        self.assertFalse(any("doctor python" in issue for issue in issues), issues)
+        self.assertEqual(issues, [])
 
     def test_clean_docs_have_no_issues(self):
         self._write("tools/hub.py", 'sub.add_parser("doctor")\n')

@@ -11,20 +11,29 @@
 
 version: 1
 
-# Приоритет оплаты (T-0135): сначала сгорающая подписка, затем free, затем деньги API.
-billing_priority: [plan, free, api]
-
-# Локальный срок задаётся в config/subscriptions.yaml (paid_until включительно).
-# Старое поле читается для совместимости. Если указаны две разные даты,
-# автоматический запуск остановится до сверки. Дату в общий слой не записываем.
-codex_paid_until: ""
-
 # Поставщики, утверждённые для L1 (config/routing.yaml: L1 cloud = allowed-approved).
-# Список утверждает владелец экземпляра: провайдер вне списка не берётся для L1.
-approved_providers: [deepseek-account, openai-codex, polza]
+approved_providers: [deepseek-account, openai-codex]
 
 # Codex — расходуемый ресурс: при таком заполнении окна маршрут на паузе, а не повтор.
+# Тяжёлые правки держат подписку до последнего: пауза только на 95% любого окна.
 codex_pause_percent: 95
+
+# Лёгкие задачи (P-0026, решение владельца 2026-12-07) не должны дожигать окно:
+# при 70% пятичасового окна или 90% недельного они уходят на дешёвый API (fast),
+# даже если подписка ещё не на паузе. Вес задачи берётся из `weight` карточки,
+# иначе из `weight` типа в этом файле; по умолчанию — heavy (как раньше).
+codex_light_percent: 70
+codex_light_week_percent: 90
+
+# срок подписки codex сверяется с paid_until в config/subscriptions.yaml.
+# автопродление включено. после истечения оплаченного срока standard блокируется.
+codex_paid_until: ""
+
+# Порядок оплаты (решение владельца 2026-12-07, T-0135): сначала ресурс, который
+# уже оплачен и сгорает по времени, затем бесплатные тиры, и только потом деньги
+# API. Порядок читают tools/route.py (поле billing/fallback в решении) и
+# tools/dispatch.py (порядок кандидатов в брифе). Менять здесь, а не в коде.
+billing_priority: [plan, free, api]
 
 # Именованные маршруты делегирования — ЕДИНЫЙ источник (I-0011).
 # Их читают tools/delegate.py (запуск), tools/dispatch.py (подсказка в брифе)
@@ -45,7 +54,7 @@ routes:
     model: deepseek/deepseek-flash
     billing: api
     max_level: L1
-    match: [deepseek-flash, deepseek-chat, deepseek-v4.1-flash]
+    match: [deepseek-flash, deepseek-chat, deepseek-v4.1-flash, deepseek-v4-flash, deepseek-v4-flash-vision-exp]
   deep:
     worker: opencode
     provider: deepseek-account
@@ -60,54 +69,38 @@ routes:
     billing: free
     max_level: L0
     match: [deepseek-v4.1-flash-free, glm-4.7-flash, glm-5.3-flash, zai/free]
-  # Резерв, когда подписка Codex недоступна (T-0151, P-0028). Исполнение — один
-  # OpenAI-совместимый http-воркер (tools/worker_http.py), поэтому маршрут не
-  # зависит от установленного CLI и работает на любом ПК с ключом POLZA_API_KEY.
-  polza:
-    worker: http
-    provider: polza
-    model: deepseek/deepseek-v4.1-flash
-    billing: api
-    max_level: L1
-    match: [polza]
-  polza-sol:
-    worker: http
-    provider: polza
-    model: openai/gpt-5.6-sol
-    billing: api
-    max_level: L1
-    match: [gpt-5.6-sol]
-  # Z.ai API по плану GLM (T-0165): тот же http-воркер, ключ ZAI_PLAN_API_KEY.
-  # Заработает без правки кода после пополнения: ключ в .env, status: active у zai,
-  # zai_enabled: true в config/economy.yaml и zai обратно в approved_providers.
-  zai:
-    worker: http
-    provider: zai
-    model: glm-5.4
-    billing: plan
-    max_level: L1
-    match: [zai, glm-5.4]
 
 types:
-  # Правило выбора маршрута для `types`: ЛЮБАЯ правка файлов кода и конфигов —
-  # `standard` (Codex по подписке), потому что окно подписки сгорает по времени,
-  # а API тратит деньги. `fast`/`deep` остаются на чтение, поиск, сводки, ревью и
-  # архитектуру — там править нечего. Прежде «точечные правки» стояли в строке
-  # `fast`, и подписка простаивала.
+  # Правило выбора маршрута для `types` (решение владельца 2026-12-06, T-0092):
+  # ЛЮБАЯ правка файлов кода и конфигов — `standard` (Codex по подписке), потому
+  # что окно подписки сгорает по времени, а API тратит деньги. `fast`/`deep`
+  # остаются на чтение, поиск, сводки, ревью и архитектуру — там править нечего.
+  # Прежде «точечные правки» стояли в строке `fast`, и подписка простаивала.
+  #
+  # billing — как платим за первую ступень (plan | free | api); fallback — маршрут
+  # второй ступени, когда подписка на паузе (окно ≥ codex_pause_percent) или
+  # недоступна. Fallback не запускается автоматически: route.py пишет его в
+  # решении и брифе, выбор делает координатор (решение владельца 2026-12-07, T-0135).
+  #
+  # weight — вес задачи для окна подписки (P-0026): heavy — пауза на общем пороге,
+  # light — пауза раньше (codex_light_percent / codex_light_week_percent) с уходом
+  # на дешёвый API. Карточка может переопределить вес (hub.py task set-weight).
   code-change:
     executor: codex
     provider: openai-codex
     billing: plan
-    fallback: polza-sol
+    fallback: fast
+    weight: heavy
     acceptance: tests
     evidence: null
-    note: "правка кода: diff, тесты exit 0, приёмка ведущим в чистой копии; маршрут standard, после подписки — polza-sol по доступности"
+    note: "правка кода: diff, тесты exit 0, приёмка ведущим в чистой копии; маршрут standard. Задача с полным ТЗ может получить weight: light в карточке"
   code-review:
     executor: model
     provider: deepseek-account
     model: deepseek-flash
     billing: api
-    alternatives: [deep]
+    fallback: null
+    weight: light
     acceptance: findings
     evidence: null
     note: "ревью без правки: список замечаний с файлом и строкой"
@@ -115,16 +108,18 @@ types:
     executor: codex
     provider: openai-codex
     billing: plan
-    fallback: polza-sol
+    fallback: fast
+    weight: heavy
     acceptance: tests
     evidence: null
-    note: "инфраструктура и конфиги: diff, проверка запуска и тесты exit 0; маршрут standard, после подписки — polza-sol по доступности"
+    note: "инфраструктура и конфиги: diff, проверка запуска и тесты exit 0; маршрут standard"
   summary:
     executor: model
     provider: deepseek-account
     model: deepseek-flash
     billing: api
-    alternatives: [free]
+    fallback: null
+    weight: light
     acceptance: text
     evidence: null
     note: "сводка по заданным материалам, ссылки на источники"
@@ -133,13 +128,26 @@ types:
     provider: deepseek-account
     model: deepseek-flash
     billing: api
-    alternatives: [free, deep]
+    fallback: null
+    weight: light
     acceptance: text
     evidence: null
     note: "план работ с этапами, проверками и рисками"
+  acceptance:
+    executor: model
+    provider: deepseek-account
+    model: deepseek-flash
+    billing: api
+    fallback: null
+    weight: light
+    acceptance: findings
+    evidence: null
+    note: "приёмка и ревью только чтение: сверить артефакт с критериями, файлы не менять; дешёвый API, а не Sol (P-0026)"
   data-query:
     executor: none
-    billing: none
+    billing: null
+    fallback: null
+    weight: heavy
     acceptance: blocked
     evidence: null
-    note: "L2+ данные: облака нет; выполнение приостановлено до решения владельца"
+    note: "L2+ данные: маршрута нет до решения владельца или локальной модели"

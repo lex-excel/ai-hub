@@ -1,4 +1,4 @@
-# Local AI Hub - Task Scheduler jobs that feed the Harness work panel.
+# Local AI Hub - Task Scheduler jobs that feed the standalone web panel.
 # Idempotent: run again after moving the hub, after a Windows reset, or to repair the schedule.
 #   powershell -ExecutionPolicy Bypass -File scripts\panel-schedule.ps1
 # ASCII only: PowerShell 5.1 misreads Cyrillic in files without a BOM.

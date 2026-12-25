@@ -123,6 +123,8 @@ function build(kind: FurnitureKind, variant: string | undefined, state: number, 
       return C.toiletStall(state);
     case 'sink':
       return C.sink();
+    case 'hotel_reception':
+      return C.hotelReception();
     case 'reception_desk':
       return C.receptionDesk(seed);
     case 'bench':

@@ -764,7 +764,7 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
             balances.append(entry)
 
             if status not in ("ok", "manual"):
-                if status not in ("subscriptions", "codex-plan", "zcode-plan"):
+                if status not in ("subscriptions", "codex-plan"):
                     _warn(warnings, "provider-unavailable", "info",
                           f"{source}: статус {status}" + (f" — {item.get('detail')}" if item.get("detail") else ""),
                           "проверить ключ/подписку, если источник нужен")

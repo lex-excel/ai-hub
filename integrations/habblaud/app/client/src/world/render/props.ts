@@ -350,7 +350,7 @@ function drawPixelRows(ctx: CanvasRenderingContext2D, rows: readonly string[], o
   });
 }
 
-/** Стенд у входа (united): белый щит со знаком бренда из config/branding.json. */
+/** Outdoor sign with the standard AI-Hub artwork. */
 function totemSprite(): PropSprite {
   const [c, ctx] = makeCanvas(26, 48);
   shadowEllipse(ctx, 13, 46, 8, 1.5, 0.25);
@@ -365,17 +365,7 @@ function totemSprite(): PropSprite {
   ctx.fillRect(5, 6, 16, 25);
   ctx.fillStyle = '#e2ddcf';
   ctx.fillRect(5, 30, 16, 1);
-  if (BRAND_MARK === 'metiz') {
-    // знак рабочего экземпляра: «СМ» пикселями, фирменный синий
-    const S = ['..###..', '.#...#.', '.#.....', '#......', '#......', '#......', '#......', '.#...#.', '..###..'];
-    const M = ['#.....#', '##...##', '###.###', '##.#.##', '#..#..#', '#.....#', '#.....#', '#.....#', '#.....#'];
-    for (const [glyph, ox] of [[S, 5], [M, 12]] as const) drawPixelRows(ctx, glyph, ox, 9, '#0474bc');
-    ctx.fillStyle = '#0474bc';
-    ctx.fillRect(8, 22, 10, 1);
-  } else {
-    // знак AI-Hub: гайка 16×16 в том же растре, что и логотип в шапке
-    drawPixelRows(ctx, BRAND_MARK_ROWS, 5, 10, '#0474bc');
-  }
+  drawPixelRows(ctx, BRAND_MARK_ROWS, 5, 10, '#0474bc');
   // низ: синяя плашка на тёмном корпусе, база
   ctx.fillStyle = '#1c2541';
   ctx.fillRect(4, 32, 18, 11);

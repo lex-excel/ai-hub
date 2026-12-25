@@ -50,7 +50,8 @@ import { RoomState } from './room-state';
 import { countShells, latestShellDone, shellLabel, shellStage, shellWaitSince, spinDir, spinPhase, yawnPhase } from './shell';
 import { SpotRegistry } from './spots';
 import type { Step } from './steps';
-import { DESK_SCENES, type OfficeScene } from './staff-scenes';
+import { DESK_SCENES, WORK_DESK_SCENES, type OfficeScene } from './staff-scenes';
+import { BRAND_MARK } from '../../ui/brand';
 import { displayDeadlines } from './visible';
 import { EXIT_RADIUS, NO_INTENT, stepFree, tileAt, VISITOR_LANYARD, type VisitorIntent } from './visitor';
 import { tr } from '../../../../shared/i18n';
@@ -1454,13 +1455,14 @@ export class Sim {
   private planDeskScene(ch: Character, now: number): boolean {
     const seat = this.spots.get(ch.homeSpot);
     if (!this.executive || !this.staffAvailable(ch) || !seat?.seated || ch.rng() >= 0.47) return false;
+    const scenes = BRAND_MARK === 'metiz' ? WORK_DESK_SCENES : DESK_SCENES;
     // Повтор возможен только после хотя бы одного другого занятия.
-    if (ch.lastDeskScene < 0) ch.lastDeskScene = Math.floor(ch.rng() * DESK_SCENES.length);
+    if (ch.lastDeskScene < 0) ch.lastDeskScene = Math.floor(ch.rng() * scenes.length);
     else {
-      const offset = 1 + Math.floor(ch.rng() * (DESK_SCENES.length - 1));
-      ch.lastDeskScene = (ch.lastDeskScene + offset) % DESK_SCENES.length;
+      const offset = 1 + Math.floor(ch.rng() * (scenes.length - 1));
+      ch.lastDeskScene = (ch.lastDeskScene + offset) % scenes.length;
     }
-    const scene = DESK_SCENES[ch.lastDeskScene];
+    const scene = scenes[ch.lastDeskScene];
     const ms = between(ch.rng, 14_000, 24_000);
     ch.officeScene = { kind: 'desk', title: scene.title, roomId: ch.roomId };
     ch.nextOutingAt = now + ms + 6000 + idleSitMs(ch.rng, this.options().liveliness);

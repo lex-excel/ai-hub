@@ -33,7 +33,7 @@ python tools\onboard.py
 | Файл | Что внутри |
 |---|---|
 | `storage/onboarding.json` | ответы, список проектов, уровень по умолчанию, отметки времени |
-| `knowledge/facts/owner-profile.md` | профиль владельца: имя, язык, детализация, роль |
+| `owner-profile.md` (в каталоге `knowledge/facts/`, создаётся мастером при онбординге) | профиль владельца: имя, язык, детализация, роль; до онбординга файла может не быть |
 | `config/branding.json` | имя и знак рабочего пространства (если не по умолчанию) |
 | `projects/<slug>/PROJECT.md` | паспорт найденного проекта с рабочей папкой |
 | `projects/<slug>/{STATE,DECISIONS,AGENTS}.md` | заготовки из `projects/_TEMPLATE` |

@@ -3,7 +3,7 @@
 
 Правила (корневой AGENTS.md, ИНСТАНС-блоки архивов; docs/PRODUCT.md;
 docs/BACKUP.md; docs/DECISIONS.md D-009, D-014, D-015, D-018, D-034, D-035):
-  * продукт AI-Hub — это хаб целиком (внутри него рабочая панель Harness
+  * продукт AI-Hub — это хаб целиком (внутри него рабочая веб-панель
     и ИИ-офис Habblaud) плюс настройки DeepSeek Harness (профиль desktop);
   * ChatGPT/Codex, Hermes и прочие сторонние клиенты в продукт не входят;
   * БЕЗ секретов и runtime: .env, storage/, backups/, .git, node_modules,
@@ -68,14 +68,12 @@ README_RESTORE = """# AI-Hub - личный архив экземпляра, н�
 AI-Hub - один продукт из четырёх частей (docs/PRODUCT.md):
   1. хаб: правила, задачи, планы, знания, проекты, конфиги, навыки, tools/, tests/;
   2. настройки DeepSeek Harness: профиль desktop;
-  3. рабочая панель Harness: plugins/balances-panel, plugins/rightbar-autoshow,
-     plugins/context-coach, plugins/continue-chat и задания Планировщика
-     scripts/panel-*.vbs;
+  3. плагины клиента Harness и общие скрипты снимков AI-Hub;
   4. ИИ-офис Habblaud: integrations/habblaud с собранным app/dist.
 
 Распаковать в любую папку, например <путь>\\AI-Hub-full. Внутри:
 
-  AI-Hub/       - весь хаб; внутри него панель (plugins/) и офис (integrations/habblaud)
+  AI-Hub/       - весь хаб; внутри него панель (integrations/web-panel) и офис (integrations/habblaud)
   dsh/desktop/  - настройки DeepSeek Harness: cordis.yml, cordis.patch.yml,
                   package.json, lock-файлы (без node_modules, кэшей и логов)
   README-RESTORE.md, MANIFEST.json - этот файл и состав выпуска
@@ -94,7 +92,7 @@ ChatGPT/Codex, Hermes и прочие сторонние клиенты в пр�
 
 Пользовательские файлы инструкций клиентов (%USERPROFILE%\\.dsh\\AGENTS.md,
 %USERPROFILE%\\.codex\\AGENTS.md, %USERPROFILE%\\.claude\\CLAUDE.md,
-%USERPROFILE%\\.zcode\\AGENTS.md, %USERPROFILE%\\.config\\opencode\\AGENTS.md,
+%USERPROFILE%\\.config\\opencode\\AGENTS.md,
 %USERPROFILE%\\.cursor\\rules\\ai-hub.mdc) в архив не входят: они живут в профиле
 пользователя и пересоздаются шагом 6. Без них агент не подхватит стандарт хаба
 автоматически.
@@ -106,14 +104,14 @@ ChatGPT/Codex, Hermes и прочие сторонние клиенты в пр�
 3. Настройки DSH: содержимое dsh/desktop -> %USERPROFILE%\\.dsh\\profiles\\desktop ,
    затем `pnpm install` в папке профиля. В package.json плагины @local/* подключены
    ссылками на <путь к хабу>\\plugins\\... - при другом пути поправить ссылки
-   и повторить `pnpm install` (для панели).
-4. Рабочая панель: scripts\\panel-schedule.ps1 (задания AI-Hub tasks и AI-Hub balances)
+   и повторить `pnpm install`.
+4. Снимки AI-Hub: scripts\\panel-schedule.ps1 (задания AI-Hub tasks и AI-Hub balances)
    или `start-home-assistant.ps1` для ручного запуска.
 5. ИИ-офис: integrations\\habblaud\\start.ps1 (dist уже собран; данные офиса - в
    storage\\, их нет в архиве).
 6. ИИ-клиенты: python tools\\client_instructions.py --apply - записывает единое
    правило AI-Hub в пользовательские файлы клиентов по реестру config/clients.json
-   (DSH, Codex, Claude Code, ZCode, OpenCode, Cursor). Проверка - `--check`,
+   (DSH, Codex, Claude Code, OpenCode, Cursor). Проверка - `--check`,
    состояние печатает python tools\\hub.py doctor.
 7. Проверка: python tools\\hub.py doctor, python -m unittest discover -s tests,
    python -m unittest discover -s tests -p "test*panel*.py".
@@ -462,7 +460,7 @@ def make_manifest(release, stats, fingerprint_value, entries_count, total_bytes)
         "product": {
             "name": "AI-Hub",
             "parts": ["hub", "harness", "panel", "office"],
-            "note": "хаб (с панелью plugins/ и офисом integrations/habblaud) "
+            "note": "хаб (с панелью integrations/web-panel и офисом integrations/habblaud) "
                     "+ настройки DeepSeek Harness; ChatGPT/Codex и Hermes "
                     "в продукт не входят (D-035)",
         },

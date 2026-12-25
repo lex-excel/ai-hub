@@ -1,5 +1,4 @@
 import { copyText, h } from './dom';
-import { BRAND } from './brand';
 import { boardPulse, type PulseFilter } from './hub-pulse';
 
 interface Task {
@@ -46,7 +45,7 @@ export function showHubTasks(taskId?: string, view: 'tasks' | 'plans' = 'tasks')
   const pulse = h('section', { class: 'hub-pulse', attrs: { 'aria-label': 'Пульс AI-Hub' } });
   const dialog = h('dialog', { class: 'hub-tasks', attrs: { 'aria-labelledby': 'hub-tasks-title' } },
     h('header', {},
-      h('h2', { text: isPlans ? `Планы ${BRAND}` : `Задачи ${BRAND}`, attrs: { id: 'hub-tasks-title' } }),
+      h('h2', { text: isPlans ? `Планы AI-Hub` : `Задачи AI-Hub`, attrs: { id: 'hub-tasks-title' } }),
       h('button', { class: 'ui-btn', type: 'button', text: 'Закрыть', on: { click: () => dialog.close() } }),
     ),
     h('div', { class: 'hub-tasks__tools' }, search,
@@ -213,7 +212,7 @@ export function showHubTasks(taskId?: string, view: 'tasks' | 'plans' = 'tasks')
       list.replaceChildren();
       status.textContent = error instanceof BoardShapeError
         ? 'Сборка офиса и сервера разошлась: сервер отвечает по старой версии. Запросы повторяются — список обновится сам.'
-        : `Нет связи с ${BRAND}. Повторяем подключение…`;
+        : `Нет связи с AI-Hub. Повторяем подключение…`;
     } finally {
       loading = false;
       schedule();

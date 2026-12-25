@@ -41,12 +41,28 @@ if (-not (Test-Path -LiteralPath (Join-Path $hub 'VERSION'))) {
 }
 
 # 1. Окружение ---------------------------------------------------------------
+# Python запускаем как `python`, а если его нет в PATH — через лончер `py -3`.
+$pythonExe = $null
+$pythonArgs = @()
 $python = Get-Command python -ErrorAction SilentlyContinue
 if ($python) {
+    $pythonExe = 'python'
     $pyVersion = (& python -V 2>&1 | Out-String).Trim()
     Write-Step ("OK  Python: " + $pyVersion)
 } else {
-    Write-Bad "Python не найден в PATH. Установите: winget install -e --id Python.Python.3.12"
+    $py = Get-Command py -ErrorAction SilentlyContinue
+    if ($py) {
+        $pyVersion = (& py -3 -V 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0) {
+            $pythonExe = 'py'
+            $pythonArgs = @('-3')
+            Write-Step ("OK  Python: " + $pyVersion + " (py -3)")
+        } else {
+            Write-Bad "Python не найден в PATH (py -3 не отвечает). Установите: winget install -e --id Python.Python.3.12"
+        }
+    } else {
+        Write-Bad "Python не найден в PATH. Установите: winget install -e --id Python.Python.3.12"
+    }
 }
 
 $git = Get-Command git -ErrorAction SilentlyContinue
@@ -80,11 +96,11 @@ if ((-not (Test-Path -LiteralPath $envFile)) -and (Test-Path -LiteralPath $envSa
 $onboardTool = Join-Path $hub 'tools\onboard.py'
 if ($NoOnboard) {
     Write-Step "Мастер первой настройки пропущен (-NoOnboard)"
-} elseif ($python -and (Test-Path -LiteralPath $onboardTool)) {
+} elseif ($pythonExe -and (Test-Path -LiteralPath $onboardTool)) {
     $onboardArgs = @('-B', $onboardTool)
     if ($Brand) { $onboardArgs += @('--brand', $Brand) }
     if ($BackupRoot) { $onboardArgs += @('--backup-root', $BackupRoot) }
-    & python @onboardArgs
+    & $pythonExe @pythonArgs @onboardArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Bad "мастер первой настройки вернул код $LASTEXITCODE — повторите: python tools\onboard.py"
     }
@@ -92,8 +108,8 @@ if ($NoOnboard) {
 
 # 3c. Инструкции клиентов (D-036): единый блок правил, ведущий к AGENTS.md хаба
 $ciTool = Join-Path $hub 'tools\client_instructions.py'
-if ($python -and (Test-Path -LiteralPath $ciTool)) {
-    & python -B $ciTool --apply | Out-Null
+if ($pythonExe -and (Test-Path -LiteralPath $ciTool)) {
+    & $pythonExe @pythonArgs -B $ciTool --apply | Out-Null
     if ($LASTEXITCODE -eq 0) {
         Write-Step "OK  Инструкции клиентов приведены к стандарту хаба"
     } else {
@@ -179,29 +195,27 @@ if (Test-Path -LiteralPath $dshHome) {
                 $target = Join-Path $localPlugins $_.Name
                 if (-not (Test-Path -LiteralPath $target)) { New-Item -ItemType Directory -Force -Path $target | Out-Null }
                 Get-ChildItem -LiteralPath $_.FullName -Force | Where-Object { $_.Name -ne 'node_modules' } | ForEach-Object {
-                    if ($_.Name -eq 'cordis.patch.yml') {
-                        $patchPath = Join-Path $target $_.Name
-                        $attention = (Split-Path -Leaf $target) -eq 'attention-panel'
-                        $localRoot = $hub.Replace("\", "/").Replace("'", "''")
-                        if (Test-Path -LiteralPath $patchPath) {
-                            if ($attention) {
-                                $rootLine = Get-Content -LiteralPath $patchPath -Encoding UTF8 | Where-Object { $_ -match '^\s*root:' } | Select-Object -First 1
-                                if (([string]$rootLine).Trim() -ne "root: '$localRoot'") {
-                                    Write-Warning "Проверьте root панели Внимание в $patchPath. Сохранена прежняя настройка, текущий хаб $hub."
-                                }
-                            }
-                            return
-                        }
-                        if ($attention) {
-                            $patch = [IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8)
-                            [IO.File]::WriteAllText($patchPath, $patch.Replace("root: ''", "root: '$localRoot'"), [Text.UTF8Encoding]::new($false))
-                            return
-                        }
+                    if ($_.Name -eq 'cordis.patch.yml' -and
+                        (Test-Path -LiteralPath (Join-Path $target $_.Name))) {
+                        return
                     }
                     Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse -Force
                 }
             }
-            Write-Step ("OK  Плагины панели: " + $localPlugins)
+            Write-Step ("OK  Плагины клиента Harness: " + $localPlugins)
+        }
+
+        # Состав профиля: дополняем package.json недостающими записями эталона (T-0230).
+        $profileHelper = Join-Path $hub 'tools\harness_profile.py'
+        if ($pythonExe -and (Test-Path -LiteralPath $profileHelper)) {
+            & $pythonExe @pythonArgs -B $profileHelper merge --profile $profileName
+            if ($LASTEXITCODE -ne 0) {
+                Write-Bad "harness_profile.py merge вернул код $LASTEXITCODE — профиль не дополнен"
+            } else {
+                Write-Step "OK  Состав профиля сверен с эталоном harness\desktop"
+            }
+        } else {
+            Write-Host "  ~   Python недоступен: дополнение package.json эталоном пропущено"
         }
 
         # Зависимости профиля: pnpm из PATH или из установленного Harness.
@@ -237,6 +251,14 @@ if (Test-Path -LiteralPath $dshHome) {
                 Write-Bad "pnpm install вернул код $LASTEXITCODE — запустите DeepSeek Harness, он доустановит зависимости профиля"
             } else {
                 Write-Step "OK  Зависимости профиля установлены"
+                if ($pythonExe -and (Test-Path -LiteralPath $profileHelper)) {
+                    & $pythonExe @pythonArgs -B $profileHelper verify --profile $profileName
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Bad "Профиль не прошёл проверку установки: зависимости, бандлы или node_modules/@local"
+                    } else {
+                        Write-Step "OK  Профиль содержит зависимости, бандлы и node_modules/@local"
+                    }
+                }
             }
         } else {
             Write-Host "  ~   pnpm не найден: запустите DeepSeek Harness, он доустановит зависимости профиля"
@@ -247,7 +269,7 @@ if (Test-Path -LiteralPath $dshHome) {
 } elseif ($InstallProfile) {
     Write-Bad "Не найден каталог DeepSeek Harness: $dshHome. Установите Harness и повторите -InstallProfile"
 } else {
-    Write-Host ("  ~   DeepSeek Harness не найден (" + $dshHome + "): профиль и панель пропущены")
+    Write-Host ("  ~   DeepSeek Harness не найден (" + $dshHome + "): профиль Harness пропущен")
 }
 
 # 5. Каталог резервных копий --------------------------------------------------
@@ -270,33 +292,21 @@ if ($BackupRoot) {
 
 # 6. Проверка обновлений по расписанию ---------------------------------------
 if ($ScheduleVersionCheck) {
-    $taskName = 'AI-Hub version check'
-    # pythonw без окна; если его нет — обычный python (тогда раз в 6 часов мелькнёт консоль).
-    $pythonPath = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
-    if (-not $pythonPath) { $pythonPath = (Get-Command python -ErrorAction SilentlyContinue).Source }
-    if (-not $pythonPath) {
-        Write-Bad "Без Python расписание проверки обновлений не создать"
-    } else {
-        try {
-            $action = New-ScheduledTaskAction -Execute $pythonPath -Argument '-B tools\version.py check' -WorkingDirectory $hub
-            $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 6) -RepetitionDuration (New-TimeSpan -Days 3650)
-            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-                -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1) -Hidden
-            Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force -Description 'Проверка обновлений AI-Hub (tools/version.py check)' | Out-Null
-            Write-Step ("OK  Задание Планировщика: " + $taskName + " (раз в 6 часов)")
-        } catch {
-            Write-Bad ("Не удалось создать задание проверки обновлений: " + $_.Exception.Message)
-        }
+    try {
+        & (Join-Path $PSScriptRoot 'install-version-check-task.ps1') | Out-Null
+        Write-Step 'OK  Задание Планировщика: AI-Hub version check (раз в 6 часов)'
+    } catch {
+        Write-Bad ("Не удалось создать задание проверки обновлений: " + $_.Exception.Message)
     }
 }
 
 # 7. Самопроверка ------------------------------------------------------------
 if ($NoDoctor) {
     Write-Step "Самопроверка пропущена (-NoDoctor)"
-} elseif ($python) {
+} elseif ($pythonExe) {
     Write-Host ""
     Write-Host "Самопроверка:"
-    & python -B (Join-Path $hub 'tools\hub.py') doctor
+    & $pythonExe @pythonArgs -B (Join-Path $hub 'tools\hub.py') doctor
     if ($LASTEXITCODE -ne 0) { Write-Bad "doctor вернул код $LASTEXITCODE" }
 }
 

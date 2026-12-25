@@ -126,7 +126,7 @@ class ClientInstructionsTest(unittest.TestCase):
         self.assertIn("dsh", ids)
         self.assertIn("codex", ids)
         self.assertIn("claude", ids)
-        self.assertIn("zcode", ids)
+        self.assertNotIn("zcode", ids)
         self.assertIn("opencode", ids)
         for entry in registry:
             self.assertIsInstance(entry["path"], Path)

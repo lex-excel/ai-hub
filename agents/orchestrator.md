@@ -7,6 +7,7 @@
 
 Порядок шагов и команды — в навыке [skills/orchestrator/SKILL.md](../skills/orchestrator/SKILL.md).
 Контракт результата — [docs/RESULT-CONTRACT.md](../docs/RESULT-CONTRACT.md).
+План фаз — [docs/ORCHESTRATION-PLAN.md](../docs/WORKFLOW.md).
 
 ## Что делает
 
@@ -22,7 +23,7 @@
    (`tools/accept.py --rerun --workspace`); спорный результат сверяет второй
    агент на другой модели. Проверяющий не тот, кто делал.
 5. **Записывает итог.** `task note` / `task status` / `task complete` и событие
-   офиса по регламенту `integrations/habblaud/README-united.md`.
+   офиса по регламенту `office/readme.md`.
 
 ## Чего не делает
 

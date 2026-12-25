@@ -5,7 +5,7 @@
 Отвечает на вопрос «чем хаб может работать в эту минуту» без сети и без чтения
 секретов: статусы из config/providers.yaml, наличие ключей в .env (проверяются
 только имена переменных), срок подписки Codex из config/routes.yaml, окно Codex
-из storage/balances.json и локальные CLI (codex, opencode, zcode).
+из storage/balances.json и локальные CLI (codex, opencode).
 
 Маршрут из config/routes.yaml описывает, кто исполняет; доступность описывает,
 возможен ли он сейчас. Решение о замене маршрута принимает координатор (brief),
@@ -57,7 +57,6 @@ PROVIDER_KEYS = {
 PROVIDER_CLI = {
     "openai-codex": ("codex",),
     "opencode": ("opencode",),
-    "zcode": ("zcode", "zcode.cmd", "zcode.exe"),
 }
 
 
@@ -90,12 +89,6 @@ def _default_cli(name: str) -> bool:
             return codexbin.find_codex() is not None
         except Exception:  # noqa: BLE001 — доступность не должна падать
             pass
-    if name == "zcode":
-        try:
-            import zcodecli
-            return zcodecli.find_zcode() is not None
-        except Exception:  # noqa: BLE001 — доступность не должна падать
-            pass
     return shutil.which(name) is not None
 
 
@@ -117,13 +110,6 @@ def provider_entry(name: str, spec: dict, *, env: set[str],
     status = entry["status"] or ""
     if status != "active":
         entry["reason"] = f"статус «{status or 'не задан'}»"
-        if status == "check-noninteractive":
-            entry["action"] = ("неинтерактивный CLI 0.18.4 не работает (путь к zcode-builtin.json, "
-                               "затем `Select a model`); вход не помогает — нужен клиент `zcode app-server` "
-                               "(T-0165, FAILED)"
-                               if name == "zcode" else
-                               "проверить неинтерактивный запуск и поставить status: active")
-            return entry
         entry["action"] = ("проверить доступ у провайдера и поставить status: active"
                            if status != "pending-verification"
                            else "владелец подтверждает доступ, лимиты и уровень")
@@ -140,7 +126,7 @@ def provider_entry(name: str, spec: dict, *, env: set[str],
         entry["key"] = present[0] if present else None
         entry["available"] = True
         entry["reason"] = f"ключ {present[0]} на месте" if present else "ключ не требуется"
-        entry["action"] = "можно выбирать"
+        entry["action"] = "наличие ключа/статуса подтверждено; отдельно проверить маршрут"
         return entry
 
     if kind == "cli":
@@ -176,44 +162,38 @@ def provider_entry(name: str, spec: dict, *, env: set[str],
                                else "opencode CLI не найден")
             entry["action"] = "для L0/фона" if entry["available"] else "установить opencode"
             return entry
-        if name == "zcode":
-            if not cli("zcode"):
-                entry["reason"] = "ZCode CLI не найден"
-                entry["action"] = "установить приложение ZCode или взять другой маршрут"
-                return entry
-            try:
-                import zcodecli
-                window = zcodecli.limits()
-            except Exception:  # noqa: BLE001 — доступность не должна падать
-                window = {}
-            if window.get("blocked"):
-                entry["reason"] = "лимит ZCode исчерпан: " + str(window.get("blocked_reason"))
-                entry["action"] = "дождаться сброса окна или взять другой маршрут"
-                return entry
-            entry["available"] = True
-            plan = window.get("plan_active") or []
-            entry["reason"] = ("; ".join(
-                f"{row['plan']} · {row['model']}: остаток "
-                f"{row['remaining_units'] / 1e6:.1f} из {row['total_units'] / 1e6:.0f} млн ток."
-                for row in plan) + " (ответ плана в логе приложения ZCode)"
-                if plan else "лимит не исчерпан (по журналу запросов ZCode)")
-            entry["action"] = "маршрут zcode доступен"
-            return entry
-
     entry["reason"] = "нет правила проверки для kind «" + kind + "»"
     entry["action"] = "дополнить tools/available.py"
     return entry
 
 
 def route_entry(name: str, spec: dict, providers: dict, *, level: str = "L1",
-                approved: list[str] | None = None) -> dict:
-    """Доступность маршрута с учётом провайдера, уровня и утверждения для L1."""
+                approved: list[str] | None = None, cli=_default_cli) -> dict:
+    """Локальный допуск маршрута: провайдер и известный CLI — разные проверки."""
+    worker = str(spec.get("worker") or "").strip().lower()
+    provider = providers.get(str(spec.get("provider")))
+    transport_available = None
+    transport_reason = "транспорт не проверяется этой локальной CLI-диагностикой"
+    if worker in ("codex", "opencode"):
+        label = "Codex" if worker == "codex" else "OpenCode"
+        try:
+            transport_available = bool(cli(worker))
+        except Exception:  # noqa: BLE001 — ошибка проверки не подтверждает CLI
+            transport_available = False
+        transport_reason = (f"{label} CLI найден" if transport_available
+                            else f"{label} CLI не найден или недоступен")
     entry = {
         "route": name,
         "provider": spec.get("provider"),
         "model": spec.get("model"),
         "billing": (spec.get("billing") or "").strip() or None,
         "max_level": spec.get("max_level"),
+        "worker": worker or None,
+        "provider_available": bool(provider.get("available")) if provider is not None else None,
+        "transport_available": transport_available,
+        "transport_status": ("not_checked" if transport_available is None else
+                             "present" if transport_available else "unavailable"),
+        "transport_reason": transport_reason,
         "available": False,
         "reason": "",
         "action": "",
@@ -230,7 +210,6 @@ def route_entry(name: str, spec: dict, providers: dict, *, level: str = "L1",
         entry["action"] = "взять маршрут с подходящим уровнем"
         return entry
 
-    provider = providers.get(str(spec.get("provider")))
     if provider is not None and not provider.get("available"):
         entry["reason"] = f"провайдер {provider['name']}: {provider['reason']}"
         entry["action"] = provider.get("action") or "взять другой маршрут"
@@ -244,9 +223,22 @@ def route_entry(name: str, spec: dict, providers: dict, *, level: str = "L1",
                            "config/routes.yaml approved_providers")
         return entry
 
+    if worker in ("codex", "opencode") and provider is None:
+        entry["reason"] = f"провайдер {entry['provider']}: доступ не подтверждён"
+        entry["action"] = "сверить описанный провайдер и его доступность"
+        return entry
+    if transport_available is False:
+        entry["reason"] = "исполнитель: " + transport_reason
+        entry["action"] = ("проверить доступность Codex CLI" if worker == "codex"
+                           else "проверить установку OpenCode CLI и PATH или выбрать разрешённый маршрут")
+        return entry
     entry["available"] = True
-    entry["reason"] = "доступен"
-    entry["action"] = "можно выбирать"
+    entry["reason"] = ("локальные проверки пройдены; " + transport_reason
+                       if transport_available is True else
+                       ("проверки провайдера/уровня пройдены; " if provider is not None else
+                        "провайдер не подтверждён; ") + transport_reason)
+    entry["action"] = ("можно выбирать; фактический запуск проверяется отдельно"
+                       if transport_available is True else "доступность транспорта проверяется отдельно")
     return entry
 
 
@@ -257,12 +249,12 @@ def providers_report(providers: dict, *, env: set[str], cli=_default_cli,
 
 
 def routes_report(routes: dict, providers: dict, *, level: str = "L1",
-                  approved: list[str] | None = None) -> list[dict]:
+                  approved: list[str] | None = None, cli=_default_cli) -> list[dict]:
     order = ["standard", "fast", "free", "deep"]
     names = [name for name in order if name in routes]
     names += [name for name in routes if name not in order]
     return [route_entry(name, routes.get(name) or {}, providers, level=level,
-                        approved=approved)
+                        approved=approved, cli=cli)
             for name in names]
 
 
@@ -302,10 +294,20 @@ def snapshot(*, level: str = "L1", env_path: Path = ENV_FILE,
         "as_of": window.get("as_of"),
     }
 
-    providers_list = providers_report(providers, env=env, cli=cli, codex=codex, today=moment)
+    # One local probe per executable per snapshot: provider and route cannot
+    # disagree because they checked the same CLI at different times.
+    checked_cli = {}
+    def local_cli(name):
+        if name not in checked_cli:
+            try:
+                checked_cli[name] = bool(cli(name))
+            except Exception:  # noqa: BLE001 — unknown is not available
+                checked_cli[name] = False
+        return checked_cli[name]
+    providers_list = providers_report(providers, env=env, cli=local_cli, codex=codex, today=moment)
     by_name = {item["name"]: item for item in providers_list}
     routes_list = routes_report(routes_config.get("routes") or {}, by_name, level=level,
-                                approved=routes_config.get("approved_providers") or [])
+                                approved=routes_config.get("approved_providers") or [], cli=local_cli)
     return {
         "schema": SCHEMA,
         "checked_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -319,6 +321,8 @@ def snapshot(*, level: str = "L1", env_path: Path = ENV_FILE,
             "providers_total": len(providers_list),
             "routes_available": sum(1 for item in routes_list if item.get("available")),
             "routes_total": len(routes_list),
+            "routes_transport_unchecked": sum(1 for item in routes_list if item.get("available")
+                                              and item.get("transport_status") == "not_checked"),
         },
     }
 
@@ -335,9 +339,12 @@ def render(result: dict) -> str:
                      + (f" → {item['action']}" if item.get("action") else ""))
     lines.append(f"Маршруты {summary.get('routes_available', 0)}/{summary.get('routes_total', 0)}:")
     for item in result.get("routes") or []:
-        mark = "ok" if item.get("available") else "--"
+        mark = ("?" if item.get("available") and item.get("transport_status") == "not_checked"
+                else "ok" if item.get("available") else "--")
         lines.append(f"  [{mark}] {item['route']}: {item.get('reason') or ''}"
                      + (f" → {item['action']}" if item.get("action") else ""))
+    if summary.get("routes_transport_unchecked"):
+        lines.append("  [?] локальный транспорт не проверен; допуск провайдера не подтверждает запуск")
     codex = result.get("codex") or {}
     sub = codex.get("subscription") or {}
     if sub.get("paid_until"):

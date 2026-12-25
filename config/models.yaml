@@ -33,7 +33,7 @@ general_settings:
 
 model_list:
   # --- OpenAI ---
-  # Состав сверен живым запросом GET /v1/models (ключ из .env).
+  # Состав сверен живым запросом GET /v1/models 29.11.2026 (ключ владельца).
   # api.openai.com из РФ ходит через VPN (openai.com в proxy-правиле Happ, TUN).
   - model_name: openai/chat
     litellm_params:
@@ -65,7 +65,7 @@ model_list:
   # Проверено 29.11.2026: gemini-2.5-flash закрыта для новых пользователей (404),
   # актуальная - gemini-3.8-flash. Маршрутизация через Happ настроена и работает
   # (googleapis.com в proxy-правиле), НО Google отвергает датацентровые IP независимо
-  # от страны: датацентровые выходы US и KZ дают "User location is
+  # от страны: оба выхода владельца (vps1 US-Miami, vps4 KZ) дают "User location is
   # not supported" даже при подтверждённом US-выходе. Заработает только с "чистого"
   # (residential) IP - политика Google, не маршрутизация. Модель оставлена в реестре.
   - model_name: gemini/chat
@@ -79,9 +79,8 @@ model_list:
   # Префикс openai/ + явный api_base: coding-эндпоинт OpenAI-совместим.
   # СТАТУС 29.11: ключ ZAI_API_KEY авторизуется (/models -> 200 на обеих платформах),
   # но ресурс-пакета подписки на его аккаунте НЕТ (429 1113 на global и CN coding) —
-  # план куплен на другом аккаунте Z.ai либо это подписка самого ZCode (OAuth-доступ,
-  # API-ключей не выдаёт). Маршруты читают ZAI_PLAN_API_KEY: ключ
-  # аккаунта с планом добавляется в .env -> маршруты оживают без правки этого файла.
+  # план может быть оформлен на другом аккаунте Z.ai.
+  # аккаунта с планом в .env -> маршруты оживают без правки этого файла.
   - model_name: zai/flash             # GLM-5.3-Flash — быстрая (имя сверено с GET /models)
     litellm_params:
       model: openai/glm-5.3-flash
@@ -113,7 +112,7 @@ model_list:
       api_key: os.environ/OPENROUTER_API_KEY
   - model_name: zai/free
     litellm_params:
-      model: zai/glm-4.7-flash           # проверено: 200 с ключом из .env; доки Z.ai зовут новейшую flash GLM-5.3-Flash
+      model: zai/glm-4.7-flash           # проверено 29.11: 200 с ключом владельца; доки Z.ai зовут новейшую flash GLM-5.3-Flash
       api_key: os.environ/ZAI_API_KEY
   - model_name: siliconflow/free
     litellm_params:
@@ -121,17 +120,8 @@ model_list:
       api_base: https://api.siliconflow.com/v1
       api_key: os.environ/SILICONFLOW_API_KEY
 
-  # --- Polza.AI (агрегатор, OpenAI-совместимый; утверждён для L1) ---
-  # Резерв, когда подписка Codex недоступна. Ключ один на все модели; имена
-  # сверены с GET /v1/models (374 модели, ctx до 1 000 000).
-  # Цен в каталоге нет — расход уточняется по ответу провайдера.
-  - model_name: polza/flash
+  # --- Локальные модели (Ollama; установить: scripts/install-optional.ps1) ---
+  - model_name: local/chat
     litellm_params:
-      model: openai/deepseek/deepseek-v4.1-flash
-      api_base: https://polza.ai/api/v1
-      api_key: os.environ/POLZA_API_KEY
-  - model_name: polza/sol
-    litellm_params:
-      model: openai/openai/gpt-5.6-sol
-      api_base: https://polza.ai/api/v1
-      api_key: os.environ/POLZA_API_KEY
+      model: ollama/llama3.1           # пример; скачайте модель: ollama pull <имя>
+      api_base: os.environ/OLLAMA_HOST

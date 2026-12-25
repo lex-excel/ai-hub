@@ -9,6 +9,7 @@ import time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit, parse_qs
+from coordination_reader import read_coordination
 HOST = '127.0.0.1'
 DEFAULT_PORT = 8765
 BASE = Path(__file__).resolve().parent
@@ -90,6 +91,13 @@ class Handler(BaseHTTPRequestHandler):
         if url.path=='/api/health':
             ready=all((self.server.root/p).is_file() for p in ('storage/tasks.json','storage/balances.json'))
             return self._json(200,{'service':'aihub-web-panel','ready':ready,'version':'0.1.0'})
+        if url.path=='/api/roles' and not url.query:
+            from role_signal import snapshot
+            roles=snapshot(Path(self.server.root))
+            return self._json(200 if roles is not None else 503,roles or [])
+        if url.path=='/api/coordination' and not url.query:
+            snapshot=read_coordination(self.server.root)
+            return self._json(200 if snapshot['status']=='ok' else 503,snapshot)
         if url.path=='/api/file':
             try:
                 q=parse_qs(url.query,strict_parsing=True,max_num_fields=2)

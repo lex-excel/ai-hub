@@ -14,7 +14,7 @@ FRESH_SECONDS = 75
 TIMEOUT_SECONDS = 40
 
 def fresh(path: Path, now: dt.datetime | None = None) -> bool:
-    """Harness может обновлять тот же контракт; свежую публикацию не дублируем."""
+    """Локальный сборщик публикует тот же контракт; свежую публикацию не дублируем."""
     now = now or dt.datetime.now(dt.timezone.utc)
     try:
         snap = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -44,7 +44,7 @@ def publish(root: Path, runner=collect) -> str:
         return "FRESH_SKIP"
     started = time.monotonic()
     data = runner(root)
-    # Если активный Harness опубликовал результат во время чтения, оставить его.
+    # Если другой локальный запуск опубликовал результат во время чтения, оставить его.
     if fresh(path):
         return "FRESH_SKIP_AFTER_COLLECT"
     now = dt.datetime.now(dt.timezone.utc)
@@ -78,6 +78,9 @@ def publish(root: Path, runner=collect) -> str:
     raise RuntimeError("unreachable")
 
 def main() -> int:
+    if any(arg in ("-h", "--help") for arg in sys.argv[1:]):
+        print("Usage: attention_snapshot.py (publish a local snapshot; --help is read-only)")
+        return 0
     try:
         result = publish(ROOT)
         if result.startswith("FRESH_SKIP"):

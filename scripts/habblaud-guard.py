@@ -27,8 +27,10 @@ from typing import Iterable
 HUB = Path(__file__).resolve().parents[1]
 URL = "http://127.0.0.1:4949/api/health"
 PORT = 4949
+VPN_PORT = 10809
 OFFICE_TASK = "AI-Hub Habblaud"
 STATE_FILE = HUB / "storage" / "habblaud-home" / "guard.json"
+NET_STATE_FILE = HUB / "storage" / "habblaud-home" / "office-net.json"
 RESTART_AFTER_FAILURES = 3
 READY_TIMEOUT_SECONDS = 90
 READY_RETRY_SECONDS = 60
@@ -128,6 +130,31 @@ def decide(healthy: bool, listening: list[int], office: list[int], streak: int) 
     return "restart" if streak >= RESTART_AFTER_FAILURES - 1 else "wait"
 
 
+def proxy_restart_needed(vpn_on: bool, net: dict) -> bool:
+    """Офис жив, но запущен с другим состоянием прокси Happ, чем сейчас.
+
+    До включения Happ офис поднимается без прокси, и OpenAI отвечает
+    unsupported_country_region_territory, пока офис не перезапустят. Обратная
+    ситуация хуже: Happ выключили после запуска офиса, а процесс сохранил
+    HTTP(S)_PROXY на 127.0.0.1:10809 — тогда все внешние fetch падают с
+    ECONNREFUSED, и DeepSeek API показывает «нет связи» (T-0310). Перезапуск
+    один: следующий start.ps1 запишет фактическое состояние порта, поэтому
+    цикла не будет. Если маркера нет (офис поднят старой версией скрипта) или
+    в нём не логическое значение, ничего не делаем.
+    """
+    saved = net.get("proxy")
+    return isinstance(saved, bool) and saved != bool(vpn_on)
+
+
+def read_net_state(path: Path = NET_STATE_FILE) -> dict:
+    """Маркер сети, который пишет start.ps1 при запуске офиса."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 # ------------------------------------------------------------------- действия
 
 def run_quiet(args: list[str], timeout: int = 60) -> int:
@@ -225,6 +252,9 @@ def main(argv: list[str]) -> int:
 
     if check_only:
         action = "none"
+    elif action == "none" and proxy_restart_needed(bool(listening_pids(VPN_PORT)), read_net_state()):
+        # Офис жив, но его среда не совпадает с текущим состоянием Happ.
+        action = "restart-proxy"
 
     error = ""
     if action == "none":
@@ -237,17 +267,17 @@ def main(argv: list[str]) -> int:
             streak = 0
     elif action == "wait":
         streak += 1
-    elif action == "restart":
+    elif action in ("restart", "restart-proxy"):
         kill_pids(office)
         streak = 0
         if not recover(force=True):
-            error = "офис не ответил после перезапуска зависшего процесса"
+            error = "офис не ответил после перезапуска" if action == "restart" else "офис не перезапустился, чтобы подхватить состояние Happ"
     elif action == "blocked":
         streak = 0
         error = "порт 4949 занят не офисом: " + ", ".join(str(pid) for pid in listening)
 
-    alive = http_healthy() if action in ("start", "restart") else healthy
-    if action in ("start", "restart") and alive:
+    alive = http_healthy() if action in ("start", "restart", "restart-proxy") else healthy
+    if action in ("start", "restart", "restart-proxy") and alive:
         listening = listening_pids()
         office = office_pids(listening) if listening else []
     state = {

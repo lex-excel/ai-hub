@@ -21,12 +21,6 @@
       "required": true
     },
     {
-      "id": "zcode",
-      "title": "ZCode",
-      "file": "%USERPROFILE%/.zcode/AGENTS.md",
-      "required": true
-    },
-    {
       "id": "opencode",
       "title": "OpenCode",
       "file": "%USERPROFILE%/.config/opencode/AGENTS.md",

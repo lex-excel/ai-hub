@@ -29,6 +29,10 @@ export function seasonalCostume(theme: SeasonalTheme, seed: number): CharacterFr
 /** Reutiliza footprints de plantas: nenhuma nova colisão ou mudança de caminhos. */
 export function seasonalFurniture(theme: SeasonalTheme, kind: FurnitureKind, area: AreaLayout, seed: number): Sprite | null {
   if (theme === 'none' || area.kind === 'directors') return null;
+  if (area.kind === 'reception' && area.furniture.some((f) => f.kind === 'hotel_reception')) {
+    const corner = area.furniture.find((f) => f.kind === 'plant_tall');
+    return theme === 'christmas' && kind === 'plant_tall' && corner && hash32(corner.id) === seed ? prop('tree') : null;
+  }
   if (theme === 'brand') {
     // united: вместо первой высокой растения — стеллаж склада, вместо маленькой — ящик с болтами или бочка.
     if (kind === 'plant_tall') {

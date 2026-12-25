@@ -1,4 +1,4 @@
-' Refresh the Harness work panel data without a console window.
+' Refresh the standalone web panel data without a console window.
 ' Runs every 2 minutes from the scheduled task "AI-Hub balances".
 ' spend.py reads local session logs and writes storage/spend.json,
 ' balances.py fetches balances/limits and writes storage/balances.json,

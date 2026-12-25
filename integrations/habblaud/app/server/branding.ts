@@ -43,6 +43,23 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+// Read only the six display labels. This profile never enters the client bundle.
+export function readOfficeCast(dataDir: string): Record<string, string> {
+  try {
+    const profile: unknown = JSON.parse(readFileSync(join(dataDir, 'office-cast.json'), 'utf8'));
+    if (!profile || typeof profile !== 'object') return {};
+    return Object.fromEntries(['lead', 'director', 'reception', 'leadRole', 'directorRole', 'receptionRole']
+      .flatMap((key) => {
+        const value = (profile as Record<string, unknown>)[key];
+        if (typeof value !== 'string') return [];
+        const label = value.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+        return label && label.length <= 60 ? [[key, label]] : [];
+      }));
+  } catch {
+    return {};
+  }
+}
+
 interface BrandFile {
   name?: string;
   mark?: string;
@@ -98,8 +115,8 @@ export function brandMark(hubDir: string | undefined = process.env.HABBLAUD_AI_H
  * и глобальные переменные для интерфейса (имя и знак). Заголовок вкладки остаётся «Agents»:
  * по нему локальный офисный лаунчер находит окно.
  */
-export function injectBrand(html: string, name: string, mark: string = DEFAULT_MARK): string {
-  const safe = escapeHtml(name);
+export function injectBrand(html: string, name: string, mark: string = DEFAULT_MARK, productName = name): string {
+  const safe = escapeHtml(productName);
   const markJson = JSON.stringify(sanitizeMark(mark) ?? DEFAULT_MARK);
   const script = `<script>window.__AI_HUB_BRAND__=${JSON.stringify(name)};window.__AI_HUB_MARK__=${markJson};</script>`;
   let out = html.replace(/AI-Hub/g, safe);

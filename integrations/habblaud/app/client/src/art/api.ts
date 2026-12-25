@@ -193,6 +193,7 @@ export type FurnitureKind =
   | 'toilet_stall' // 2x2 cabine com vaso. Personagem entra pela porta (lado SUL) e some. front = divisória/porta. state 0 = livre (porta entreaberta), 1 = ocupada (porta fechada, indicador vermelho).
   | 'sink' // 1x1 pia com gabinete (encostada na parede norte; use 'mirror' na parede acima).
   // --- recepção
+  | 'hotel_reception' // 6x1: стойка рабочего лобби.
   | 'reception_desk' // 3x1 balcão de recepção.
   | 'bench'; // 2x1 banco de espera (assento, olhando para baixo).
 
@@ -267,6 +268,7 @@ export const FURNITURE: Readonly<Record<FurnitureKind, FurnitureDef>> = {
   arcade: { mount: 'floor', footprint: { w: 1, h: 1 }, blocks: true },
   toilet_stall: { mount: 'floor', footprint: { w: 2, h: 2 }, blocks: true, states: 2 },
   sink: { mount: 'floor', footprint: { w: 1, h: 1 }, blocks: true },
+  hotel_reception: { mount: 'floor', footprint: { w: 6, h: 1 }, blocks: true },
   reception_desk: { mount: 'floor', footprint: { w: 3, h: 1 }, blocks: true },
   bench: { mount: 'floor', footprint: { w: 2, h: 1 }, blocks: false, seat: true },
 };

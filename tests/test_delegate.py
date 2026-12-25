@@ -38,9 +38,10 @@ class DelegateFixture(unittest.TestCase):
             (delegate.budget_tool, "STATE", self.root / "budget.json"),
         ):
             self.enterContext(patch.object(obj, name, value))
+        paid_until = "2099-01-01"  # synthetic fixture; never use the owner subscription
         self.enterContext(patch.object(delegate.route_tool, "SUBSCRIPTIONS", self.root / "subscriptions.yaml"))
         delegate.route_tool.SUBSCRIPTIONS.write_text(
-            "- provider: openai\n  paid_until: 2099-01-01\n", encoding="utf-8")
+            f"- provider: openai\n  paid_until: {paid_until}\n", encoding="utf-8")
         self.enterContext(patch.object(delegate.economy, "snapshot", side_effect=lambda **kw: {
             "control": {"budget": {"spent_rub": 0, "spend_fresh": True,
                                    "week_start": delegate.budget_tool.week_bounds(kw.get("now"))[0].date().isoformat()}}
@@ -90,9 +91,15 @@ class PlanTests(DelegateFixture):
     def test_standard_passes_reasoning_effort(self):
         """Усилие reasoning передаётся явно, а не берётся из настроек CLI (P-0026)."""
         plan = delegate.build_plan("T-0040", route_name="standard", task_type="code-change")
-        self.assertEqual(plan["effort"], "medium")
+        self.assertEqual(plan["effort"], "low")
         self.assertEqual(plan["weight"], "heavy")
+        self.assertIn("model_reasoning_effort=low", plan["command"])
+
+    def test_complex_edit_can_request_medium(self):
+        plan = delegate.build_plan("T-0040", route_name="standard", task_type="code-change", effort="medium")
+        self.assertEqual(plan["effort"], "medium")
         self.assertIn("model_reasoning_effort=medium", plan["command"])
+        self.assertIn('service_tier="default"', plan["command"])
 
     def test_light_weight_lowers_effort(self):
         plan = delegate.build_plan("T-0040", route_name="standard", task_type="code-change",

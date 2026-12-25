@@ -9,16 +9,16 @@
   deepseek — снимки сессий DSH: ~/.dsh/storages/session_projcache/sessions/*.json;
   codex    — журналы Codex: ~/.codex/sessions/**/rollout-*.jsonl
              и названия сессий из ~/.codex/session_index.jsonl;
-  zcode    — журналы ZCode: ~/.zcode/cli/rollout/model-io-*.jsonl.
 
 Привязка сессии к задаче:
   1. storage/session-links.json — явная связь (id сессии → T-XXXX);
   2. номер T-XXXX в названии сессии;
   3. номер T-XXXX в первом сообщении пользователя;
-  4. иначе проект — последняя папка рабочего каталога сессии.
+  4. иначе сессия не связана с задачей.
+Проект берётся из карточки связанной задачи, иначе — из рабочей папки сессии.
 
 Деньги считаются только для API-биллинга по прайсу config/prices.yaml.
-Codex и ZCode идут по подписке: для них показываются токены и доля окна.
+Codex работает по подписке: показываются токены и доля окна.
 Ключи и содержимое сообщений не читаются: только заголовки и счётчики.
 
 Запуск:
@@ -58,7 +58,6 @@ PRICES_FILE = HUB / "config" / "prices.yaml"
 
 DSH_SESSIONS = Path.home() / ".dsh" / "storages" / "session_projcache" / "sessions"
 CODEX_HOME = Path.home() / ".codex"
-ZCODE_HOME = Path.home() / ".zcode" / "cli"
 
 TASK_RE = re.compile(r"\bT-\d{4}\b")
 
@@ -71,7 +70,6 @@ PROVIDERS = {
     "deepseek-account": {"label": "DeepSeek API", "billing": "api", "currency": "USD"},
     "deepseek": {"label": "DeepSeek API", "billing": "api", "currency": "USD"},
     "codex": {"label": "Codex (подписка)", "billing": "plan", "currency": None},
-    "zcode": {"label": "ZCode (подписка)", "billing": "plan", "currency": None},
 }
 
 PERIODS = {"1": 1, "7": 7, "30": 30, "90": 90, "all": None}
@@ -141,7 +139,11 @@ def project_of(cwd) -> str | None:
 
 
 # Подтверждённые имена рабочих папок, отличающиеся от ID в каталоге.
-PROJECT_FOLDER_ALIASES = {}
+PROJECT_FOLDER_ALIASES = {
+    "ai_visual": "ai-visual",
+    "clients_test": "clients",
+    "suppliers_test": "suppliers",
+}
 
 
 def entry_project(entry: dict, cards: dict) -> str:
@@ -673,100 +675,6 @@ def collect_codex(home: Path, cutoff: int, titles: dict, cache: Cache) -> list[d
     return entries
 
 
-# ---------------------------------------------------------------- ZCode
-
-def collect_zcode(home: Path, cutoff: int, cache: Cache) -> list[dict]:
-    """Сессии ZCode: один файл — одна сессия, каждая строка — запрос с usage."""
-    directory = home / "rollout"
-    if not directory.is_dir():
-        return []
-    entries = []
-    for path in directory.glob("model-io-*.jsonl"):
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        mtime = int(st.st_mtime)
-        if mtime < cutoff:
-            continue
-        key = str(path)
-        hit, entry = cache.get(key, st)
-        if not hit:
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                entry = None
-            else:
-                entry = parse_zcode_session(text, path, mtime)
-            cache.put(key, st, entry)
-        if entry:
-            entries.append(entry)
-    return entries
-
-
-def parse_zcode_session(text: str, path: Path, mtime: int) -> dict | None:
-    tokens_in = cache_read = tokens_out = 0
-    model = None
-    title = None
-    session_id = None
-    started = None
-    for line in text.splitlines():
-        if '"usage"' not in line:
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        model = model or (record.get("model") or {}).get("modelId")
-        started = started or epoch_of(record.get("completedAt"))
-        headers = ((record.get("request") or {}).get("headers")) or {}
-        session_id = session_id or headers.get("x-session-id")
-        usage = record.get("usage") or {}
-        tokens_in += num(usage.get("input_tokens"))
-        cache_read += num(usage.get("cache_read_input_tokens"))
-        tokens_out += num(usage.get("output_tokens"))
-        if title is None:
-            title = zcode_first_message(record)
-    if tokens_in + cache_read + tokens_out <= 0:
-        return None
-    return {
-        "id": session_id or path.stem,
-        "source": "zcode",
-        "api": "zcode",
-        "billing": "plan",
-        "label": PROVIDERS["zcode"]["label"],
-        "model": model,
-        "task": task_id_of(title),
-        "project": None,
-        "start": started or mtime,
-        "at": mtime,
-        "tokens_in": tokens_in,
-        "cache_read": cache_read,
-        "tokens_out": tokens_out,
-        "money": None,
-        "currency": None,
-    }
-
-
-def zcode_first_message(record: dict) -> str | None:
-    messages = (((record.get("request") or {}).get("body")) or {}).get("messages")
-    if not isinstance(messages, list):
-        return None
-    for message in messages:
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
-        content = message.get("content")
-        text = content if isinstance(content, str) else ""
-        if isinstance(content, list):
-            text = " ".join(part.get("text", "") for part in content
-                            if isinstance(part, dict) and isinstance(part.get("text"), str))
-        text = re.sub(r"<system-reminder>.*?</system-reminder>", " ", text, flags=re.S)
-        text = clean_prompt(text)
-        if text:
-            return text
-    return None
-
-
 # ---------------------------------------------------------------- свод
 
 def entry_tokens(entry: dict) -> int:
@@ -1045,7 +953,7 @@ def attribute_entries(entries: list[dict], links: dict, prices: dict,
 
 
 def build(now: int | None = None, *, dsh_dir: Path = DSH_SESSIONS, codex_home: Path = CODEX_HOME,
-          zcode_home: Path = ZCODE_HOME, tasks_dir: Path = TASKS_DIR,
+          tasks_dir: Path = TASKS_DIR,
           journal: Path = JOURNAL_FILE, links_file: Path = LINKS_FILE,
           prices_file: Path = PRICES_FILE, cache_file: Path | None = CACHE_FILE,
           days: int = 180, since: int | None = None) -> dict:
@@ -1066,7 +974,6 @@ def build(now: int | None = None, *, dsh_dir: Path = DSH_SESSIONS, codex_home: P
     entries = []
     entries += collect_dsh(dsh_dir, cutoff, cache)
     entries += collect_codex(codex_home, cutoff, titles, cache)
-    entries += collect_zcode(zcode_home, cutoff, cache)
     cache.save()
     attribute_entries(entries, links, prices, confirmed_local_sessions(links_file))
     entries.sort(key=lambda item: item["at"])
@@ -1102,8 +1009,6 @@ def build(now: int | None = None, *, dsh_dir: Path = DSH_SESSIONS, codex_home: P
             "dsh": {"available": dsh_dir.is_dir(), "sessions": sum(1 for e in entries if e["source"] == "dsh")},
             "codex": {"available": (codex_home / "sessions").is_dir(),
                       "sessions": sum(1 for e in entries if e["source"] == "codex")},
-            "zcode": {"available": zcode_home.is_dir(),
-                      "sessions": sum(1 for e in entries if e["source"] == "zcode")},
         },
         "periods": periods,
         "codex_windows": codex_window_levels(entries),
@@ -1229,7 +1134,6 @@ def main(argv=None) -> int:
                         help="не учитывать сессии старше даты (YYYY-MM-DD, локальное время)")
     parser.add_argument("--dsh-dir", default=None, help="каталог снимков сессий DSH")
     parser.add_argument("--codex-home", default=None, help="каталог CODEX_HOME")
-    parser.add_argument("--zcode-home", default=None, help="каталог ~/.zcode/cli")
     parser.add_argument("--tasks", default=None, help="каталог карточек задач")
     parser.add_argument("--journal", default=None, help="журнал команд hub.py")
     parser.add_argument("--links", default=None, help="файл явных связей сессия → задача")
@@ -1240,7 +1144,6 @@ def main(argv=None) -> int:
     report = build(
         dsh_dir=Path(args.dsh_dir) if args.dsh_dir else DSH_SESSIONS,
         codex_home=Path(args.codex_home) if args.codex_home else CODEX_HOME,
-        zcode_home=Path(args.zcode_home) if args.zcode_home else ZCODE_HOME,
         tasks_dir=Path(args.tasks) if args.tasks else TASKS_DIR,
         journal=Path(args.journal) if args.journal else JOURNAL_FILE,
         links_file=Path(args.links) if args.links else LINKS_FILE,

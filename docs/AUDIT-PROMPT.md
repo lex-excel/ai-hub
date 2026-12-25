@@ -17,7 +17,6 @@ AI-Hub с идеями улучшений» (7-го числа 10:00 MSK) ссы
 ```powershell
 python tools\hub.py doctor --deep
 python scripts\check-doc-links.py
-node plugins/balances-panel/docs/rules-check.mjs
 python -B scripts/doc-audit.py
 ```
 

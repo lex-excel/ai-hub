@@ -1,4 +1,0 @@
-- insert:
-    - id: balances-panel
-      name: '@local/dsh-balances-panel'
-      config: {}

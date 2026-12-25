@@ -41,8 +41,13 @@ if (-not $pythonw) {
 }
 if (-not $pythonw) { throw 'pythonw.exe not found. Install Python 3.10+ or add it to PATH.' }
 
-$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$user = (whoami.exe).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $user) { throw 'Cannot determine current Windows user.' }
 $arguments = '"{0}" run --quiet' -f $script
+$suite = Join-Path $PSScriptRoot 'backup-suite.py'
+if (Test-Path -LiteralPath $suite -PathType Leaf) {
+    $arguments = '-B "{0}"' -f $suite
+}
 $action = New-ScheduledTaskAction -Execute $pythonw -Argument $arguments -WorkingDirectory $hub
 
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $user

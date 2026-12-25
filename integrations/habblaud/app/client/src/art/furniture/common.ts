@@ -691,6 +691,36 @@ export function sink(): BufFurniture {
 
 // ------------------------------------------------------------------ recepção
 
+/** Стойка лобби: тёмный орех, матовая каменная столешница и тёплая латунная подсветка. */
+export function hotelReception(): BufFurniture {
+  const s = floorSheet(6, 1, 20);
+  const b = s.buf;
+  const walnut = ramp('#6b4939', 0.09);
+  const stone = ramp('#eee3ce', 0.07);
+  const brass = '#c99258';
+  topFace(b, 3, -10, 90, 8, walnut);
+  monitorBack(b, 27, -17, 13, 8);
+  frontFace(b, 0, -2, 96, 17, walnut);
+  b.rect(1, 0, 94, 4, walnut.lt);
+  for (let x = 4; x < 94; x += 4) {
+    b.rect(x, 4, 2, 8, walnut.dd);
+    b.vline(4, 11, x + 2, walnut.base);
+  }
+  b.hline(1, 94, 2, '#f2c082');
+  b.hline(1, 94, 3, brass);
+  b.rect(0, 13, 96, 2, walnut.dd);
+  topFace(b, -1, -7, 98, 6, stone);
+  b.hline(2, 93, -6, '#fff3dc');
+  papers(b, 11, -6, 8, 3);
+  b.rect(53, -6, 5, 3, brass);
+  b.hline(54, 56, -7, '#ffe4a0');
+  pot(b, 81, -8, 6, 4, M.ceramic);
+  foliage(b, 84, -13, 4, 4, M.leaf, 7);
+  b.outline();
+  contact(b, -1, 13, 98, 4, 0.22);
+  return { base: s };
+}
+
 export function receptionDesk(seed: number): BufFurniture {
   const s = floorSheet(3, 1, 16);
   const b = s.buf;

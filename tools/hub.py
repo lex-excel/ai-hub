@@ -47,6 +47,7 @@ import hubio
 import hubdocs
 import codexbin
 import task_acceptance
+import harness_profile
 
 HUB = Path(os.environ.get("AI_HUB_ROOT") or Path(__file__).resolve().parent.parent)
 TASKS_DIR = HUB / "tasks"
@@ -60,7 +61,7 @@ TEXT_NAMES = {".gitignore", ".gitattributes", ".env.example"}
 
 REQUIRED_DIRS = ["agents", "config", "docs", "knowledge", "plans",
                  "projects", "security", "skills", "storage", "tasks", "tools", "backups"]
-ASSIGNEES = ('codex', 'claude', 'opencode', 'zcode', 'local')
+ASSIGNEES = ('codex', 'claude', 'opencode', 'local')
 STATUSES = ("QUEUED", "PLANNING", "RUNNING", "REVIEW", "WAITING_APPROVAL", "DEFERRED",
             "COMPLETED", "FAILED", "BLOCKED", "CANCELLED")
 # Типы задач из config/routes.yaml. Хранится в карточке явно (поле type),
@@ -841,12 +842,27 @@ def _refresh_panel_tasks():
 
 def _mutate(task_id, action, *, reference, note=None, new_status=None, result=None,
             criteria_checked=False, approve=False, assignee=None, handoff=None, force=False,
-            commit=None, commit_paths=None, start=False, expected_status=None, worker_attempt=None):
+            commit=None, commit_paths=None, start=False, expected_status=None, worker_attempt=None,
+            event_wait=None, resume_event=False):
     path = get_task_path(task_id)
     meta, body = read_task(path)
     check_task_ref(task_id, reference, meta, body)
     if expected_status and meta.get("status") != expected_status:
         sys.exit(f"Карточка изменила статус: ожидается {expected_status}, сейчас {meta.get('status')}.")
+    if event_wait is not None or resume_event:
+        if meta.get("status") != "RUNNING" or meta.get("worker_attempt"):
+            sys.exit("Ожидание доступно только для RUNNING вне автоматической попытки.")
+        if legacy_scope(meta) or meta.get("approved_scope") != scope_digest(meta, body):
+            sys.exit("Нет согласования текущей постановки.")
+        if resume_event:
+            if not meta.get("wait_reason"):
+                sys.exit("Ожидание уже снято.")
+            for key in ("wait_reason", "wait_since", "wait_due"):
+                meta.pop(key, None)
+        else:
+            if meta.get("wait_reason"):
+                sys.exit("Ожидание уже задано. Сначала возобновите задачу.")
+            meta.update(event_wait)
     if worker_attempt is not None:
         if not re.fullmatch(r"[0-9a-f]{32}", worker_attempt):
             sys.exit("Некорректная метка попытки worker.")
@@ -944,6 +960,9 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
                 sys.exit(f"Приёмка остановлена: {error}")
             if evidence:
                 note += f"; {evidence}"
+        if new_status != old_status:
+            for key in ("wait_reason", "wait_since", "wait_due"):
+                meta.pop(key, None)
         meta["status"] = new_status
         if new_status == "RUNNING" and worker_attempt:
             meta["worker_attempt"] = worker_attempt
@@ -965,7 +984,7 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
     write_task(path, meta, body)
     log_action(f"task.{action}", meta.get("id", task_id), note or new_status or "")
     print(f"{meta.get('id', task_id)}: {action} выполнено. Статус: {meta.get('status')}")
-    if new_status or assignee is not None:
+    if new_status or assignee is not None or event_wait is not None or resume_event:
         _refresh_panel_tasks()
     if new_status in ("COMPLETED", "FAILED") and commit is not False:
         _auto_commit(meta, body, path, commit_paths,
@@ -1021,12 +1040,34 @@ def cmd_task_status(a):
 START_PAUSED = ("WAITING_APPROVAL", "REVIEW", "BLOCKED", "FAILED")
 
 
+def cmd_task_wait(a):
+    reason = " ".join(a.reason.split())
+    if not reason or len(reason) > 180:
+        sys.exit("Укажите причину ожидания до 180 символов.")
+    due = a.due or ""
+    if due:
+        try:
+            if dt.datetime.strptime(due, "%Y-%m-%d %H:%M").strftime("%Y-%m-%d %H:%M") != due:
+                raise ValueError
+        except ValueError:
+            sys.exit("Срок в местном времени: ГГГГ-ММ-ДД ЧЧ:ММ.")
+    _mutate(a.task_id, "в ожидании", reference=a.reference,
+            note=reason + (" · до " + due if due else ""),
+            event_wait={"wait_reason": reason, "wait_since": now(), "wait_due": due})
+
+
 def cmd_task_start(a):
     """Явное взятие в работу: одна команда вместо угадывания статуса."""
     path = get_task_path(a.task_id)
     meta, body = read_task(path)
     check_task_ref(a.task_id, a.reference, meta, body)
     status = meta.get("status", "")
+    if status == "RUNNING" and meta.get("wait_reason"):
+        explanation = " ".join((a.note or "").split())
+        if not explanation:
+            sys.exit("Укажите --note: какое событие произошло или почему возобновляем работу.")
+        return _mutate(a.task_id, "ожидание снято", reference=a.reference,
+                       note=explanation, resume_event=True)
     if status == "RUNNING":
         sys.exit(f"{a.task_id} уже в работе. Для хода работы используйте task note.")
     if status not in ("QUEUED",) + START_PAUSED:
@@ -1205,7 +1246,7 @@ def _write_index(directory, prefix, title, statuses):
 
 
 def _mutate_item(directory, prefix, item_id, *, action, note="", new_status=None,
-                 statuses=None, fields=None, section=None):
+                 statuses=None, fields=None, section=None, clear_fields=()):
     path = get_item_path(directory, prefix, item_id)
     meta, body = read_task(path)
     if meta.get("id") != item_id:
@@ -1214,6 +1255,8 @@ def _mutate_item(directory, prefix, item_id, *, action, note="", new_status=None
         if statuses and new_status not in statuses:
             sys.exit(f"Недопустимый статус: {new_status}. Допустимо: {', '.join(statuses)}")
         meta["status"] = new_status
+    for key in clear_fields:
+        meta.pop(key, None)
     for key, value in (fields or {}).items():
         meta[key] = value
     meta["updated"] = now()
@@ -1223,7 +1266,7 @@ def _mutate_item(directory, prefix, item_id, *, action, note="", new_status=None
         body = append_to_section(body, section, f"- {now()} — {note}")
     write_task(path, meta, body)
     log_action(f"{prefix.lower()}.{action}", meta.get("id", item_id), note or new_status or "")
-    if new_status is not None or fields:
+    if new_status is not None or fields or clear_fields:
         _refresh_panel_tasks()
     return meta
 
@@ -1333,22 +1376,26 @@ def cmd_plan_list(a):
         return
     rows = []
     for p in PLANS_DIR.glob("P-*.md"):
-        meta, _ = read_task(p)
+        meta, body = read_task(p)
         if a.status and meta.get("status") != a.status:
+            continue
+        event_wait = meta.get("status") == "ACTIVE" and bool(meta.get("wait_reason")) and _section_is_empty(body, "Нужно от владельца")
+        if getattr(a, "waiting", False) and not event_wait:
             continue
         if a.project and project_key(meta.get("project")) != project_key(a.project):
             continue
-        rows.append(meta)
+        rows.append({**meta, "_event_wait": event_wait})
     rows = _sort_items(rows)
     if not rows:
-        if a.status or a.project:
+        if a.status or a.project or getattr(a, "waiting", False):
             print("Нет планов по заданному фильтру.")
         else:
             print("Планов нет. Добавьте: python tools/hub.py plan add \"...\"")
         return
     print(f"{'ID':<8}{'STATUS':<10}{'PROJECT':<12}{'CREATED':<17}TITLE")
     for meta in rows:
-        print(f"{meta.get('id', '?'):<8}{meta.get('status', '?'):<10}"
+        shown = "WAITING" if meta.get("_event_wait") else meta.get("status", "?")
+        print(f"{meta.get('id', '?'):<8}{shown:<10}"
               f"{meta.get('project', '?'):<12}{meta.get('created', '?'):<17}{meta.get('title', '')}")
 
 
@@ -1367,9 +1414,49 @@ def cmd_plan_status(a):
         allowed = ", ".join(sorted(PLAN_TRANSITIONS[old])) or "нет"
         sys.exit(f"Переход {old} → {a.status} не разрешён (допустимо: {allowed}).")
     _mutate_item(PLANS_DIR, "P", a.plan_id, action=f"статус → {a.status}",
-                 note=note, new_status=a.status, statuses=PLAN_STATUSES)
+                 note=note, new_status=a.status, statuses=PLAN_STATUSES,
+                 clear_fields=("wait_reason", "wait_since", "wait_due") if a.status != "ACTIVE" else ())
     _write_index(PLANS_DIR, "P", "Реестр планов", PLAN_STATUSES)
     print(f"{a.plan_id}: статус {a.status}.")
+
+
+def cmd_plan_wait(a):
+    meta, body = read_task(get_item_path(PLANS_DIR, "P", a.plan_id))
+    if meta.get("status") != "ACTIVE":
+        sys.exit("Ожидание события доступно только для ACTIVE.")
+    if not _section_is_empty(body, "Нужно от владельца"):
+        sys.exit("Сначала снимите ожидание решения владельца: это другой вид ожидания.")
+    if meta.get("wait_reason"):
+        sys.exit("Ожидание уже задано. Сначала выполните plan resume.")
+    reason = " ".join(a.reason.split())
+    if not reason or len(reason) > 180:
+        sys.exit("Укажите причину ожидания до 180 символов.")
+    due = a.due or ""
+    if due:
+        try:
+            value = dt.datetime.strptime(due, "%Y-%m-%d %H:%M")
+            if value.strftime("%Y-%m-%d %H:%M") != due or value <= dt.datetime.now():
+                raise ValueError
+        except ValueError:
+            sys.exit("Будущий срок в местном времени: ГГГГ-ММ-ДД ЧЧ:ММ.")
+    _mutate_item(PLANS_DIR, "P", a.plan_id, action="в ожидании",
+                 note=reason + (" · до " + due if due else ""),
+                 fields={"wait_reason": reason, "wait_since": now(), "wait_due": due})
+    _write_index(PLANS_DIR, "P", "Реестр планов", PLAN_STATUSES)
+    print(f"{a.plan_id}: в ожидании.")
+
+
+def cmd_plan_resume(a):
+    meta, _ = read_task(get_item_path(PLANS_DIR, "P", a.plan_id))
+    if meta.get("status") != "ACTIVE" or not meta.get("wait_reason"):
+        sys.exit("Нет активного ожидания события.")
+    note = " ".join((a.note or "").split())
+    if not note:
+        sys.exit("Укажите --note: какое событие произошло или почему продолжаете.")
+    _mutate_item(PLANS_DIR, "P", a.plan_id, action="ожидание снято", note=note,
+                 clear_fields=("wait_reason", "wait_since", "wait_due"))
+    _write_index(PLANS_DIR, "P", "Реестр планов", PLAN_STATUSES)
+    print(f"{a.plan_id}: ожидание снято.")
 
 
 def cmd_plan_link(a):
@@ -1579,10 +1666,20 @@ def automation_path_problems():
         if _template_contour():
             return []
         return [f"config/autotasks.yaml отсутствует: {path}"]
+    from agents import load_autotasks
+
+    try:
+        jobs = load_autotasks(HUB)
+    except (OSError, ValueError, KeyError) as exc:
+        return [f"Ошибка чтения реестра автоматизаций: {exc}"]
+    scripts = [job.get("source_script", "") for job in jobs]
+    scripts.extend(job["runner"] for job in jobs if job.get("runner"))
+    if not jobs:
+        # Старый формат реестра позволял перечислять пути без id.
+        scripts = [value.strip().strip('"').strip("'") for value in re.findall(
+            r"^\s*source_script:\s*(.+?)\s*$", path.read_text(encoding="utf-8"), re.M)]
     issues = []
-    pattern = re.compile(r"^\s*source_script:\s*(.+?)\s*$", re.M)
-    for match in pattern.finditer(path.read_text(encoding="utf-8")):
-        value = match.group(1).strip().strip('"').strip("'")
+    for value in scripts:
         if not re.search(r"\.(ps1|vbs|py)\b", value, re.I):
             continue
         script = value.split()[0]
@@ -1590,7 +1687,9 @@ def automation_path_problems():
         if absolute:
             if not _script_path_allowed(script):
                 issues.append(f"{script}: вне разрешённых каталогов (PowerShell ограничен)")
-        elif not (HUB / script).exists():
+        elif not _script_path_allowed((HUB / script).resolve()):
+            issues.append(f"{script}: вне разрешённых каталогов")
+        elif not (HUB / script).is_file():
             issues.append(f"{script}: файл автозадачи не найден в хабе")
     return issues
 
@@ -1750,6 +1849,41 @@ def proxy_diagnostic(port: int = 10809) -> tuple[bool, str]:
                    "DSH и скрипты уйдут в мёртвый прокси; уберите глобальные переменные (Happ нужен только Codex)")
 
 
+def dsh_profile_checks():
+    """Сверка живого профиля DSH с эталоном harness/desktop (T-0230).
+
+    Возвращает (проверено, замечания, информационные строки). Недостающие
+    зависимости и бандлы эталона — замечания; расхождения файлов подключённых
+    локальных плагинов — только информация (известный локальный diff не должен
+    ломать doctor). Проверка молчит, если эталона или живого package.json нет.
+    """
+    reference = HUB / "harness" / "desktop" / "package.json"
+    dsh_home = Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh"))
+    live = dsh_home / "profiles" / "desktop" / "package.json"
+    if not reference.is_file() or not live.is_file():
+        return False, [], []
+    try:
+        result = harness_profile.compare_profile(
+            live, reference, HUB / "plugins", dsh_home)
+    except harness_profile.ProfileError as error:
+        return True, [f"профиль DSH: {error}"], []
+    problems = []
+    for name, value in result["missing_dependencies"].items():
+        problems.append(f"профиль DSH: нет зависимости {name} ({value})")
+    for name in result["missing_bundles"]:
+        problems.append(f"профиль DSH: нет бандла {name}")
+    infos = []
+    for plugin in result["plugins"]:
+        if plugin["state"] in ("diff", "missing"):
+            sample = ", ".join(plugin["differences"][:3])
+            more = " …" if len(plugin["differences"]) > 3 else ""
+            scope = "" if plugin["in_reference"] else " (вне эталона)"
+            infos.append(
+                f"профиль DSH: плагин {plugin['name']}{scope} — {plugin['state']}"
+                + (f": {sample}{more}" if sample else ""))
+    return True, problems, infos
+
+
 def cmd_doctor(a):
     print(f"AI Hub doctor — {HUB}\n")
     problems = 0
@@ -1807,6 +1941,13 @@ def cmd_doctor(a):
         problems += ok(True, "автоматизации: скрипты в разрешённых каталогах")
     proxy_ok, proxy_msg = proxy_diagnostic()
     problems += ok(proxy_ok, proxy_msg)
+    profile_checked, profile_problems, profile_infos = dsh_profile_checks()
+    for issue in profile_problems:
+        problems += ok(False, issue)
+    if profile_checked and not profile_problems:
+        problems += ok(True, "профиль DSH: зависимости и бандлы совпадают с эталоном harness/desktop")
+    for line in profile_infos:
+        info(line)
     if getattr(a, "deep", False):
         deep_issues = deep_checks()
         for issue in deep_issues:
@@ -1959,6 +2100,12 @@ def main():
                        help="что продолжаем и по чьему решению (обязательно после паузы)")
     start.set_defaults(func=cmd_task_start)
 
+    wait_event = ts.add_parser("wait", help="ожидание события в текущей задаче RUNNING")
+    wait_event.add_argument("task_id")
+    wait_event.add_argument("--reason", required=True)
+    wait_event.add_argument("--due", help="местное время ГГГГ-ММ-ДД ЧЧ:ММ")
+    wait_event.set_defaults(func=cmd_task_wait)
+
     nt = ts.add_parser("note", help="добавить заметку в историю")
     nt.add_argument("task_id")
     nt.add_argument("text")
@@ -2007,7 +2154,7 @@ def main():
     x.add_argument("--reason", default="")
     x.set_defaults(func=cmd_task_cancel)
 
-    for command in (launch, assign, approval, stype, sw, st, start, nt, cp, v, c, f, x):
+    for command in (launch, assign, approval, stype, sw, st, start, wait_event, nt, cp, v, c, f, x):
         command.add_argument("--ref", dest="reference", required=True,
                              help="ссылка на карточку и её постановку из task show --ref-only")
 
@@ -2025,6 +2172,7 @@ def main():
     plst = psub.add_parser("list", help="список планов")
     plst.add_argument("--status", choices=PLAN_STATUSES, default=None)
     plst.add_argument("--project", default=None)
+    plst.add_argument("--waiting", action="store_true", help="только ACTIVE с явным ожиданием")
     plst.set_defaults(func=cmd_plan_list)
     psh = psub.add_parser("show", help="показать карточку плана")
     psh.add_argument("plan_id")
@@ -2034,6 +2182,15 @@ def main():
     pst.add_argument("status", choices=PLAN_STATUSES)
     pst.add_argument("--note", default="")
     pst.set_defaults(func=cmd_plan_status)
+    pw = psub.add_parser("wait", help="ACTIVE: ожидание конкретного события")
+    pw.add_argument("plan_id")
+    pw.add_argument("--reason", required=True)
+    pw.add_argument("--due", default="", help="местное время ГГГГ-ММ-ДД ЧЧ:ММ")
+    pw.set_defaults(func=cmd_plan_wait)
+    pr = psub.add_parser("resume", help="снять ожидание события ACTIVE")
+    pr.add_argument("plan_id")
+    pr.add_argument("--note", required=True)
+    pr.set_defaults(func=cmd_plan_resume)
     plk = psub.add_parser("link", help="добавить задачу в план")
     plk.add_argument("plan_id")
     plk.add_argument("task")

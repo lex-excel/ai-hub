@@ -772,6 +772,21 @@ export class Renderer {
       const dw = Math.round(brand.w * k);
       const dh = Math.round(brand.h * k);
       ctx.save();
+      if (w.variant === 'metiz-lobby') {
+        const x = Math.round(w.cx - dw / 2) - 6;
+        const y = Math.round(w.baseY - 8 - dh) + slide - 4;
+        ctx.fillStyle = '#81604a';
+        ctx.fillRect(x, y + 2, dw + 12, dh + 8);
+        ctx.fillStyle = '#e8c891';
+        ctx.fillRect(x + 1, y, dw + 10, dh + 7);
+        ctx.fillStyle = '#503b32';
+        ctx.fillRect(x + 2, y + 1, dw + 8, dh + 5);
+        ctx.fillStyle = '#e8c891';
+        for (const dx of [4, dw + 6]) {
+          ctx.fillRect(x + dx, y + 3, 2, 2);
+          ctx.fillRect(x + dx, y + dh + 2, 2, 2);
+        }
+      }
       ctx.imageSmoothingEnabled = k < 1;
       ctx.drawImage(brand.canvas, Math.round(w.cx - dw / 2), Math.round(w.baseY - 8 - dh) + slide, dw, dh);
       ctx.restore();

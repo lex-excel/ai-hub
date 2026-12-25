@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import model_economics
 from datetime import date, datetime
 from pathlib import Path
 
@@ -161,10 +162,8 @@ def _price_of(model_id: str, prices: dict) -> dict | None:
     key = model_id.strip().lower()
     if key in prices:
         return prices[key]
-    for name, table in prices.items():
-        if name in key or key in name:
-            return table
-    return None
+    # Exact API alias (without provider prefix), not a substring of another model.
+    return prices.get(key.rsplit("/", 1)[-1])
 
 
 def _quota_weight(model: dict) -> float:
@@ -190,12 +189,17 @@ def _cost_index(model: dict, prices: dict) -> float | None:
     table = _price_of(str(model.get("id") or ""), prices)
     if not table:
         return None
-    return float(table.get("input") or 0) + float(table.get("output") or 0)
+    import math
+    try:
+        inp, out = float(table["input"]), float(table["output"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return inp + out if math.isfinite(inp) and math.isfinite(out) and inp > 0 and out > 0 else None
 
 
 EFFORT_BY_CLASS = {
     "read": "low", "review": "low", "extraction": "low", "bulk": "low",
-    "code-edit": "medium", "diagnostics": "medium", "architecture": "high",
+    "code-edit": "low", "diagnostics": "medium", "architecture": "medium",
     "vision": "low", "local-only": "medium",
 }
 
@@ -206,6 +210,10 @@ def _effort(catalog: dict, class_id: str, weight: str | None) -> str:
     effort = str(entry.get("effort") or "").strip().lower()
     if effort not in ("low", "medium", "high"):
         effort = EFFORT_BY_CLASS.get(class_id, "low")
+    # Автоматическое усилие не поднимается выше medium: только launch_choice
+    # с явным --effort high и основанием вправе повысить его.
+    if effort == "high":
+        effort = "medium"
     if (weight or "").strip().lower() == "light":
         effort = "low"
     return effort
@@ -236,14 +244,20 @@ def _fresh(model: dict, today: date, days: int) -> tuple[bool, str]:
 
 
 def _rank_allowed(allowed):
-    known_costs = [row["cost_index"] for row in allowed if row["cost_index"] is not None]
-    max_cost = max(known_costs) if known_costs else 0.0
+    # Never normalize API dollars against subscription window weights.
+    maxima = {}
     for row in allowed:
+        if row["cost_index"] is not None:
+            unit = row.get("access")
+            maxima[unit] = max(maxima.get(unit, 0.0), row["cost_index"])
+    for row in allowed:
+        max_cost = maxima.get(row.get("access"), 0.0)
         cost = row["cost_index"]
         cheapness = 0.0 if cost is None else (1 - cost / max_cost if max_cost > 0 else 1.0)
         row["score"] = round(row["quality"] * 3 + cheapness, 2)
     allowed.sort(key=lambda row: (-row["score"],
                                   row["cost_index"] is None,
+                                  {"plan":0,"free":1,"api":2}.get(row.get("access"),3),
                                   row["cost_index"] if row["cost_index"] is not None else 0.0,
                                   row["id"]))
 
@@ -307,6 +321,15 @@ def choose(task_type: str, level: str, *, route: str | None = None,
         elif LEVELS[model["level_cap"]] < level_rank:
             allow = False
             reasons.append(f"потолок уровня {model['level_cap']} ниже задачи {result['level']}")
+        if class_id == "vision" and class_id not in (model.get("strengths") or []):
+            allow = False
+            reasons.append("визуальная возможность не подтверждена профилем")
+        if class_id == "local-only" and model.get("access") != "local":
+            allow = False
+            reasons.append("задан локальный контур")
+        if model.get("route") == "deep" and not route:
+            allow = False
+            reasons.append("дорогой маршрут требует явного выбора и основания")
         fresh, fresh_reason = _fresh(model, today, days)
         if allow and not fresh:
             allow = False
@@ -324,6 +347,8 @@ def choose(task_type: str, level: str, *, route: str | None = None,
             "reason": "; ".join(reasons) if reasons else "",
             "quality": round(_quality(model, class_id), 2),
             "cost_index": _cost_index({**model, "id": model_id}, price_table),
+            "cost_unit": {"plan":"window_weight","api":"tariff_index","free":"free"}.get(model.get("access")),
+            "quality_basis": "evaluation" if model.get("eval_score") not in (None,"") else "profile",
             "quota_weight": (_quota_weight(model) if model.get("access") == "plan" else 0.0),
             "score": None,
         })
@@ -346,7 +371,7 @@ def choose(task_type: str, level: str, *, route: str | None = None,
         elif chosen["access"] == "free":
             details.append("бесплатный тир")
         elif chosen["cost_index"] is not None:
-            details.append(f"API ~{chosen['cost_index']:.2f} USD за 1 млн токенов")
+            details.append(f"API индекс входа+выхода {chosen['cost_index']:.2f} USD за 1 млн каждого (не прогноз расхода)")
         else:
             details.append("тариф неизвестен; бонуса дешевизны нет")
         details.append(f"усилие reasoning {result['effort']}")
@@ -394,9 +419,11 @@ def launch_choice(task_type: str, level: str, route: str, weight: str, *,
     except (CatalogError, OSError) as error:
         return {"selected": None, "effort": None, "fresh": False, "candidates": [],
                 "why": f"каталог моделей недоступен: {error}", "warnings": []}
-    if effort and (route != "standard" or effort not in ("low", "medium", "high")):
-        return {**result, "effort": None, "why": "явное усилие low, medium или high доступно для Codex"}
+    if effort and (route not in ("standard", "fast", "deep") or effort not in ("low", "medium", "high")):
+        return {**result, "effort": None, "why": "явное усилие low, medium или high доступно для Codex/DeepSeek"}
     chosen_effort = effort or result["effort"]
+    if route == "fast" and not effort:
+        chosen_effort = "low"
     if chosen_effort == "high" and not effort_reason.strip():
         return {**result, "effort": None,
                 "why": "high требует основания архитектуры или сложной независимой проверки (--effort-reason)"}
@@ -404,11 +431,18 @@ def launch_choice(task_type: str, level: str, route: str, weight: str, *,
         result["why"] += f". Явное усилие: {chosen_effort}"
     if chosen_effort == "high":
         result["why"] += f". Основание: {effort_reason.strip()}"
+    if route in ("fast", "deep") and result.get("selected"):
+        try:
+            provider_policy = model_economics.policy(result["selected"], result.get("class") or "", weight, chosen_effort, effort_reason)
+        except ValueError as error:
+            return {**result, "effort": None, "why": str(error)}
+        result["provider_policy"] = provider_policy
+        result["why"] += "; DeepSeek: запрошена политика " + provider_policy["desired_mode"] + ", фактический payload OpenCode не подтверждён"
     return {**result, "effort": chosen_effort}
 
 
 def codex_args(model: str, effort: str) -> list[str]:
-    return ["-m", model, "-c", f"model_reasoning_effort={effort}"]
+    return ["-m", model, "-c", f"model_reasoning_effort={effort}", "-c", 'service_tier="default"']
 
 
 # ------------------------------------------------------------ CLI

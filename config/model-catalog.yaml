@@ -23,7 +23,7 @@
 # чтение и рассуждение, поэтому идёт в класс read и остаётся на быстром маршруте.
 
 version: 1
-updated: 2026-12-06
+updated: 2026-12-25
 freshness_days: 30
 
 classes:
@@ -34,7 +34,7 @@ classes:
   code-edit:
     title: Правка кода и конфигов
     priority: acceptance
-    effort: medium
+    effort: low
   review:
     title: Ревью и разбор замечаний
     priority: quality
@@ -46,7 +46,7 @@ classes:
   architecture:
     title: Архитектура и рискованные решения
     priority: quality
-    effort: high
+    effort: medium
   extraction:
     title: Извлечение структуры и формата
     priority: format
@@ -68,39 +68,12 @@ type_classes:
   code-change: code-edit
   infra: code-edit
   code-review: review
+  acceptance: review
   summary: read
   plan: read
   data-query: local-only
 
 models:
-  openai/gpt-5.6-sol:
-    provider: polza
-    route: polza-sol
-    access: api
-    level_cap: L1
-    strengths: [code-edit, infra, review]
-    weaknesses: [bulk]
-    eval_score: null
-    checked_at: 2026-12-11
-    status: active
-    delegable: true
-    sources: [https://polza.ai/api/v1/models]
-    note: Резервная сильная модель через агрегатор Polza.AI; используется, когда подписка Codex недоступна.
-
-  deepseek/deepseek-v4.1-flash:
-    provider: polza
-    route: polza
-    access: api
-    level_cap: L1
-    strengths: [read, review, extraction, bulk]
-    weaknesses: [architecture]
-    eval_score: null
-    checked_at: 2026-12-11
-    status: active
-    delegable: true
-    sources: [https://polza.ai/api/v1/models]
-    note: Дешёвый резерв через Polza.AI; прямой маршрут DeepSeek остаётся основным (fast).
-
   gpt-6.2-sol:
     provider: openai-codex
     route: standard
@@ -109,39 +82,41 @@ models:
     strengths: [code-edit, code-review, plan, infra]
     weaknesses: [long-context, bulk]
     eval_score: null
+    quota_weight: 1.0
     checked_at: 2026-12-06
     status: active
     delegable: true
     sources: [https://learn.chatgpt.com/docs/developer-commands?surface=cli]
-    note: Основная модель Codex по подписке; передаётся явно через codex exec -m.
+    note: Основная модель Codex по подписке; передаётся явно через codex exec -m. Усилие — из класса задачи (P-0026): обычная правка low, сложная правка явно medium, диагностика и архитектура medium, чтение low. High только явно, с основанием (T-0356).
 
   gpt-6-luna:
     provider: openai-codex
     route: standard
     access: plan
     level_cap: L1
-    strengths: [code-edit, review, plan]
-    weaknesses: [architecture, long-context]
+    strengths: [read, bulk, extraction]
+    weaknesses: [code-edit, architecture, diagnostics]
     eval_score: null
     quota_weight: 0.4
     checked_at: 2026-12-08
     status: preview
     delegable: true
     sources: [https://learn.chatgpt.com/docs/developer-commands?surface=cli]
-    note: Дешёвая plan-модель (0,4 окна) для задач с полным ТЗ; в автовыбор не идёт — замер P-0026 показал качество ниже порога. Только явный --model.
+    note: Дешёвая plan-модель (≈0.4 окна от Sol) для задач с полным ТЗ и ясными критериями. Замер P-0026 08.12.2026 (T-0151): 3 кейса из 6 (bugfix, feature, summarize), 1,0 п.п. на 6 задач против 7,0 у Sol — порог качества «Sol минус одна задача» не выполнен (отказы: неизменённый файл в refactor, нет FINDINGS.md в review, нет раздела рисков в plan). Владелец сначала включил её в active, затем в тот же день вернул в preview: luna хуже, в автовыбор не идёт. Явный запуск — только через --model gpt-6-luna.
 
   deepseek/deepseek-flash:
     provider: deepseek-account
     route: fast
     access: api
     level_cap: L1
-    strengths: [read, review, extraction, bulk]
+    strengths: [read, review, extraction, bulk, vision]
     weaknesses: [architecture, long-context]
     eval_score: null
-    checked_at: 2026-11-29
+    checked_at: 2026-12-25
     status: active
     delegable: true
-    sources: [https://api-docs.deepseek.com/quick_start/pricing]
+    official_version: DeepSeek-V4.1-Flash-1214
+    sources: [https://api-docs.deepseek.com/quick_start/pricing/, https://api-docs.deepseek.com/guides/thinking_mode/]
     note: Рабочая лошадка для чтения и рутины; деньги API, не сгорают.
 
   deepseek/deepseek-v4-pro:
@@ -149,13 +124,14 @@ models:
     route: deep
     access: api
     level_cap: L1
-    strengths: [architecture, diagnostics, code-review, long-context, plan]
+    strengths: [architecture, diagnostics, review, code-review, long-context, plan]
     weaknesses: [bulk, read]
     eval_score: null
-    checked_at: 2026-11-29
+    checked_at: 2026-12-25
     status: active
     delegable: true
-    sources: [https://api-docs.deepseek.com/quick_start/pricing]
+    official_version: DeepSeek-V4-Pro-0813
+    sources: [https://api-docs.deepseek.com/quick_start/pricing/, https://api-docs.deepseek.com/guides/thinking_mode/]
     note: Тяжёлый reasoning; дороже flash, брать по сигналу сложности.
 
   opencode/deepseek-v4.1-flash-free:

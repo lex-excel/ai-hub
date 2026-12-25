@@ -45,3 +45,97 @@ export const officeEpisodes: readonly Episode[] = [
 export function pickOfficeEpisode(turn: number): Episode {
   return officeEpisodes[turn % officeEpisodes.length];
 }
+
+/** Рабочая тема: вымышленные истории, не связанные с рабочими карточками. */
+export const workOfficeEpisodes: readonly Episode[] = [
+  { title: "Финал, точно финал", location: 'reception', beats: [
+    ["reception", "Склад прислал «Остатки_финал_точно.xlsx».", "read", "papers"],
+    ["lead", "А вчерашний «финал» чем не устроил?", "talk", "none"],
+    ["reception", "Он теперь «финал_старый_не_удалять».", "read", "papers"],
+    ["lead", "Семейный архив. Только вместо фотографий — остатки.", "laugh", "none"],
+  ] },
+  { title: "Поработали с нейросетью", location: 'cabinet', beats: [
+    ["director", "Попросил ИИ сократить протокол.", "use", "tablet", "prototype"],
+    ["lead", "И что осталось?", "talk", "none"],
+    ["director", "«Встретились. Назначили ещё встречу».", "read", "tablet", "delivery"],
+    ["lead", "А ведь мы два часа старались, чтоб это было не так очевидно.", "laugh", "none"],
+  ] },
+  { title: "Закупщик у стойки", location: 'reception', beats: [
+    ["reception", "Поставщик обещает: «Всё есть, можно забирать».", "read", "phone"],
+    ["director", "А адрес дал?", "talk", "none"],
+    ["reception", "Нет. Говорит: «Как появится — скажу».", "talk", "phone"],
+    ["director", "Пиши: товар пока в пути от слов к делу.", "laugh", "none"],
+  ] },
+  { title: "Дедлайн на даче", location: 'cabinet', beats: [
+    ["lead", "Я на даче смородину посадил. Говорю: «Чтоб к пятнице».", "raise_hand", "none"],
+    ["director", "Созрела?", "talk", "none"],
+    ["lead", "Нет. Но сосед спросил, зачем я с кустом разговариваю.", "talk", "none"],
+    ["lead", "Говорю: «А кто ещё на совещании молча слушает?»", "laugh", "none"],
+  ] },
+  { title: "Ищем аналог", location: 'cabinet', beats: [
+    ["director", "В карточке два одинаковых болта. Вот же аналоги.", "use", "tablet", "prototype"],
+    ["lead", "Один на складе, второй — на картинке.", "read", "tablet"],
+    ["director", "На картинке даже блестит.", "talk", "none"],
+    ["lead", "На производство отправим тот, который можно уронить.", "laugh", "none"],
+  ] },
+  { title: "Вячеслав про личную жизнь", location: 'reception', beats: [
+    ["lead", "Жена говорит: «В спальне сегодня без ноутбука».", "raise_hand", "none"],
+    ["reception", "Романтика?", "talk", "none"],
+    ["lead", "Тоже так подумал. Даже рубашку погладил.", "talk", "none"],
+    ["lead", "А она удлинитель забрала: пылесосить некуда включить.", "laugh", "none"],
+  ] },
+  { title: "Принтер с характером", location: 'reception', beats: [
+    ["reception", "Принтер зажевал заявление на отпуск.", "read", "papers"],
+    ["lead", "Первый раз вижу, чтоб технику так задело чужое счастье.", "talk", "none"],
+    ["reception", "Может, его тоже в отпуск?", "talk", "none"],
+    ["lead", "Ага. За свой счёт, тонер не выдавать.", "laugh", "none"],
+  ] },
+  { title: "Резервный план", location: 'cabinet', beats: [
+    ["lead", "Сын спросил, что такое резервная копия.", "raise_hand", "none"],
+    ["director", "Про файлы объяснил?", "talk", "none"],
+    ["lead", "На пельменях. Одна пачка в кастрюле, другая в морозилке.", "talk", "none"],
+    ["lead", "Утром в морозилке пусто. Бэкап сделал, права не настроил.", "laugh", "none"],
+  ] },
+  { title: "Когда именно завтра", location: 'cabinet', beats: [
+    ["lead", "Доставка приедет завтра. А у нас в таблице уже сегодня.", "read", "tablet", "plan"],
+    ["director", "Таблица с утра обновлялась?", "talk", "none"],
+    ["lead", "Угу. Вчерашнее «завтра» обновилось до сегодняшнего.", "use", "tablet"],
+    ["director", "Вот и автоматизировали перенос срока.", "laugh", "none"],
+  ] },
+  { title: "Вячеслав про смету", location: 'cabinet', beats: [
+    ["lead", "Заказал шкаф. Сборщик говорит: «По смете две тысячи».", "raise_hand", "none"],
+    ["director", "А вышло?", "talk", "none"],
+    ["lead", "Шесть. Две — если пол горизонтальный.", "talk", "none"],
+    ["lead", "Остальное — за знакомство с нашей квартирой.", "laugh", "none"],
+  ] },
+  { title: "Офисный кружок", location: 'reception', beats: [
+    ["reception", "У нас новая привычка: кто допил кофе, тот варит следующий.", "talk", "coffee"],
+    ["lead", "Поэтому тут все по полглотка оставляют?", "read", "coffee"],
+    ["reception", "По полглотка — это раньше. Теперь по капле.", "talk", "coffee"],
+    ["lead", "Не офис, а кружок оптимизации.", "laugh", "none"],
+  ] },
+];
+
+export const holidayOfficeEpisodes: readonly Episode[] = [
+  { title: "Гирлянда по ведомости", location: 'reception', beats: [
+    ["reception", "Склад нашёл три гирлянды. По описи все рабочие.", "read", "papers"],
+    ["lead", "А руками проверяли?", "talk", "none"],
+    ["reception", "Две не горят. Зато у третьей три режима.", "talk", "none"],
+    ["lead", "По описи сходится. Праздник состоится.", "laugh", "none"],
+  ] },
+  { title: "Тот самый январь", location: 'cabinet', beats: [
+    ["lead", "Коллега говорит: «С понедельника начну новую жизнь».", "raise_hand", "none"],
+    ["director", "И как?", "talk", "none"],
+    ["lead", "Начал. Поставил будильник на полчаса раньше.", "talk", "none"],
+    ["lead", "Теперь на полчаса дольше лежит и думает о новой жизни.", "laugh", "none"],
+  ] },
+];
+
+/** Сезон считаем по московскому времени независимо от времени на ПК зрителя. */
+export function pickWorkOfficeEpisode(turn: number, now = Date.now()): Episode {
+  const month = new Date(now + 3 * 3600_000).getUTCMonth();
+  const pool = month === 11 || month === 0
+    ? [...workOfficeEpisodes.slice(0, 2), holidayOfficeEpisodes[0], ...workOfficeEpisodes.slice(2, 8), holidayOfficeEpisodes[1], ...workOfficeEpisodes.slice(8)]
+    : workOfficeEpisodes;
+  return pool[turn % pool.length];
+}

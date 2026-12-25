@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import secrets, hashlib, re
 
 ROOT = Path(__file__).resolve().parent.parent
 MSK = dt.timezone(dt.timedelta(hours=3))
@@ -50,20 +51,59 @@ def atomic(path,value):
     try:os.replace(temp,path)
     finally:
         if temp.exists():temp.unlink()
+def watch_signal(root,run,phase,*,period=None,attempt=None):
+    if phase=='heartbeat' and (not period or not is_owner(run,period,attempt)):return
+    # Never turn an observation failure into an automation retry.
+    try:
+        from signal_io import publish
+        started=int(dt.datetime.fromisoformat(run['started_at']).timestamp()*1000)
+        stamp=started if phase=='start' else int(moment().timestamp()*1000)
+        if phase=='heartbeat' and stamp<=started:return
+        publish(root,dict(source='role-v1',role='model-watch',execution=run['observation_id'],
+            started=started,heartbeat=stamp,phase=phase,task_id=None,plan_id=None))
+    except (ImportError,ValueError,TypeError,OSError,KeyError,OverflowError):
+        print('model-watch: сигнал недоступен',file=sys.stderr)
+
+def is_owner(run,period,attempt):
+    if not isinstance(attempt,str) or not re.fullmatch('[0-9a-f]{64}',attempt):return False
+    return (run.get('id')=='model-watch' and run.get('period')==period and
+            run.get('state')=='running' and isinstance(run.get('observation_id'),str) and
+            secrets.compare_digest(hashlib.sha256(attempt.encode()).hexdigest(),run.get('attempt_digest','')))
+
+def watch_progress(root,period=None,attempt=None):
+    from signal_io import bounded
+    if not period or not attempt or period!=due('model-watch'):return
+    try:
+        run=json.loads(bounded(root,record_path(root,'model-watch',period),16384))
+        if isinstance(run,dict) and is_owner(run,period,attempt):
+            age=(moment()-dt.datetime.fromisoformat(run['started_at'])).total_seconds()
+            if 0<=age<21600:watch_signal(root,run,'heartbeat',period=period,attempt=attempt)
+    except (OSError,KeyError,ValueError,TypeError):pass
+
 def claim(root,job,period,executor,now=None):
     path=record_path(root,job,period);path.parent.mkdir(parents=True,exist_ok=True)
     result={"id":job,"period":period,"state":"running","executor":executor,"started_at":moment(now).isoformat()}
+    if job=='model-watch':
+        attempt=secrets.token_hex(32)
+        result.update(observation_id=secrets.token_hex(16),attempt_digest=hashlib.sha256(attempt.encode()).hexdigest())
     try:
         with path.open("x",encoding="utf-8") as f:json.dump(result,f,ensure_ascii=False,indent=2)
     except FileExistsError:return False,read(path)
+    if job=='model-watch':
+        watch_signal(root,result,'start')
+        return True,dict(result,attempt=attempt)
     return True,result
-def finish(root,job,period,state,evidence,now=None):
+def finish(root,job,period,state,evidence,now=None,*,attempt=None):
     if state not in ("completed","partial","failed"):raise ValueError("invalid result")
     if not evidence.strip():raise ValueError("evidence required")
     path=record_path(root,job,period);value=read(path)
     if not value or value.get("state")!="running":raise ValueError("no active claim")
+    if job=='model-watch' and 'observation_id' in value and not is_owner(value,period,attempt):
+        raise ValueError('model-watch requires matching owner attempt')
     value.update(state=state,evidence=evidence[:1200],finished_at=moment(now).isoformat())
     atomic(path,value)
+    if job=='model-watch' and 'observation_id' in value:
+        watch_signal(root,value,'done' if state=='completed' else 'error')
     return value
 def status(root,job,now=None):
     period=due(job,now)
@@ -103,6 +143,7 @@ def main(argv=None):
         if name in ("claim","finish"):q.add_argument("--period")
         if name=="claim":q.add_argument("--executor",required=True)
         if name=="finish":
+            q.add_argument("--attempt")
             q.add_argument("--state",choices=["completed","partial","failed"],required=True);q.add_argument("--evidence",required=True)
     a=p.parse_args(argv);period=getattr(a,"period",None) or due(a.id)
     if a.cmd=="due":out={"id":a.id,"period":period}
@@ -111,7 +152,8 @@ def main(argv=None):
     elif a.cmd=="claim":
         ok,value=claim(ROOT,a.id,period,a.executor);out={"claimed":ok,"run":value}
     elif a.cmd=="finish":
-        out=finish(ROOT,a.id,period,a.state,a.evidence)
+        if a.id=='model-watch' and a.attempt and not a.period:p.error('explicit --period required')
+        out=finish(ROOT,a.id,period,a.state,a.evidence,attempt=a.attempt)
     else:
         if a.id!="github-snapshot":p.error("github accepts only github-snapshot")
         ok,value=claim(ROOT,a.id,period,"windows")

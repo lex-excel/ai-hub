@@ -1,7 +1,7 @@
 // Рендер рабочей панели без Harness: мини-React с состоянием и эффектами читает
 // storage/*.json как это делает Harness, обходит всё дерево и падает, если компонент
 // бросил исключение или в style попал объект вместо значения (белая панель, 12.12.2026).
-// node tests/panel_render.js plugins/balances-panel/client.js storage
+// node tests/panel_render.js integrations/web-panel/panel.js storage
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -117,30 +117,16 @@ function render(node, key) {
 const flush = () => new Promise(resolve => setTimeout(resolve, 30))
 
 async function main() {
-  let factory
-  vm.runInNewContext(fs.readFileSync(clientPath, 'utf8'), {
-    window: { __ModuleLoader__: { load(mod) { factory = mod.factory } } },
-    console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+  const source = fs.readFileSync(clientPath, 'utf8').replace(/^import .*$/gm, '').replace(/^export .*$/gm, '')
+  const coordinationSource = fs.readFileSync(path.join(path.dirname(clientPath), 'coordination.js'), 'utf8').replace(/^import .*$/gm, '').replace(/^export /gm, '')
+  const {partitionPlanCards} = vm.runInNewContext(coordinationSource + '\n;({partitionPlanCards})', {React: {...React,memo: fn => fn}})
+  const Balances = vm.runInNewContext(source + '\nBalancesPanel', {
+    React, Coordination: () => null, RoleStrip: () => null, partitionPlanCards, window: {}, console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     document: { hidden: true, addEventListener() {}, removeEventListener() {} }, navigator: { clipboard: { writeText: async value => { clipboard = value } } }, Intl, Date, Math, JSON,
     TextDecoder, TextEncoder, location: { href: 'http://127.0.0.1/', origin: 'http://127.0.0.1' },
     localStorage: { getItem: () => null, setItem() {} }, URL, Blob,
   }, { filename: clientPath })
-  const mod = factory(name => (name === 'react' ? React : (() => { throw new Error('require ' + name) })))
-  const apply = typeof mod.apply === 'function' ? mod.apply : (mod.plugin && mod.plugin.apply)
-  if (!apply) { console.log('форма модуля: ' + Object.keys(mod || {}).join(',')); process.exit(2) }
-  let Balances = null
-  const register = (def, component) => {
-    if (def && def.key === '@local/dsh-balances-panel' && component) Balances = component
-    return () => {}
-  }
-  apply({
-    effect(fn) { try { fn() } catch (error) { problems.push('effect: ' + error.message) } },
-    slots: { register, inject(kind, make) { return make() } },
-    sidebarRightTabs: { register: () => () => {} },
-    sidebarRight: { openResource() {} },
-    remote,
-  })
-  if (!Balances) { console.log('Balances не найден'); process.exit(2) }
+  if (!Balances) { console.log('Standalone BalancesPanel не найден'); process.exit(2) }
 
   const sessionId = 'stand'
   async function paint() {
@@ -152,7 +138,7 @@ async function main() {
       fields.clear()
       pending = []
       let tree
-      try { tree = Balances({ remote, sessionId }) } catch (error) { problems.push('Balances: ' + error.message) }
+      try { tree = React.createElement(Balances, { remote, sessionId, openTask() {} }) } catch (error) { problems.push('Balances: ' + error.message) }
       if (tree) render(tree, 'root')
       const effects = pending.slice()
       effects.forEach(fn => { try { fn() } catch (error) { problems.push('effect: ' + error.message) } })
@@ -161,6 +147,12 @@ async function main() {
       if (!dirty) break
     }
   }
+  await paint()
+  const topTabs = tabsByGroup.get('Разделы рабочей панели')
+  const tabLabels = ['Координация', 'Пульт', 'Проекты', 'Возможности', 'Агенты', 'Правила', 'Расходы']
+  if ([...topTabs.keys()].join('|') !== tabLabels.join('|')) problems.push('изменился состав вкладок')
+  if (topTabs.get('Координация')?.['aria-selected'] !== 'true') problems.push('Координация не выбрана по умолчанию')
+  topTabs.get('Пульт').onClick()
   await paint()
 
   const joined = text.filter(part => part.trim()).join(' ')
@@ -193,7 +185,7 @@ async function main() {
     const groupName = 'Что показать в задачах'
     const getTabs = () => tabsByGroup.get(groupName) || new Map()
     const hasOwner = expected.shift() === 'owner'
-    const labels = ['Ждут вас', 'В работе', 'Отложенные', 'Все']
+    const labels = ['Ждут вас', 'В работе', 'В ожидании', 'Отложенные', 'Все']
     const check = (condition, message) => { if (!condition) problems.push(message) }
     const active = () => [...getTabs()].find(([, p]) => p['aria-selected'] === 'true')?.[0]
     check([...getTabs().keys()].join('|') === labels.join('|'), 'Неверный порядок вкладок задач')
@@ -212,7 +204,7 @@ async function main() {
       check(text.includes('Проверка очереди'), 'Открытая задача не показана')
       getTabs().get(labels[1])?.onKeyDown({ key: 'End', preventDefault() {}, currentTarget: {} })
       await paint()
-      check(active() === labels[3], 'Клавиша End не открыла Все')
+      check(active() === labels[4], 'Клавиша End не открыла Все')
       check(text.includes('Закрытая задача стенда'), 'Закрытая задача отсутствует во вкладке Все')
     }
   }
@@ -241,7 +233,7 @@ async function main() {
       await paint()
       if (tabsByGroup.get(groupName)?.get(label)?.['aria-selected'] !== 'true') problems.push('не выбрана вкладка ' + label)
     }
-    expectTabs(plan, ['Ждут вас', 'В работе', 'Отложенные', 'Все'])
+    expectTabs(plan, ['Ждут вас', 'В работе', 'В ожидании', 'Отложенные', 'Все'])
     expectTabs(economy, ['Бюджет', 'Остатки API', 'Платежи'])
     if (tabsByGroup.has(subscriptions)) problems.push('В лимитах осталась вкладка очереди')
     assertText('Очередь', false)
@@ -251,6 +243,7 @@ async function main() {
     assertText('План стенда')
     assertText('План решения', false)
     assertText('План отложен', false)
+    await select(plan, 'В ожидании', 'ArrowRight')
     await select(plan, 'Отложенные', 'ArrowRight')
     assertText('План отложен')
     assertText('План на паузе из полного списка')
@@ -268,7 +261,8 @@ async function main() {
     assertText('VPS · demo.example')
     assertText('19.12.2026 · через 1 дн. · 1 234 ₸')
     assertText('worker ещё не запускался', false)
-    assertText('Лимиты Codex и ZCode')
+    assertText('Лимиты Codex')
+    if (text.some(part => /zcode/i.test(part))) problems.push('Устаревшие данные не должны показываться')
   }
   if (expected[0] === '--project-costs') {
     expected.shift()

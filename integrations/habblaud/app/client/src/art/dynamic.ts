@@ -286,16 +286,25 @@ export function drawScreen(ctx: Ctx, r: Rect, mode: ScreenMode, t: number, seed:
       break;
     }
     case 'alert': {
-      const on = Math.floor(t / 380) % 2 === 0;
-      fill(ctx, x, y, w, h, on ? '#f2b33d' : '#8a5a12');
-      const cx = x + Math.floor(w / 2);
+      // A quiet diagnostic dashboard: stable background, status glyph, slow telemetry.
+      fill(ctx, x, y, w, h, '#172b40');
+      fill(ctx, x, y, w, 1, '#38556f');
+      const base = y + h - 2;
+      const graphW = Math.max(0, w - 7);
+      const step = Math.floor((t + (s % 13) * 110) / 1250);
+      // Reserve the left side for the stable attention symbol.
+      const cx = x + 2;
       const cy = y + Math.floor(h / 2);
-      const ink = on ? '#3a2a08' : '#f7d27a';
-      fill(ctx, cx, cy - 2, 1, 3, ink);
-      fill(ctx, cx, cy + 2, 1, 1, ink);
-      if (h >= 9) {
-        fill(ctx, cx - 1, cy - 3, 3, 1, ink);
-        fill(ctx, cx, cy - 4, 1, 1, ink);
+      fill(ctx, cx, cy - 2, 1, 3, '#c5d9ef');
+      fill(ctx, cx, cy + 2, 1, 1, '#c5d9ef');
+      fill(ctx, x + 4, y + 2, 1, Math.max(0, h - 4), '#304963');
+      fill(ctx, x + 6, base, graphW, 1, '#38556f');
+      // No global flare: the small trend changes only one column per second.
+      const amplitude = Math.max(1, h - 5);
+      for (let i = 0; i < graphW; i++) {
+        const value = 1 + (h32(s, step + i) % amplitude);
+        fill(ctx, x + 6 + i, base - value, 1, value, '#315c76');
+        fill(ctx, x + 6 + i, base - value, 1, 1, i === graphW - 1 ? '#a2d5df' : '#719ebc');
       }
       break;
     }

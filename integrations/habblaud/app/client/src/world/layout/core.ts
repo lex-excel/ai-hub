@@ -3,7 +3,8 @@ import type { WallStyle } from '../../art/api';
 import { COL_W, NORTH_Y, ROOM_H, SOUTH_Y, TILE } from '../constants';
 import { AreaBuilder, SEATED_SORT_BIAS } from './builder';
 import type { AreaLayout } from './types';
-import { RECEPTION_WORK } from './executive';
+import { RECEPTION_WORK, WORK_RECEPTION_WORK } from './executive';
+import { BRAND_MARK } from '../../ui/brand';
 
 export const RECEPTION_ID = 'core:recepcao';
 export const CAFE_ID = 'core:copa';
@@ -21,7 +22,48 @@ export const CORE_WALLS = {
 /** Centros (em tiles locais) dos dois elevadores na face norte da recepção. */
 export const ELEVATOR_CX = [3, 6.5] as const;
 
-export function layoutReception(): AreaLayout {
+// Отдельная планировка рабочего экземпляра; домашняя приёмная остаётся прежней.
+function layoutWorkReception(): AreaLayout {
+  const b = new AreaBuilder(RECEPTION_ID, 'reception', { x: 0, y: NORTH_Y, w: COL_W, h: ROOM_H });
+  const wall = { base: '#e3d6bd', trim: '#655747', pattern: 'wood_panel' } satisfies WallStyle;
+  b.floor('marble', 0, 0, 16, 12, 101, '#e9e1d3');
+  b.face(0.5, 7.6, { base: '#ddd9ce', trim: '#667980', pattern: 'marble' });
+  b.face(8.1, 7.4, wall);
+  b.cap(0, 0, 0.5, 12, wall);
+  b.cap(15.5, 0, 0.5, 12, wall);
+  b.walk(1, 2, 14, 10);
+
+  ELEVATOR_CX.forEach((cx, i) => {
+    b.wall('elevator', cx, undefined, { order: 0.2 + i * 0.1 });
+    b.spot('elevator', Math.floor(cx - 0.5), 2, 'up', { x: b.px(cx), y: b.py(2) + 2, group: `elevator:${i}` });
+  });
+  b.wall('sign', 11, 'metiz-lobby', { order: 0.9 });
+  // За стойкой только один проход: справа, вдоль стены (колонка 14).
+  for (const row of [2, 3]) b.furn('glass_partition', 8, row, 'v', { order: 0.25 });
+  b.furn('hotel_reception', 8, 4);
+  b.spot('executive', WORK_RECEPTION_WORK.x, WORK_RECEPTION_WORK.y, 'down', { group: 'reception' });
+  b.rug(8.45, 5.4, 5.1, 1.2, '#486a70', 103);
+
+  // Зона ожидания отделена ковром. Праздничная ёлка заменяет первое
+  // высокое растение здесь, а не у дверей лифта.
+  b.rug(1.05, 6.3, 6.55, 4.25, '#516a68', 104);
+  b.furn('plant_tall', 1, 9, 'ficus');
+  b.furn('floor_lamp', 5, 7);
+  const sofa = b.furn('sofa', 2, 7, 'down');
+  for (let i = 0; i < 3; i++) b.seat('sofa', 'sofa', 2 + i, 7, 'down', undefined, { noFurniture: true, furnitureId: sofa });
+  b.furn('coffee_table', 3, 9);
+  b.seat('armchair', 'armchair', 6, 9, 'left', 'left');
+  b.furn('plant_tall', 13, 9, 'monstera');
+  b.furn('water_cooler', 13, 7);
+  b.spot('water', 13, 8, 'up', { dy: -3 });
+  for (const lx of [1, 2, 3, 12, 13, 14]) b.furn('glass_partition', lx, 11, 'h', { order: 0.15 });
+  b.spot('talk', 8, 9, 'right', { group: 'talk:recepcao', dx: -1 });
+  b.spot('talk', 9, 9, 'left', { group: 'talk:recepcao', dx: 1 });
+  return b.build();
+}
+
+export function layoutReception(workLobby = BRAND_MARK === 'metiz'): AreaLayout {
+  if (workLobby) return layoutWorkReception();
   const b = new AreaBuilder(RECEPTION_ID, 'reception', { x: 0, y: NORTH_Y, w: COL_W, h: ROOM_H });
   const wall = CORE_WALLS.reception;
   b.floor('marble', 0, 0, 16, 12, 101, '#f6ecdb');

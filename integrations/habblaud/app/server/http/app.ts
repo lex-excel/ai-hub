@@ -29,6 +29,7 @@ import type { FileFetcher } from '../deliveries/fetcher';
 import { HOST_WAIT_MS } from '../host-wait';
 
 export interface ApiDeps {
+  officeCast?: () => Record<string, string>;
   aiHubRoot?: string;
   office: Office;
   hub: Hub;
@@ -396,6 +397,15 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
     if (path === '/api/stream') {
       if (method !== 'GET') methodNotAllowed(res, 'GET');
       else hub.attach(req, res);
+      return true;
+    }
+    if (path === '/api/ai-hub/office-cast') {
+      if (method !== 'GET') methodNotAllowed(res, 'GET');
+      else if (!localOnly || !trusted(req) || !deps.officeCast) {
+        sendJson(res, 404, { error: 'Not found' });
+      } else {
+        sendJson(res, 200, deps.officeCast());
+      }
       return true;
     }
     if (path === '/api/ai-hub/tasks') {

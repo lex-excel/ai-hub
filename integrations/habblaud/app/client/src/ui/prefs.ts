@@ -5,6 +5,7 @@ import type { DaylightMode, WorldOptions } from '../world/api';
 import { DEFAULT_WORLD_OPTIONS, SEASONS } from '../world/api';
 import type { IdleOverviewMode } from './idle-overview';
 import { IDLE_OVERVIEW_MS } from './idle-overview';
+import { BRAND_MARK } from './brand';
 
 export const PREFS_KEY = 'habblaud:prefs';
 /** Отметка одноразового перехода со старого «всегда ночь» на режим по солнцу Санкт-Петербурга. */
@@ -96,6 +97,13 @@ export function loadPrefs(storage: StorageLike | null): UiPrefs {
     // переводим именно это значение на солнце, чтобы офис по умолчанию жил по световому дню.
     // Явный выбор «всегда день», «по местным часам» и повторный выбор ночи не трогаем.
     try {
+      const homeVisualKey = 'habblaud:home-visual-1';
+      if (parsed && BRAND_MARK === 'metiz' && storage.getItem(homeVisualKey) === null) {
+        const { showNames, bubbles, liveliness, daylight, theme, season, smokeArea, idleOverview } = DEFAULT_PREFS;
+        Object.assign(prefs, { showNames, bubbles, liveliness, daylight, theme, season, smokeArea, idleOverview });
+        storage.setItem(PREFS_KEY, JSON.stringify(prefs));
+        storage.setItem(homeVisualKey, '1');
+      }
       if (storage.getItem(DAYLIGHT_MIGRATION_KEY) === null) {
         storage.setItem(DAYLIGHT_MIGRATION_KEY, '1');
         if (parsed && (parsed as { daylight?: unknown }).daylight === 'night') prefs.daylight = DEFAULT_PREFS.daylight;

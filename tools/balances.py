@@ -8,9 +8,6 @@
   codex-plan    — лимиты подписки Codex: живой снимок codex app-server
                   (account/rateLimits/read), при любом сбое — последний журнал
                   ~/.codex/sessions с прямой пометкой, что живой источник недоступен;
-  zcode-plan    — подписка ZCode (Z.ai): остаток плана из последнего ответа
-                  billing/balance в логе приложения ~/.zcode/v2/logs и расход
-                  по журналу запросов ~/.zcode/cli/db/db.sqlite (tools/zcodecli.py);
   subscriptions — config/subscriptions.yaml: подписки, сроки и суммы (ручные данные);
   vpn           — слушает ли локальный прокси Happ 127.0.0.1:10809 (без сети наружу):
                   от него зависит только Codex, остальные клиенты ходят напрямую.
@@ -43,7 +40,6 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import hubio
-import zcodecli
 from route import CODEX_STALE_MINUTES
 
 HUB = Path(__file__).resolve().parent.parent
@@ -941,6 +937,9 @@ def task_item(meta: dict, path: Path, closed: dict) -> dict:
         "closed_ts": shut.get("ts"),
         "path": f"tasks/{path.name}",
         "open": f"task context {task}",
+        **({"wait": {"kind": "event", "reason": meta["wait_reason"],
+                     "since": meta.get("wait_since", ""), "until": meta.get("wait_due", "")}}
+           if meta.get("status") == "RUNNING" and meta.get("wait_reason") else {}),
     }
 
 
@@ -995,6 +994,8 @@ def plan_waiting(meta: dict, text: str) -> dict:
     note = card_section(text, "Нужно от владельца")
     if note:
         return {"on": "owner", "text": note}
+    if meta.get("status") == "ACTIVE" and meta.get("wait_reason"):
+        return {"on": "event", "text": meta["wait_reason"]}
     status = meta.get("status", "")
     who, what = PLAN_WAITING.get(status, ("agent", ""))
     return {"on": who, "text": what}
@@ -1021,6 +1022,7 @@ def first_unchecked_step(text: str, limit: int = 200) -> str:
 # согласование статуса — решение владельца, панель только показывает правду.
 PLAN_WORK_LABELS = {
     "running": "выполняется",
+    "waiting": "в ожидании события",
     "review": "на приёмке",
     "approval": "ждёт согласования",
     "blocked": "заблокировано",
@@ -1036,7 +1038,7 @@ def plan_work(task_status: dict, ids: list[str]) -> dict:
     собственного статуса плана: начатая работа и приёмка результата — это
     текущая ситуация, а `DRAFT`/`PAUSED` в карточке часто устарели.
     """
-    groups = {"running": [], "review": [], "approval": [], "blocked": [], "queued": []}
+    groups = {"running": [], "waiting": [], "review": [], "approval": [], "blocked": [], "queued": []}
     done = 0
     for task_id in ids:
         stage = task_status.get(task_id)
@@ -1044,6 +1046,8 @@ def plan_work(task_status: dict, ids: list[str]) -> dict:
             done += 1
         elif stage == "RUNNING":
             groups["running"].append(task_id)
+        elif stage == "WAITING_EVENT":
+            groups["waiting"].append(task_id)
         elif stage == "REVIEW":
             groups["review"].append(task_id)
         elif stage == "WAITING_APPROVAL":
@@ -1056,6 +1060,8 @@ def plan_work(task_status: dict, ids: list[str]) -> dict:
         state = "running"
     elif groups["review"]:
         state = "review"
+    elif groups["waiting"]:
+        state = "waiting"
     elif groups["approval"]:
         state = "approval"
     elif groups["blocked"]:
@@ -1070,6 +1076,10 @@ def plan_work(task_status: dict, ids: list[str]) -> dict:
         "state": state,
         "running": groups["running"],
         "review": groups["review"],
+        "waiting": groups["waiting"],
+        "approval": groups["approval"],
+        "blocked": groups["blocked"],
+        "queued": groups["queued"],
         "done": done,
         "total": len(ids),
     }
@@ -1112,7 +1122,7 @@ def open_plans(plans_dir: Path, limit: int = 20, tasks_dir: Path | None = None,
                 "paused": {"items": [], "total": 0},
                 "recent": {"items": [], "total": 0}}
     if task_status is None and tasks_dir is not None and Path(tasks_dir).is_dir():
-        task_status = {meta.get("id", ""): meta.get("status", "")
+        task_status = {meta.get("id", ""): ("WAITING_EVENT" if meta.get("status") == "RUNNING" and meta.get("wait_reason") else meta.get("status", ""))
                        for meta, _path in _read_cards(Path(tasks_dir))}
     task_status = task_status or {}
     order = {status: index for index, status in enumerate(PLAN_STATUSES_OPEN)}
@@ -1131,7 +1141,8 @@ def open_plans(plans_dir: Path, limit: int = 20, tasks_dir: Path | None = None,
         linked = [value for value in re.findall(
             r"(?<![\w-])T-\d+(?![\w-])", meta.get("tasks", ""))]
         work = plan_work(task_status, linked)
-        effective = plan_effective_status(status, work)
+        event_wait = status == "ACTIVE" and bool(meta.get("wait_reason")) and not card_section(text, "Нужно от владельца")
+        effective = "WAITING" if event_wait else plan_effective_status(status, work)
         if status in order or effective in order:
             target = items
         elif status in PLAN_STATUSES_PAUSED or effective in PLAN_STATUSES_PAUSED:
@@ -1145,6 +1156,8 @@ def open_plans(plans_dir: Path, limit: int = 20, tasks_dir: Path | None = None,
         # ждать и нечего предлагать следующим шагом — это архив, а не очередь.
         if closed:
             waiting = {"on": "", "text": ""}
+        elif event_wait:
+            pass
         elif work["state"] == "running":
             waiting = {"on": "agent", "text": work["label"]}
         elif work["state"] == "review":
@@ -1165,6 +1178,9 @@ def open_plans(plans_dir: Path, limit: int = 20, tasks_dir: Path | None = None,
             "tasks": linked,
             "next_step": "" if closed else first_unchecked_step(text),
             "waiting": waiting,
+            **({"wait": {"kind": "event", "reason": meta["wait_reason"],
+                         "since": meta.get("wait_since", ""), "until": meta.get("wait_due", "")}}
+               if event_wait else {}),
             # Фактическая работа: что из плана уже делают.
             "work": work,
             # Расхождение карточки и факта — показываем, а не прячем.
@@ -1267,7 +1283,6 @@ def collect(env_file_path: Path, openai_credit_path: Path | None,
     collectors += (
         ("openai", lambda: read_openai(openai_credit_path)),
         ("codex-plan", lambda: codex_plan(CODEX_SESSIONS, live=True)),
-        ("zcode-plan", zcodecli.limits),
         ("subscriptions", lambda: subscriptions(SUBSCRIPTIONS)),
     )
     sources, errors = [], []
@@ -1348,9 +1363,6 @@ def render_table(report: dict) -> str:
                 for window in item["windows"]:
                     lines.append(f"Codex {window['window']}: занято {window['used_percent']}%"
                                  f" из {window['window_minutes']} мин, сброс {window['resets_at']}")
-        elif source == "zcode-plan":
-            lines.append(zcodecli.render(item) if status == "ok"
-                         else f"ZCode подписка: {item.get('detail', status)}")
         elif source == "subscriptions":
             for entry in item.get("items", []):
                 left = entry.get("days_left")
@@ -1371,7 +1383,7 @@ def tasks_report(root: Path | None = None, tasks_limit: int = 0, open_limit: int
     tasks_dir = hub / "tasks"
     closed = closed_dates(hub / "storage" / "journal.jsonl")
     cards = _read_cards(tasks_dir) if tasks_dir.is_dir() else None
-    task_status = {meta.get("id", ""): meta.get("status", "") for meta, _path in cards or []}
+    task_status = {meta.get("id", ""): ("WAITING_EVENT" if meta.get("status") == "RUNNING" and meta.get("wait_reason") else meta.get("status", "")) for meta, _path in cards or []}
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "tasks": recent_tasks(tasks_dir, tasks_limit, closed, cards=cards),

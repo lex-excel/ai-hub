@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | Запуск и приёмка | `tools/hub.py`, `dispatch.py`, `delegate.py`, `worker.py`, `--help` | [архитектура](ARCHITECTURE.md), [цикл](WORKFLOW.md), [делегирование](DELEGATION.md) |
 | Модели и расходы | `config/routes.yaml`, `config/model-catalog.yaml`, `budget.py`, `economy.py` | [маршруты](MODEL_ROUTING.md), [экономика](ECONOMY.md) |
-| Панель, агенты и ИИ-офис | `plugins/balances-panel/client.js`, `agents/office.json`, `config/autotasks.yaml`, API здоровья офиса | [панель](../plugins/balances-panel/docs/DETAIL.md), [фоновые задания](BACKGROUND_TASKS.md), [офис](../integrations/habblaud/README-united.md) |
+| Панель, агенты и ИИ-офис | `integrations/web-panel/public/app.js`, `agents/office.json`, `config/autotasks.yaml`, API здоровья офиса | [панель](../integrations/web-panel/README.md), [фоновые задания](BACKGROUND_TASKS.md), [офис](../integrations/habblaud/README-united.md) |
 | Перенос и резервные копии | `VERSION`, фактические настройки локального контура, `backup.py`, `build-release.py` | [установка](INSTALL.md), [обновление](UPDATE.md), [восстановление](BACKUP-AND-RESTORE.md) |
 | Навыки | `skills/`, `tools/skills.py check`, реальные примеры | [реестр навыков](SKILLS.md), [переносимые навыки](PORTABLE_SKILLS.md), [медианавыки](CREATIVE_PRODUCTION.md) |
 
@@ -20,7 +20,7 @@
 Локальное задание `AI-Hub documentation audit` работает ежедневно в 11:00
 (локальное время Windows) без обращения к моделям. Как установить и где
 посмотреть статус: [фоновые задания](BACKGROUND_TASKS.md). Оно проверяет ссылки,
-источники правил Harness и навыки, затем сравнивает код и конфиги с последним
+навыки, затем сравнивает код и конфиги с последним
 достижимым тегом Git (без тега — с HEAD), включая незакоммиченные изменения.
 Если исходники области менялись, а ни один связанный документ не менялся,
 Аудитор получает сигнал для сверки. Изменённый документ не считается
@@ -36,7 +36,6 @@
 
 ```powershell
 python -B scripts/check-doc-links.py
-node plugins/balances-panel/docs/rules-check.mjs
 python -B tools/skills.py check
 python -B tools/hub.py doctor --deep
 python -B -m unittest discover -s tests -t tests
@@ -46,10 +45,7 @@ git diff --check
 Проверка ссылок смотрит относительные Markdown-пути в общем слое (без
 документации вложенного Habblaud, исторических каталогов и личных карточек).
 Внешние URL не опрашиваются. Благополучный результат не заменяет проверку смысла
-команд, маршрутов и интерфейса. Правила Harness ссылаются только на файлы,
-которые есть в чистой поставке; после ручной сверки изменившихся источников
-обновите их контрольные суммы через `rules-check.mjs --refresh` и повторите
-проверку без флага. Проверяйте также установленный файл плагина, если менялся UI.
+команд, маршрутов и интерфейса.
 
 В отчёте фиксируйте исходное расхождение, источник проверки, что исправлено и
 что на данной машине не проверялось. Не запускайте платные сценарии, backup

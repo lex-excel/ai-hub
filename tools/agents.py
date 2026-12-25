@@ -24,8 +24,8 @@ from __future__ import annotations
 import argparse
 import shutil
 import json
-import os
 import math
+import os
 import re
 import sys
 from collections import Counter
@@ -105,6 +105,7 @@ STATUS_LABELS = {
     "attention": "внимание",
     "stale": "устарело",
     "unknown": "нет данных",
+    "disabled": "Отключено",
     "planned": "Запланировано",
     "running": "В работе",
 }
@@ -553,6 +554,51 @@ def parse_autotasks(text: str) -> list[dict]:
     return items
 
 
+def windows_inventory_status(job: dict, hub: Path, now: datetime) -> tuple[str, datetime | None, datetime | None, str, str]:
+    # Используем уже имеющийся снимок Admin, без запросов к Планировщику из панели.
+    # Совпадение только с точным именем задачи в корне Планировщика этого ПК.
+    def task_time(value) -> datetime | None:
+        value_dt = parse_dt(value)
+        if value_dt is None and isinstance(value, str):
+            try:
+                value_dt = datetime.strptime(value, "%m/%d/%Y %H:%M:%S")
+            except ValueError:
+                pass
+        return value_dt if value_dt and value_dt.year >= 2000 else None
+
+    try:
+        hosts = read_json(hub.parent / "admin" / "server" / "_automation-inventory.json").get("hosts")
+    except OSError:
+        hosts = None
+    hosts = hosts if isinstance(hosts, dict) else {}
+    machine = os.environ.get("COMPUTERNAME", "").strip().casefold()
+    entry = next((v for k, v in hosts.items() if machine and k.casefold() == machine and isinstance(v, dict)), {})
+    checked = parse_dt(entry.get("checkedAt"))
+    if entry.get("ok") is not True or not checked or not (-2 <= (now - checked).total_seconds() / 60 <= 40):
+        return "unknown", None, None, "нет свежего снимка", "Состояние Планировщика на этом ПК пока не подтверждено."
+
+    tasks = entry.get("tasks")
+    tasks = tasks if isinstance(tasks, list) else []
+    hits = [x for x in tasks if isinstance(x, dict) and x.get("name") == job.get("name") and x.get("path") == chr(92)]
+    if len(hits) != 1:
+        return "unknown", None, None, "задание не найдено в снимке", "Отсутствие в снимке не означает отключение."
+    row = hits[0]
+    state = str(row.get("state") or "").casefold()
+    last, following = task_time(row.get("lastRun")), task_time(row.get("nextRun"))
+    following = following if following and following >= now else None
+    evidence = f"Снимок Планировщика на этом ПК: {checked:%d.%m.%Y %H:%M}."
+    if state == "disabled":
+        return "disabled", last, None, "отключено", evidence
+    if state == "running":
+        return "unknown", last, following, "выполняется", evidence
+    rc = row.get("lastResult")
+    if state not in {"ready", "queued"} or last is None or type(rc) is not int or rc in {267009, 267011, 267013, 267014}:
+        return "unknown", last, following, "нет завершённого запуска", evidence
+    if rc == 0:
+        return "ok", last, following, "Планировщик: код 0", evidence
+    return "attention", last, following, f"Планировщик: код {rc}", evidence
+
+
 def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
     """Живой статус из артефактов; нет источника — честное «нет данных»."""
     state = str(job.get("state") or "")
@@ -592,13 +638,39 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
         last = parse_dt(data.get("last_ok") or data.get("last_run") or data.get("updated"))
         result = str(data.get("last_result") or "")
         if last:
-            last_text = "копии обновлены" if result == "ok" else f"результат: {result or '?'}"
-            status = "ok" if result == "ok" else "attention"
+            last_text = {"ok": "копии обновлены", "no-changes": "изменений нет"}.get(result, f"результат: {result or '?'}")
+            status = "ok" if result in {"ok", "no-changes"} else "attention"
             max_age = float(job.get("max_age_hours") or 40)
             if (now - last).total_seconds() / 3600 > max_age:
                 status = "attention"
         else:
             last_text = "нет backup-status.json"
+
+    elif state == "codex-1c-backup":
+        data = read_json(hub / "storage" / "codex-1c-backup.json")
+        last = parse_dt(data.get("last_run"))
+        if last:
+            recent = (now - last).total_seconds() / 3600 <= float(job.get("max_age_hours") or 40)
+            status = "ok" if recent and data.get("last_result") == "ok" else "attention"
+            last_text = last.strftime("%d.%m %H:%M")
+
+    elif state == "full-backup":
+        entry = read_json(hub / "storage" / "office-events" / "full-backup.json").get("last") or {}
+        finished = entry.get("finished")
+        if isinstance(finished, (int, float)) and finished > 0:
+            last = datetime.fromtimestamp(finished / 1000)
+            recent = (now - last).total_seconds() / 3600 <= float(job.get("max_age_hours") or 40)
+            status = "ok" if recent and entry.get("status") == "done" else "attention"
+            last_text = "полная копия готова" if entry.get("status") == "done" else "ошибка полной копии"
+            detail = str(entry.get("error") or "")
+
+    elif state == "github-snapshot":
+        data = read_json(hub / "storage" / "github-release.json")
+        last = parse_dt(data.get("created"))
+        if last:
+            recent = (now - last).total_seconds() / 3600 <= float(job.get("max_age_hours") or 192)
+            status = "ok" if recent and data.get("ready") else "attention"
+            last_text = "снимок готов" if data.get("ready") else "снимок не готов"
 
     elif state == "release-state":
         data = read_json(hub / "storage" / "release-state.json")
@@ -690,6 +762,29 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
         else:
             last_text = "нет storage/version.json"
 
+    elif state == "run-log":
+        path = hub / str(job.get("log_path") or "")
+        # Строка с датой и итогом подтверждает запуск; время изменения файла — нет.
+        reports = []
+        for line in read_text(path).splitlines():
+            match = re.match(r"^\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*\|\s*([^|]+?)\s*\|", line)
+            if match:
+                stamp = parse_dt(match[1].replace(" ", "T") + ":00+03:00")
+                if stamp and stamp <= now + timedelta(minutes=5):
+                    reports.append((stamp, match[2]))
+        if reports:
+            last, outcome = max(reports, key=lambda row: row[0])
+            last_text = outcome[:110]
+            if re.search(r"ошибк|сбой|не запуст|прерван|не выполн|в процессе", outcome, re.I):
+                status = "attention"
+            elif re.search(r"обработан|изменени[йя]", outcome, re.I):
+                status = "ok"
+            else:
+                status = "unknown"
+            if status == "ok" and (now - last).total_seconds() / 3600 > float(job.get("max_age_hours") or 30):
+                status = "stale"
+        else:
+            last_text = "нет строки с итогом запуска"
     elif state == "log-mtime":
         path = hub / str(job.get("log_path") or "")
         if path.is_file():
@@ -706,14 +801,21 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
             last_text = "нет журнала запуска"
 
     since = parse_dt(job.get("since"))
-    if since and now < since:
-        status, last, last_text, detail = "planned", None, f"первый запуск {since:%d.%m.%Y %H:%M}", ""
+    if since and (last is None or last < since):
+        status = "planned" if now < since else "unknown"
+        last = None
+        last_text = (f"первый запуск {since:%d.%m.%Y %H:%M}"
+                     if now < since else "нет результата после первого ожидаемого запуска")
+        detail = ""
+        if state == "model-watch" and now >= since + timedelta(hours=6):
+            status = "attention"
+            detail = "Не записан итог обзора. Проверьте доставку и отметки источников; не считать доставку выполнением."
     if job.get("cycle_runner") == "true":
         import automation_cycle
         cycle_id = str(job.get("id") or "")
         if cycle_id in automation_cycle.JOBS:
             receipt = automation_cycle.status(hub, cycle_id, now)
-            if receipt and (not since or now >= since):
+            if receipt:
                 run_state = receipt.get("state")
                 last = parse_dt(receipt.get("finished_at") or receipt.get("started_at"))
                 status = {"completed": "ok", "partial": "attention", "failed": "attention", "running": "running"}.get(run_state, "unknown")
@@ -725,6 +827,8 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
                 status, last_text = "attention", "нет результата текущего периода"
                 detail = "Независимый запуск ещё не подтвердил результат; прежний журнал сохранён."
     following = since if since and now < since else next_run_for(job, last, now)
+    if job.get("scope") == "local" and job.get("source_kind") == "windows" and job.get("use_windows_inventory") == "true":
+        status, last, following, last_text, detail = windows_inventory_status(job, hub, now)
     return {
         "id": str(job.get("id") or ""),
         "scope": job.get("scope", "common"),
@@ -753,7 +857,7 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
         "next_text": str(job.get("when_text") or ""),
         "detail": detail,
         "check": str(job.get("check") or ""),
-        "open": "docs/BACKGROUND_TASKS.md",
+        "open": "docs/AUTOMATIONS.md",
     }
 
 
@@ -883,8 +987,51 @@ def build(hub: Path | None = None, now: datetime | None = None) -> dict:
         agent["history"] = histories.get(agent["id"], [])
 
     autotasks = []
-    for job in load_autotasks(hub):
+    jobs = load_autotasks(hub)
+    groups: dict[str, list[dict]] = {}
+    indexed = {job["id"]: job for job in jobs}
+    # У локальной догоняющей проверки нет отдельного результата: она смотрит
+    # тот же недельный журнал. Объединяем только явно связанные источники.
+    for job in jobs:
+        parent_id = str(job.get("monitor_with") or "")
+        parent = indexed.get(parent_id, {})
+        if (parent_id and parent_id != job["id"] and not parent.get("monitor_with")
+                and job.get("scope") == parent.get("scope") == "local"
+                and job.get("source_kind") == parent.get("source_kind") == "dsh"
+                and job.get("state") == parent.get("state") == "log-mtime"
+                and job.get("log_path") and job["log_path"] == parent.get("log_path")):
+            groups.setdefault(parent_id, []).append(job)
+    reserve_ids = {job["id"] for group in groups.values() for job in group}
+    for job in jobs:
+        if job["id"] in reserve_ids:
+            continue
+        if job.get("parent") == "backup" and any(j["id"] == "backup" for j in jobs):
+            continue
         item = autotask_status(job, hub, moment)
+        if job.get("disabled_since"):
+            item.update(status="disabled", status_label="Отключено", next_run=None,
+                        next_text="отключено", when_text="отключено с " + job["disabled_since"],
+                        detail=job.get("source_note", ""))
+            item["schedule"] = {"kind": "manual", "text": item["when_text"], "minutes": None}
+        if job["id"] == "backup":
+            parts = [j for j in jobs if j.get("parent") == "backup"]
+            if parts:
+                item["source"]["script"] = parts[0]["runner"]
+                item["source"]["note"] = "AI-Hub backup · единый запуск"
+                sections = [item["detail"]]
+                for part in parts:
+                    child = autotask_status(part, hub, moment)
+                    item["what"] += " " + part["what"] + "."
+                    sections.append(f"{child['name']} — {child['status_label']} {child['last_text']} {child['detail']}")
+                    if child["status"] != "ok" and item["status"] == "ok":
+                        item["status"] = "attention"
+                        item["status_label"] = STATUS_LABELS["attention"]
+                item["detail"] = " | ".join(filter(None, sections))
+        if job["id"] in groups:
+            extra = ("Резервная ежедневная сверка на паузе; основной результат — в недельном журнале."
+                     if all(child.get("disabled_since") for child in groups[job["id"]]) else
+                     "Резервная сверка использует тот же журнал; статус её доставки не выдаётся за отдельный результат.")
+            item["detail"] = " | ".join(filter(None, [item.get("detail"), extra]))
         agent = next((entry for entry in agents if entry["id"] == item["agent"]), None)
         item["agent_name"] = agent["name"] if agent else item["agent"]
         autotasks.append(item)

@@ -8,7 +8,7 @@ export const API_ORDER: readonly ApiProvider[] = ['deepseek', 'openai', 'zai'];
 export const API_LABELS: Record<ApiProvider, string> = {
   deepseek: 'DeepSeek API',
   openai: 'Codex API',
-  zai: 'Zcode API',
+  zai: 'Z.ai API',
 };
 
 /** Запрос JSON с ограничением времени; ключ идёт только в заголовке. */

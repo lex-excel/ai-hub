@@ -29,17 +29,16 @@
           - id: openai/reasoner
             contextWindow: 131072
             maxTokens: 8192
-      # Codex: OAuth по подписке ChatGPT. apiKeyEnv намеренно не задан —
-      # адаптер отдаёт аутентификацию pi-ai, вход выполняется в Settings → Models.
-      # Модели берутся из каталога pi-ai (openai-codex, baseURL chatgpt.com/backend-api).
+      # Подписка ChatGPT Plus/Pro (OAuth, вход через Settings → Models → Sign in).
+      # Модели и эндпоинт (chatgpt.com/backend-api) берутся из каталога pi-ai,
+      # список не дублируем: обновится вместе с DSH. T-0188.
       openai-codex:
-        displayName: OpenAI Codex
+        displayName: OpenAI Codex (ChatGPT)
 - id: agent-default-model
   name: "@deepseek-ai/dsh-agent-default-model"
   config:
-    provider: ai-hub-gateway
-    model: deepseek/chat
-    reasoningEffort: low
+    provider: deepseek-account
+    model: deepseek-flash
 - id: ui-settings-account
   name: "@deepseek-ai/dsh-client-ui-settings-account"
   config:
@@ -59,3 +58,5 @@
   name: "@deepseek-ai/dsh-client-ui-settings"
   config:
     enabled: true
+- id: ui-trajectory
+  disabled: true

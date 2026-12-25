@@ -1,11 +1,13 @@
 import type { AgentInfo } from '../../../../shared/types';
 import type { Appearance, ArtModule, Dir, HeldItem, Pose } from '../../art/api';
 import { TILE } from '../constants';
-import { DIRECTORS_ID, OFFICE_DOOR, PARKING, RECEPTION_GUEST, WEST_ENTRANCE } from '../layout/executive';
-import { pickOfficeEpisode, type EpisodeScreen } from './executive-episodes';
+import { BRAND_MARK } from '../../ui/brand';
+import { displayNames } from '../office-cast';
+import { DIRECTORS_ID, OFFICE_DOOR, PARKING, RECEPTION_GUEST, WEST_ENTRANCE, WORK_RECEPTION_GUEST } from '../layout/executive';
+import { pickOfficeEpisode, pickWorkOfficeEpisode, type EpisodeScreen } from './executive-episodes';
 import { RECEPTION_ID } from '../layout/core';
 import type { SpotDef } from '../layout/types';
-import { DESK_DISCUSSIONS, MEETING_AGENDAS, type Agenda, type Discussion, type OfficeScene } from './staff-scenes';
+import { DESK_DISCUSSIONS, MEETING_AGENDAS, WORK_DESK_DISCUSSIONS, WORK_MEETING_AGENDAS, type Agenda, type Discussion, type OfficeScene } from './staff-scenes';
 import { isHubTaskCharacter } from './behavior';
 import {
   directorFor,
@@ -20,8 +22,7 @@ import { Character } from './character';
 import { ORCHESTRATOR_SCALE } from './orchestrator';
 import type { Sim } from './sim';
 
-declare const __LOCAL_OFFICE_CAST__: Partial<Record<'lead' | 'director' | 'reception' | 'leadRole' | 'directorRole' | 'receptionRole', string>>;
-const displayNames = typeof __LOCAL_OFFICE_CAST__ === 'undefined' ? {} : __LOCAL_OFFICE_CAST__;
+const workCast = BRAND_MARK === 'metiz';
 
 type Point = { x: number; y: number };
 type Director = 0 | 1;
@@ -81,25 +82,36 @@ export class ExecutiveOffice {
 
   constructor(private readonly art: ArtModule, private readonly sim: Sim, private readonly rng = Math.random) {
     this.directors = [
-      makePerson(art, 'lead', displayNames.lead ?? 'Директор', displayNames.leadRole ?? 'Директор', 'm', 1878, {
+      makePerson(art, 'lead', displayNames.lead ?? 'Директор', displayNames.leadRole ?? 'Директор', 'm', 1878, workCast ? {
+        skin: '#ffe2cc', hair: '#87593a', eyes: '#2f5f9e', hairStyle: 'side_part', facialHair: 'none',
+        topStyle: 'shirt_tie', top: '#243f6c', topAccent: '#a63853',
+        bottom: '#293746', accessory: 'none', lanyard: null,
+      } : {
         skin: '#f7dcc4', hair: '#a97b52', eyes: '#3f7fbf', hairStyle: 'side_part', facialHair: 'none',
         topStyle: 'shirt_tie', top: '#26324c', topAccent: '#2f998f',
         bottom: '#252a34', shoes: '#161a21', accessory: 'none', lanyard: '#d2a94f',
       }, DIRECTORS_ID, true),
-      makePerson(art, 'director', displayNames.director ?? 'Директор', displayNames.directorRole ?? 'Директор', 'f', 4181, {
+      makePerson(art, 'director', displayNames.director ?? 'Директор', displayNames.directorRole ?? 'Директор', workCast ? 'm' : 'f', 4181, workCast ? {
+        hairStyle: 'short', topStyle: 'shirt_tie', top: '#343944', topAccent: '#7396bd',
+        bottom: '#2d323b', accessory: 'glasses', accessoryColor: '#20252d', lanyard: null,
+      } : {
         skin: '#f3d3bb', hair: '#6b4a35', eyes: '#4b6b52', hairStyle: 'bob', facialHair: 'none',
         topStyle: 'jacket', top: '#805062', topAccent: '#e5c398',
         bottom: '#3a3f47', bottomStyle: 'skirt', accessory: 'earrings', accessoryColor: '#c9a76a', lanyard: null,
       }, DIRECTORS_ID, true),
     ];
-    this.receptionist = makePerson(art, 'reception', displayNames.reception ?? 'Ресепшен', displayNames.receptionRole ?? 'Помощник', 'm', 9397, {
+    this.receptionist = makePerson(art, 'reception', displayNames.reception ?? 'Ресепшен', displayNames.receptionRole ?? 'Помощник', workCast ? 'f' : 'm', 9397, workCast ? {
+      hairStyle: 'bun', topStyle: 'blouse', top: '#f1e7dd', topAccent: '#76546c',
+      bottom: '#665470', bottomStyle: 'skirt', accessory: 'earrings', lanyard: '#735585',
+    } : {
       skin: '#ffddc2', hair: '#8a5a33', eyes: '#4b7f5a', hairStyle: 'spiky', facialHair: 'none',
       topStyle: 'hoodie', top: '#e7a748', topAccent: '#369594',
       bottom: '#4b6b8a', bottomStyle: 'pants', shoes: '#3b3b3b', accessory: 'none', lanyard: null,
     }, RECEPTION_ID, true);
     // Прежний состав личного офиса: директор крупнее всех, помощник — ребёнок.
     this.directors[0].visualScale = ORCHESTRATOR_SCALE;
-    this.receptionist.visualScale = ASSISTANT_SCALE;
+    if (workCast) this.directors[1].visualScale = ORCHESTRATOR_SCALE;
+    this.receptionist.visualScale = workCast ? 1 : ASSISTANT_SCALE;
     for (const ch of [...this.directors, this.receptionist]) this.cast.set(ch.id, ch);
     for (const ch of this.directors) ch.inside = true;
     const desk = this.spots('reception')[0];
@@ -141,7 +153,8 @@ export class ExecutiveOffice {
       this.pairAt = now + 44_000 + this.rng() * 23_000;
       return;
     }
-    const topic = DESK_DISCUSSIONS[this.nextPair % DESK_DISCUSSIONS.length];
+    const topics = workCast ? WORK_DESK_DISCUSSIONS : DESK_DISCUSSIONS;
+    const topic = topics[this.nextPair % topics.length];
     const rooms = [...this.sim.rooms.values()].filter((room) => room.present && !room.ghost && room.phase === 'ready' && room.lightOn);
     const start = Math.floor(this.rng() * rooms.length);
     for (let i = 0; i < rooms.length; i++) {
@@ -302,7 +315,8 @@ export class ExecutiveOffice {
   }
 
   private *staffMeeting(): Scene {
-    const agenda = MEETING_AGENDAS[this.nextAgenda % MEETING_AGENDAS.length];
+    const agendas = workCast ? WORK_MEETING_AGENDAS : MEETING_AGENDAS;
+    const agenda = agendas[this.nextAgenda % agendas.length];
     const room = this.sim.spots.group('meeting');
     const discussion = this.discussion({ kind: 'meeting', title: agenda.title, roomId: DIRECTORS_ID }, agenda, room, agenda.screen);
     const first = discussion.next();
@@ -351,14 +365,14 @@ export class ExecutiveOffice {
 
   private *playEpisode(): Scene {
     const cast = { lead: this.directors[0], director: this.directors[1], reception: this.receptionist };
-    const episode = pickOfficeEpisode(this.nextEpisode);
+    const episode = workCast ? pickWorkOfficeEpisode(this.nextEpisode) : pickOfficeEpisode(this.nextEpisode);
     if (episode.beats.some(([who]) => cast[who].inside)) return;
     this.nextEpisode++;
     this.episode = { title: episode.title, roomId: episode.location === 'reception' ? RECEPTION_ID : DIRECTORS_ID };
     const actors = [...new Set(episode.beats.map(([who]) => who))];
     if (episode.location === 'reception') {
       const visitor = actors.find((who) => who !== 'reception');
-      if (visitor) this.go(cast[visitor], RECEPTION_GUEST[0], 'up');
+      if (visitor) this.go(cast[visitor], workCast ? WORK_RECEPTION_GUEST : RECEPTION_GUEST[0], 'up');
     } else {
       const spots = this.spots('briefing');
       for (const [i, who] of actors.entries()) {

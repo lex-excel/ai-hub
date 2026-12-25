@@ -239,7 +239,7 @@ def _candidates(level: str, quota: dict | None, budget_left: float | None,
         elif level_rank > LEVEL_RANK[max_level]:
             allow, reason = False, f"уровень {level} выше допустимого {max_level}"
         elif availability.get(name, {}).get("available") is not True:
-            allow, reason = False, ("провайдер недоступен: "
+            allow, reason = False, ("маршрут недоступен: "
                                     + str(availability.get(name, {}).get("reason") or "доступ не подтверждён"))
         elif name == "standard" and quota and quota.get("blocked"):
             threshold = quota.get("threshold_percent") or 95
@@ -259,6 +259,8 @@ def _candidates(level: str, quota: dict | None, budget_left: float | None,
                 allow, reason = False, "некорректная оценка стоимости"
             elif price > budget_left:
                 allow, reason = False, f"прогноз {price:g} ₽ превышает остаток {budget_left:g} ₽"
+        if allow and availability.get(name, {}).get("transport_status") == "not_checked":
+            reason = availability[name].get("reason") or reason
         rows.append({
             "route": name,
             "allow": allow,

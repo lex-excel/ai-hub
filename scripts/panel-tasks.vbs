@@ -1,4 +1,4 @@
-' Refresh only the task list for the Harness work panel, without network access.
+' Refresh the standalone AI-Hub web panel task list, without network access.
 ' Runs every minute from the scheduled task "AI-Hub tasks".
 ' Writes storage/tasks.json so open and closed cards and pending ideas stay current between balance runs.
 ' Then writes storage/agents.json for the panel's Agents section (roles, skills, autotasks).
@@ -26,7 +26,7 @@ script = hub & "\tools\agents.py"
 out = hub & "\storage\agents.json"
 shell.Run """" & py & """ -3 -B """ & script & """ --out """ & out & """", 0, False
 
-' Fallback signals when Harness is closed; fresh snapshots are skipped.
+' Independent local signal collector; fresh snapshots are skipped.
 script = hub & "\tools\attention_snapshot.py"
 rc = shell.Run("""" & py & """ -3 -B """ & script & """", 0, True)
 If rc <> 0 Then WScript.Quit rc

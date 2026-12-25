@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Рабочая панель рендерится целиком: plugins/balances-panel/client.js.
+"""Рабочая панель рендерится целиком: integrations/web-panel/panel.js.
 
 12.12.2026 панель стала белой: в CodexBlock использовалась несуществующая
 переменная, node --check этого не видит. tests/panel_render.js обходит дерево
@@ -27,7 +27,7 @@ class PanelRenderTests(unittest.TestCase):
         data = {"tasks": {"items": rows}, "open_tasks": {"items": rows},
                 "plans": {"items": [{"id": "P-0070", "title": "План стенда", "status": "ACTIVE"}]}}
         (self.fixture / "tasks.json").write_text(json.dumps(data), encoding="utf-8")
-        (self.fixture / "balances.json").write_text('{"sources":[]}', encoding="utf-8")
+        (self.fixture / "balances.json").write_text('{"sources":[{"source":"zcode-plan","status":"ok","windows":[],"plan_active":[{"plan":"Контроль старых данных","model":"glm","total_units":100,"remaining_units":100}]}]}', encoding="utf-8")
 
     def test_catalog(self):
         row = dict(name="montazh-kollazh", label="Коллаж", category="Видео", projects=["video"],
@@ -36,7 +36,7 @@ class PanelRenderTests(unittest.TestCase):
         (self.fixture / "agents.json").write_text(json.dumps({"capabilities": rows}), encoding="utf-8")
         (self.fixture / "projects.json").write_text('{"projects":[{"id":"video"}]}', encoding="utf-8")
         result = subprocess.run(
-            ["node", str(HUB / "tests/panel_render.js"), str(HUB / "plugins/balances-panel/client.js"),
+            ["node", str(HUB / "tests/panel_render.js"), str(HUB / "integrations/web-panel/panel.js"),
              str(self.fixture), "--catalog", "Коллаж", "Как попросить"],
             capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -63,7 +63,7 @@ class PanelRenderTests(unittest.TestCase):
         for name, data in files.items():
             (self.fixture / (name + ".json")).write_text(json.dumps(data), encoding="utf-8")
         result = subprocess.run(
-            ["node", str(HUB / "tests/panel_render.js"), str(HUB / "plugins/balances-panel/client.js"),
+            ["node", str(HUB / "tests/panel_render.js"), str(HUB / "integrations/web-panel/panel.js"),
              str(self.fixture), "--project-costs"], capture_output=True, encoding="utf-8", timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -75,7 +75,7 @@ class PanelRenderTests(unittest.TestCase):
     def test_panel_renders_without_errors(self):
         result = subprocess.run(
             ["node", str(HUB / "tests" / "panel_render.js"),
-             str(HUB / "plugins" / "balances-panel" / "client.js"), str(self.fixture), "Проверка очереди", "План стенда"],
+             str(HUB / "integrations" / "web-panel" / "panel.js"), str(self.fixture), "Проверка очереди", "План стенда"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -99,7 +99,7 @@ class PanelRenderTests(unittest.TestCase):
         tasks_path.write_text(json.dumps(data), encoding="utf-8")
         result = subprocess.run(
             ["node", str(HUB / "tests" / "panel_render.js"),
-             str(HUB / "plugins" / "balances-panel" / "client.js"), str(self.fixture), "--task-tabs", waiting],
+             str(HUB / "integrations" / "web-panel" / "panel.js"), str(self.fixture), "--task-tabs", waiting],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -125,7 +125,7 @@ class PanelRenderTests(unittest.TestCase):
         (self.fixture / "economy.json").write_text(json.dumps(economy), encoding="utf-8")
         result = subprocess.run(
             ["node", str(HUB / "tests" / "panel_render.js"),
-             str(HUB / "plugins" / "balances-panel" / "client.js"), str(self.fixture), "--sections"],
+             str(HUB / "integrations" / "web-panel" / "panel.js"), str(self.fixture), "--sections"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -159,15 +159,15 @@ class PanelRenderTests(unittest.TestCase):
             with self.subTest(task=task_id):
                 result = subprocess.run(
                     ["node", str(HUB / "tests" / "panel_render.js"),
-                     str(HUB / "plugins" / "balances-panel" / "client.js"), str(self.fixture),
+                     str(HUB / "integrations" / "web-panel" / "panel.js"), str(self.fixture),
                      "--receipt", task_id, *required],
                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_harness_catches_a_broken_component(self):
+    def test_standalone_catches_a_broken_component(self):
         """Стенд должен падать, а не молчать: компонент с ReferenceError."""
-        source = (HUB / "plugins" / "balances-panel" / "client.js").read_text(encoding="utf-8")
+        source = (HUB / "integrations" / "web-panel" / "panel.js").read_text(encoding="utf-8")
         broken = source.replace(
             "function CodexBlock(props) {", "function CodexBlock(props) {\n      void no_such_variable", 1)
         self.assertNotEqual(broken, source)

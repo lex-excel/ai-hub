@@ -962,7 +962,7 @@ export class Overlay {
   private labelWidth(l: Label): { nameW: number; chipW: number; badgeW: number; markW: number; providerBadge: string; providerW: number; staff: boolean; staffMarkW: number; live: boolean; liveW: number; font: string } {
     const ch = l.ch;
     const acc = this.sim.accounts.get(ch.info.account);
-    const staff = isPermanentStaff(ch.info);
+    const staff = isPermanentStaff(ch.info) && !(this.sim.executive?.cast.has(ch.id) ?? false);
     const live = isLiveWorking(ch.info);
     const font = staff ? STAFF_FONT : LABEL_FONT;
     const nameW = this.measure(font, ch.info.name);

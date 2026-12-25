@@ -498,7 +498,7 @@ export class Office {
       if (info.activity?.id === rec.synthWait.id && rec.synthWait.prev) info.activity = rec.synthWait.prev;
       delete rec.synthWait;
     }
-    if (prev === 'working' && status === 'idle') {
+    if (prev === 'working' && status === 'idle' && id!=='backup' && !id.startsWith('ai-hub-role-')) {
       const cur = info.activity;
       const interrupted = cur?.kind === 'wait' && cur.text === SPECIAL.interrupted().text;
       if (!this.booting && cur?.kind !== 'done' && !interrupted) {

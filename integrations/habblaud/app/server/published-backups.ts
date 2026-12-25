@@ -1,3 +1,6 @@
+import {bounded} from './signal-io';
+import {parseLocalBackup} from './local-backups';
+import {copyEvidence} from './backup-run';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HubProfile } from './ai-hub';
@@ -98,7 +101,9 @@ export function observePublishedBackups(office: Office, path: string, cwd = proc
   let problemSince: number | undefined = 0;  // первое состояние применяется сразу
   function refresh() {
     if (local) {
-      const view = localBackupView(readLocalBackup(local));
+      let previousRun;
+      try{previousRun=parseLocalBackup(JSON.parse(bounded(cwd,['storage','backup-status.json'],262144)))}catch{}
+      const view = copyEvidence(cwd) ?? localBackupView(previousRun);
       office.setStatus(id, view.status, view.status === 'waiting' ? view.title : undefined);
       const agent = office.get(id);
       if (!agent) return;
@@ -122,7 +127,7 @@ export function observePublishedBackups(office: Office, path: string, cwd = proc
     if (!problem) problemSince = undefined;
     else if (problemSince === undefined) problemSince = now;
     const offline = !!problem && problemSince !== undefined && now - problemSince >= OFFLINE_AFTER_MS;
-    const running = runs.find(run => run.status === 'running');
+    const running = !problem && runs.find(run => run.status === 'running' && !run.finished && run.started<=now && now-run.started<120000);
     const latestDone = runs
       .filter(run => run.status === 'done' && Number.isFinite(run.finished))
       .sort((left, right) => (right.finished ?? 0) - (left.finished ?? 0))[0];
