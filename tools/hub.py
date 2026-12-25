@@ -1085,6 +1085,90 @@ def cmd_task_note(a):
     _mutate(a.task_id, "заметка", reference=a.reference, note=a.text)
 
 
+# A portable handoff is an explicitly curated checkpoint, not a transcript.
+CHECKPOINT_PART = re.compile(r"[a-zA-Z0-9_-]{1,48}\Z")
+CHECKPOINT_EVIDENCE = re.compile(r"[a-zA-Z0-9_./-]{1,220}\Z")
+CHECKPOINT_UNSAFE = re.compile(r"(?i)(?:\[checkpoint|\[handoff|[\x00-\x1f\x7f]|[\u202a-\u202e\u2066-\u2069]|\x60|https?://|\\\\|[a-z]:[\\/]|\.env\b|storage/|backups/|(?:api[_ -]?key|password|token|secret|authorization|bearer|пароль|секрет)\s*[:=]|\bsk-[a-z0-9_-]{8,})")
+
+
+def checkpoint_fields(task_id, part_id, fields, evidence, root=None):
+    """Validate only explicit, bounded coordinator-curated data. Never read evidence content."""
+    if not re.fullmatch(r"T-\d{4,}", task_id) or (part_id and not CHECKPOINT_PART.fullmatch(part_id)):
+        raise ValueError("invalid checkpoint task/part")
+    if len(fields) != 3 or any(type(v) is not str or not v.strip() or len(v) > 600
+                              or CHECKPOINT_UNSAFE.search(v) or " · " in v for v in fields):
+        raise ValueError("checkpoint fields are unsafe or exceed 600 characters")
+    if not isinstance(evidence, list) or not 1 <= len(evidence) <= 5 or any(type(x) is not str for x in evidence) or len(set(evidence)) != len(evidence):
+        raise ValueError("checkpoint requires 1–5 distinct evidence pointers")
+    root = Path(root or HUB)
+    prefix = ("artifacts", task_id) + ((part_id,) if part_id else ())
+    for pointer in evidence:
+        if not isinstance(pointer, str) or not CHECKPOINT_EVIDENCE.fullmatch(pointer):
+            raise ValueError("unsafe evidence pointer")
+        bits = pointer.split("/")
+        if tuple(bits[:len(prefix)]) != prefix or any(x in ("", ".", "..") for x in bits):
+            raise ValueError("evidence outside checkpoint task/part")
+        if (not bits[-1].lower().endswith((".md", ".json", ".txt", ".patch", ".diff"))
+                or any(x.startswith(".") or re.search(r"(?i)(?:prompt|stdout|stderr|transcript|secret|credential|auth|token|raw|dump|journal|storage|backups)", x) for x in bits[2:])
+                or bits[-1].lower() in ("meta.json", "run.json")):
+            raise ValueError("evidence must be a curated artifact, not raw session payload")
+        path = root
+        for bit in bits:
+            path = path / bit
+            info = path.lstat()
+            if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("reparse evidence path")
+        if not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("evidence must be an existing regular single-link file")
+    return {"done": fields[0], "checked": fields[1], "next": fields[2], "evidence": evidence}
+
+
+def checkpoint_handoff(task_id, meta, body, *, part_id="", part="", required=False, root=None):
+    """Latest matching explicitly curated note; no arbitrary history or artifact text."""
+    scope = scope_digest(meta, body)
+    if part_id and (not CHECKPOINT_PART.fullmatch(part_id) or not part.strip()):
+        if required:
+            raise ValueError("continuation needs exact part ID and description")
+        return None
+    part_hash = hashlib.sha256(part.strip().encode("utf-8")).hexdigest() if part_id else ""
+    history = re.findall(r"^## История[ \t]*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    if len(history) > 1:
+        raise ValueError("ambiguous checkpoint history")
+    records = (history[0] if history else "").splitlines()
+    prefix = " — заметка — Следующий шаг: "
+    for line in reversed(records):
+        if prefix not in line:
+            continue
+        if "[handoff:" not in line:
+            if not part_id and "[checkpoint:" in line:
+                if required:
+                    raise ValueError("latest checkpoint is legacy; commit curated continuation")
+                return None
+            continue
+        match = re.fullmatch(r"- [^\n]{1,260} — заметка — Следующий шаг: (.*?) · Готово: (.*?) · Проверка: (.*?) \[handoff:(\{.*\})\] \[checkpoint:([0-9a-f]{64})\]", line)
+        if not match:
+            raise ValueError("malformed curated checkpoint; coordinator must reconcile")
+        following, done, checked, raw, tag = match.groups()
+        try:
+            marker = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("invalid checkpoint metadata") from exc
+        if not isinstance(marker, dict) or set(marker) != {"v", "part", "part_hash", "evidence"} or marker["v"] != 1 or not isinstance(marker["part"], str) or not isinstance(marker["part_hash"], str):
+            raise ValueError("invalid checkpoint metadata")
+        if marker["part"] != part_id:
+            continue
+        if tag != scope or marker["part_hash"] != part_hash or meta.get("approved_scope") != scope or meta.get("status") not in ("RUNNING", "QUEUED"):
+            raise ValueError("stale or unapproved checkpoint; coordinator must reconcile")
+        if meta.get("wait_reason"):
+            raise ValueError("checkpoint is waiting for an external prerequisite; resume task first")
+        result = checkpoint_fields(task_id, part_id, [done, checked, following], marker["evidence"], root)
+        result["id"] = hashlib.sha256(line.encode("utf-8")).hexdigest()
+        return result
+    if required:
+        raise ValueError("no validated continuation checkpoint; coordinator must commit one")
+    return None
+
+
 def cmd_task_checkpoint(a):
     """Одна запись для следующего исполнителя, совместимая с обычными заметками."""
     meta, body = read_task(get_task_path(a.task_id))
@@ -1094,8 +1178,22 @@ def cmd_task_checkpoint(a):
     done, checked, following = [" ".join(value.split()) for value in (a.done, a.checked, a.following)]
     if not all((done, checked, following)):
         sys.exit("Укажите результат этапа, проверку и следующий шаг.")
+    marker = ""
+    evidence = list(getattr(a, "evidence", []) or [])
+    part_id = getattr(a, "part_id", "") or ""
+    part = getattr(a, "part", "") or ""
+    if evidence or part_id or part:
+        try:
+            if bool(part_id) != bool(part.strip()):
+                raise ValueError("checkpoint part ID and description must be provided together")
+            checkpoint_fields(a.task_id, part_id, [done, checked, following], evidence)
+        except (ValueError, OSError) as error:
+            sys.exit(str(error))
+        part_hash = hashlib.sha256(part.strip().encode("utf-8")).hexdigest() if part_id else ""
+        marker = " [handoff:" + json.dumps({"v": 1, "part": part_id, "part_hash": part_hash,
+                                            "evidence": evidence}, separators=(",", ":")) + "]"
     _mutate(a.task_id, "заметка", reference=a.reference,
-            note=f"Следующий шаг: {following} · Готово: {done} · Проверка: {checked} [checkpoint:{scope_digest(meta, body)}]")
+            note=f"Следующий шаг: {following} · Готово: {done} · Проверка: {checked}{marker} [checkpoint:{scope_digest(meta, body)}]")
     _refresh_panel_tasks()
 
 
@@ -2116,6 +2214,9 @@ def main():
     cp.add_argument("--done", required=True, help="что уже сделано и где результат")
     cp.add_argument("--checked", required=True, help="что проверено и какие есть ограничения")
     cp.add_argument("--next", dest="following", required=True, help="с чего продолжать")
+    cp.add_argument("--evidence", action="append", default=[], help="curated relative artifact path; repeat up to five")
+    cp.add_argument("--part-id", default="")
+    cp.add_argument("--part", default="")
     cp.set_defaults(func=cmd_task_checkpoint)
 
     v = ts.add_parser("verify", help="записать протокол приёмки текущей постановки")
