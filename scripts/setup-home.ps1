@@ -1,4 +1,4 @@
-﻿# AI-Hub — установка экземпляра на текущем ПК (идемпотентная).
+# AI-Hub — установка экземпляра на текущем ПК (идемпотентная).
 #
 # Использование:
 #   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1
@@ -17,6 +17,7 @@
 [CmdletBinding()]
 param(
     [switch]$InstallProfile,
+    [switch]$SkipHarness,
     [switch]$NoDoctor,
     [switch]$NoOnboard,
     [string]$Profile = 'desktop',
@@ -151,7 +152,9 @@ if ($brandName.Length -gt 40) {
 $brandDir = Split-Path -Parent $brandFile
 if (-not (Test-Path -LiteralPath $brandDir)) { New-Item -ItemType Directory -Force -Path $brandDir | Out-Null }
 $brandState = [ordered]@{ schema = 1; name = $brandName; mark = $brandMark; updatedAt = (Get-Date).ToString('o') }
-$brandState | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $brandFile -Encoding UTF8
+if ($Brand -or $Mark -or -not (Test-Path -LiteralPath $brandFile)) {
+    $brandState | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $brandFile -Encoding UTF8
+}
 Write-Step ("OK  Бренд: " + $brandName + ' / знак ' + $brandMark + ' (config/branding.json; изменить: -Brand "Название" -Mark aihub)')
 
 # 4. Профиль DeepSeek Harness и плагины панели --------------------------------
@@ -160,7 +163,10 @@ $profileDst = Join-Path $dshHome ('profiles\' + $profileName)
 $pluginsSrc = Join-Path $hub 'plugins'
 $localPlugins = Join-Path $dshHome 'local-plugins'
 
-if (Test-Path -LiteralPath $dshHome) {
+if ($SkipHarness -and $InstallProfile) { throw "Choose either -SkipHarness or -InstallProfile" }
+if ($SkipHarness -or -not $InstallProfile) {
+    Write-Step "Harness profile unchanged (optional -InstallProfile)."
+} elseif (Test-Path -LiteralPath $dshHome) {
     if (Test-Path -LiteralPath $profileSrc) {
         if (-not (Test-Path -LiteralPath $profileDst)) { New-Item -ItemType Directory -Force -Path $profileDst | Out-Null }
         foreach ($name in @('package.json', 'cordis.yml', 'cordis.patch.yml', 'pnpm-workspace.yaml')) {
@@ -321,6 +327,6 @@ Write-Host "Готово. Дальше:"
 Write-Host "  1. Впишите ключи: notepad .env"
 Write-Host "  2. Проверьте настройку: python tools\onboard.py --check"
 Write-Host "  3. Проверьте баланс: py -3 -B scripts\balance.py"
-Write-Host "  4. Запустите DeepSeek Harness и выберите папку хаба"
+Write-Host "  4. Запустите независимую панель по integrations/web-panel/README.md; Harness необязателен"
 Write-Host "  5. Резервная копия: powershell -File scripts\backup-home.ps1"
 exit 0
