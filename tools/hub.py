@@ -34,11 +34,11 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -606,6 +606,9 @@ def cmd_task_set_weight(a):
 
 
 def cmd_task_launch(a):
+    workspace = Path(__file__).resolve().parent.parent
+    if HUB.resolve() != workspace:
+        sys.exit("Запустите tools/hub.py из установки, указанной в AI_HUB_ROOT.")
     # Reserve the card under the same lock as assignment and status changes.
     with task_write_lock():
         path = get_task_path(a.task_id)
@@ -627,35 +630,36 @@ def cmd_task_launch(a):
             sys.exit("Codex CLI не найден.")
         # Send the identifier and local entry point. The task body is read in the executor.
         prompt = (
-            f"Рабочая карточка {a.task_id} в AI-Hub по адресу {HUB}. "
-            f"В локальной оболочке открой task context {a.task_id} через {HUB / 'tools' / 'hub.py'}. "
+            f"Рабочая карточка {a.task_id} в AI-Hub по адресу {workspace}. "
+            f"В локальной оболочке открой task context {a.task_id} через {workspace / 'tools' / 'hub.py'}. "
             "Начни с указанных инструкций и паспорта проекта. Полная карточка доступна по запросу. "
             f"Работай в согласованных границах. Для команд записи CLI используй --ref {a.reference}."
         )
+        attempt = secrets.token_hex(16)
         _mutate(a.task_id, "статус → RUNNING", reference=a.reference,
-                note="запуск отдельной сессии codex", new_status="RUNNING")
+                note="запуск отдельной сессии codex", new_status="RUNNING", codex_launch_attempt=attempt)
     try:
-        with tempfile.TemporaryDirectory(prefix="ai-hub-codex-") as session_dir:
-            command = [codex, "--cd", session_dir,
-                       *catalog.codex_args(launch["model"], launch["effort"])]
-            if a.no_daemon:
-                command.append("--no-daemon")
-            result = subprocess.run([*command, prompt], cwd=session_dir, check=False)
+        command = [codex, "--cd", str(workspace),
+                   *catalog.codex_args(launch["model"], launch["effort"])]
+        if a.no_daemon:
+            command.append("--no-daemon")
+        result = subprocess.run([*command, prompt], cwd=workspace, check=False)
     except OSError as exc:
-        finish_launched_session(a.task_id, a.reference, "не удалось запустить codex")
+        finish_launched_session(a.task_id, a.reference, "не удалось запустить codex", attempt=attempt)
         sys.exit(f"Не удалось запустить Codex: {exc}")
     except KeyboardInterrupt:
-        finish_launched_session(a.task_id, a.reference, "сессия codex прервана")
+        finish_launched_session(a.task_id, a.reference, "сессия codex прервана", attempt=attempt)
         raise SystemExit(130)
-    finish_launched_session(a.task_id, a.reference, "сессия codex завершилась до закрытия задачи")
+    finish_launched_session(a.task_id, a.reference, "сессия codex завершилась до закрытия задачи", attempt=attempt)
     if result.returncode:
         sys.exit(result.returncode)
 
 
-def finish_launched_session(task_id, reference, note):
+def finish_launched_session(task_id, reference, note, *, attempt):
     with task_write_lock():
         meta, body = read_task(get_task_path(task_id))
         if (meta.get("status") == "RUNNING" and meta.get("assignee") == "codex"
+                and meta.get("codex_launch_attempt") == attempt and not meta.get("wait_reason")
                 and task_ref(meta, body) == reference):
             _mutate(task_id, "статус → BLOCKED", reference=reference,
                     note=note, new_status="BLOCKED")
@@ -843,7 +847,7 @@ def _refresh_panel_tasks():
 def _mutate(task_id, action, *, reference, note=None, new_status=None, result=None,
             criteria_checked=False, approve=False, assignee=None, handoff=None, force=False,
             commit=None, commit_paths=None, start=False, expected_status=None, worker_attempt=None,
-            event_wait=None, resume_event=False):
+            event_wait=None, resume_event=False, codex_launch_attempt=None):
     path = get_task_path(task_id)
     meta, body = read_task(path)
     check_task_ref(task_id, reference, meta, body)
@@ -859,6 +863,7 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
                 sys.exit("Ожидание уже снято.")
             for key in ("wait_reason", "wait_since", "wait_due"):
                 meta.pop(key, None)
+            meta.pop("codex_launch_attempt", None)
         else:
             if meta.get("wait_reason"):
                 sys.exit("Ожидание уже задано. Сначала возобновите задачу.")
@@ -963,6 +968,9 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
         if new_status != old_status:
             for key in ("wait_reason", "wait_since", "wait_due"):
                 meta.pop(key, None)
+            meta.pop("codex_launch_attempt", None)
+        if codex_launch_attempt is not None:
+            meta["codex_launch_attempt"] = codex_launch_attempt
         meta["status"] = new_status
         if new_status == "RUNNING" and worker_attempt:
             meta["worker_attempt"] = worker_attempt
@@ -973,6 +981,8 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
         transferring = previous and previous != "unassigned" and previous != assignee
         if transferring and not handoff:
             sys.exit("При смене исполнителя укажите --handoff: что готово, что проверено, следующий шаг.")
+        if previous != assignee:
+            meta.pop("codex_launch_attempt", None)
         if handoff:
             label = f"{previous} → {assignee}" if transferring else assignee
             note = f"{label} — {' '.join(handoff.split())}"
@@ -2370,8 +2380,8 @@ def main():
     args = ap.parse_args()
     write_cmds = {
         "task": {"new", "approve", "assign", "status", "note", "complete", "fail",
-                 "cancel", "set-type", "set-weight", "start", "checkpoint", "launch", "verify"},
-        "plan": {"add", "status", "link", "index", "unlink"},
+                 "cancel", "set-type", "set-weight", "start", "wait", "checkpoint", "launch", "verify"},
+        "plan": {"add", "status", "link", "index", "unlink", "wait", "resume"},
     }
     command = {"task": "task_cmd", "plan": "plan_cmd"}.get(args.cmd)
     mutating = bool(command and getattr(args, command, None) in write_cmds.get(args.cmd, set()))

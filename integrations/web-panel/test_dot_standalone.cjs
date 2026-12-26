@@ -17,6 +17,13 @@ for(const data of [null,w([live],'partial'),w([live],'unavailable'),[{...w([live
 }
 assert.equal(M.resolveDotObservation(w([live]),now,[card(a,'REVIEW')],true,true).roles.dot,null);
 assert.equal(M.resolveDotObservation(w([live]),now,[card(a,'RUNNING',{kind:'event',reason:'night'})],true,true).roles.dot,null);
+const missing=M.resolveDotObservation(w([live]),now,[card(b)],true,true);
+assert.equal(missing.observation.state,'active');
+assert.equal(missing.roles.dot.linkageUnavailable,true);
+assert.equal(missing.roles.dot.target,null);
+const mixed=M.resolveDotObservation(w([live,other]),now,[card(a)],true,true);
+assert.deepEqual(mixed.roles.dot.links.map(x=>x.target?.id||null),[a,null]);
+assert.equal(M.resolveDotObservation(w([live]),now,[],true,true,[card(a,'COMPLETED').task]).roles.dot,null);
 const old=M.resolveDotObservation(w([stale]),now,[card(a)],true,true);
 assert.equal(old.roles.dot,null);assert.equal(old.observation.state,'expired');assert.deepEqual(old.staleNotice,{count:1,at:stale.heartbeat});
 assert.equal(M.resolveDotObservation(w([stale,live]),now,[card(a)],true,true).staleNotice,null);
@@ -25,3 +32,30 @@ assert.equal(M.resolveDotObservation(w([stale]),now,[card(a,'RUNNING',{kind:'eve
 assert.equal(M.resolveDotObservation(w([stale]),now,[card(a)],true,false).staleNotice,null);
 assert.equal(M.resolveDotObservation(w([{...stale,phase:'done',freshness:'terminal'}]),now,[card(a)],true,true).staleNotice,null);
 console.log('PASS actual fresh standalone Dot with incomplete cards, exact linked/owner/wait/invalid gating, stale quiet notice only open actual attempt, SSR no opaque identity or clickable stale links');
+
+// Confirmed exact role activity uses the same active visual state as a provider run.
+const graph={tasksFresh:true,sourceFresh:false};
+const branch={...card(a),agentRuns:[],runs:[]};
+assert.equal(M.mapTaskState(branch,graph,false),'unknown');
+assert.equal(M.mapTaskState(branch,graph,true),'active');
+assert.equal(M.mapTaskState(branch,{...graph,tasksFresh:false},true),'snapshot');
+assert.equal(M.mapTaskState({...branch,task:card(a,'RUNNING',{kind:'event',reason:'night'}).task},graph,true),'wait');
+for(const [status,visual] of [['QUEUED','queued'],['PLANNING','planning'],['BLOCKED','blocked']])
+  assert.equal(M.mapTaskState({...branch,task:card(a,status).task},graph,true),visual);
+
+// Fresh exact membership counts actual attempts, but only matched work receives named moving lanes.
+assert.deepEqual(mixed.roles.dot.streams,[a]);
+assert.deepEqual(missing.roles.dot.streams,[]);
+const wrongPlan={...live,plan_id:'P-9999'};
+const wrong=M.resolveDotObservation(w([wrongPlan]),now,[card(a)],true,true);
+assert.equal(wrong.roles.dot.target,null);
+assert.deepEqual(wrong.roles.dot.streams,[]);
+const expiredMixed=M.resolveDotObservation(w([live,{...other,phase:'done',freshness:'terminal',heartbeat:now}]),now,[card(a)],true,true);
+assert.deepEqual(expiredMixed.roles.dot.streams,[a]);
+for(const [status,state] of [['COMPLETED','stale'],['QUEUED','wait'],['PLANNING','wait'],['BLOCKED','wait']]){
+ const markup=render(React.createElement(M.RoleView,{data:w([live]),tick:now,fresh:true,knownTasks:[card(a,status).task]}));
+ assert.match(markup,new RegExp('data-agent-state="'+state+'"'));
+ assert.doesNotMatch(markup,/data-agent-state="active"/);
+}
+const unknownRole=render(React.createElement(M.RoleView,{data:w([live]),tick:now,fresh:true,knownTasks:[]}));
+assert.match(unknownRole,/data-agent-state="active"/);

@@ -131,7 +131,6 @@ class SinceFilterTests(unittest.TestCase):
             now=epoch("2026-12-11T12:00:00"),
             dsh_dir=self.sessions,
             codex_home=self.root / "codex",
-            zcode_home=self.root / "zcode",
             tasks_dir=self.root / "tasks",
             journal=self.root / "journal.jsonl",
             links_file=self.root / "session-links.json",
@@ -142,6 +141,7 @@ class SinceFilterTests(unittest.TestCase):
     def test_without_since_counts_every_session(self):
         report = self.build()
         self.assertEqual(report["sources"]["dsh"]["sessions"], 2)
+        self.assertEqual(set(report["sources"]), {"dsh", "codex"})
 
     def test_since_drops_older_sessions(self):
         report = self.build(since=epoch("2026-12-11T00:00:00"))

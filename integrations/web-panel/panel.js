@@ -237,7 +237,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     }
 
     const PANEL_TABS = [
-      { key: 'coordination', label: 'Координация', title: 'Задачи, планы и наблюдаемые запуски' },
+      { key: 'coordination', label: 'Ядро', title: 'Задачи, планы и наблюдаемые запуски' },
       { key: 'panel', label: 'Пульт', title: 'Рабочая панель: деньги, задачи, планы и модели' },
       { key: 'projects', label: 'Проекты', title: 'Проекты: портфель, задачи, очередь и деньги по проектам' },
       { key: 'capabilities', label: 'Возможности', title: 'Что поручить AI-Hub и как составить запрос' },
@@ -4473,13 +4473,13 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               h('strong', { style: { fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, detailTitle))
           : null,
 
-        !showRules && report && stale && h('div', {
+        activeTab !== 'coordination' && !showRules && report && stale && h('div', {
           style: { fontSize: 11.5, color: '#c0473b', flexShrink: 0 },
           title: 'Балансы собирает задание планировщика «AI-Hub balances»',
         }, `Балансы устарели: собраны ${ageText}. Задание «AI-Hub balances» должно обновлять их каждые 2 минуты.`),
 
-        !showRules && state.status === 'loading' && h('div', { style: muted }, 'Читаю storage/balances.json…'),
-        !showRules && state.status === 'error' && h('div', { style: { opacity: 0.85 } },
+        activeTab !== 'coordination' && !showRules && state.status === 'loading' && h('div', { style: muted }, 'Читаю storage/balances.json…'),
+        activeTab !== 'coordination' && !showRules && state.status === 'error' && h('div', { style: { opacity: 0.85 } },
           'Файл недоступен: ', state.detail,
           h('div', { style: { marginTop: 6, ...muted, fontFamily: mono, fontSize: 11.5 } }, 'py -3 -B tools/balances.py --out storage/balances.json')),
 
@@ -4492,7 +4492,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           style: { display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0, overflowY: 'auto', marginTop: -2 },
         },
           view.name === 'coordination' && h(Coordination, {
-            tasks: taskSource, openCard, readObservation: props.readObservation,
+            tasks: taskSource, tasksLoading: state.status === 'loading', openCard, readObservation: props.readObservation,
           }),
           ['projects', 'agents', 'rules'].includes(view.name) && h('details', {
             style: { ...cardStyle, fontSize: 12, flexShrink: 0, order: 5 } },
@@ -4501,7 +4501,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h('p', null, 'Личное · проекты, состав агентов, расписания, инструкции и лимиты. Они остаются в вашей папке.'),
             h('span', { style: small }, 'Состав пакета · config/product-files.json')),
           view.name === 'list' && h(React.Fragment, null,
-            h(VpnStrip, { vpn: report && report.vpn }), h(RoleStrip),
+            h(VpnStrip, { vpn: report && report.vpn }), h(RoleStrip, { tasks: taskSource, openCard }),
             state.noBalances && h('div', { role: 'status', style: small }, 'Балансы недоступны. Проверьте сборщик balances.'),
 
             h(PulseStrip, {

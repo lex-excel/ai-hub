@@ -31,8 +31,10 @@ class IndependentTests(unittest.TestCase):
         self.assertEqual(job["source_kind"],"dot")
         now=datetime(2026,12,28,10,tzinfo=automation_cycle.MSK)
         due=automation_cycle.due("model-watch",now)
-        self.assertTrue(automation_cycle.claim(self.root,"model-watch",due,"dot",now)[0])
-        automation_cycle.finish(self.root,"model-watch",due,"completed","synthetic",now)
+        claimed, run = automation_cycle.claim(self.root,"model-watch",due,"dot",now)
+        self.assertTrue(claimed)
+        automation_cycle.finish(self.root,"model-watch",due,"completed","synthetic",now,
+                                attempt=run["attempt"])
         result=agents.autotask_status(job,self.root,now.astimezone().replace(tzinfo=None))
         self.assertEqual(result["status"],"ok")
         self.assertEqual(result["source"]["kind"],"dot")

@@ -145,12 +145,14 @@ const agentLabel=event=>{
 }
 const agentTone=event=>String(event?.confirmed_model||event?.worker).toLowerCase().includes('deepseek')?'#6de3bd':
   String(event?.worker).toLowerCase()==='codex'?'#bdadff':'#7ce5ff'
-export function mapTaskState(b,graph) {
+export function mapTaskState(b,graph,confirmedRole=false) {
   if(!graph.tasksFresh)return 'snapshot'
   if(eventWait(b.task))return 'wait'
   if(b.task.status==='QUEUED')return 'queued'
   if(b.task.status==='PLANNING')return 'planning'
   if(b.task.status==='BLOCKED')return 'blocked'
+  // A fresh, exactly linked role is work even without a provider receipt.
+  if(b.task.status==='RUNNING'&&confirmedRole===true)return 'active'
   if(!graph.sourceFresh)return 'unknown'
   return b.agentRuns[0]?.status||b.runs[0]?.status||'unobserved'
 }
@@ -436,17 +438,19 @@ export function pollVisible(read, onValue, onLost, {interval=2500, timeout=4500,
  return()=>{stopped=true;generation++;clear();current?.abort();doc.removeEventListener('visibilitychange',visibility)}
 }
 function useRoleData(){
- const [data,set]=React.useState(null),[tick,time]=React.useState(Date.now)
+ const [signal,set]=React.useState({data:null,status:'loading'}),[tick,time]=React.useState(Date.now)
  React.useEffect(()=>{
    const stop=pollVisible(async signal=>{
      const res=await fetch('/api/roles',{cache:'no-store',signal})
      if(!res.ok)throw Error()
      const rows=await res.json();if(!Array.isArray(rows))throw Error();return rows
-   },rows=>{set(rows);time(Date.now())},()=>{set(previous=>previous?.map(r=>({...r,lost:true}))||null);time(Date.now())},{timeout:7000})
+   },rows=>{set({data:rows,status:'ok'});time(Date.now())},()=>{
+     set(previous=>({data:previous.data?.map(r=>({...r,lost:true}))||null,status:'unavailable'}));time(Date.now())
+   },{timeout:7000})
    const clock=setInterval(()=>{if(!document.hidden)time(Date.now())},1000)
    return()=>{stop();clearInterval(clock)}
  },[])
- return {data,tick}
+ return {...signal,tick}
 }
 const EXEC_CLIENTS=new Set(['dot','codex','deepseek','claude','opencode','local','other'])
 const roleKey=row=>row.key||row.role
@@ -489,33 +493,50 @@ export function nestedRoleExecutions(data,tick){
  return {rows:[...byId.entries()].filter(([id,row])=>!conflicts.has(id)&&!issues.has(row.role)).map(([,row])=>row),issues}
 }
 
-export function RoleStrip({working=[],plans=[],fresh=false,openCard}){
- const {data,tick}=useRoleData()
- return h(RoleView,{working,plans,fresh,openCard,data,tick})
+export function RoleStrip({tasks,openCard}){
+ const {data,tick,status}=useRoleData()
+ const graph=buildCoordination(tasks,null,tick)
+ const model=buildMapModel(tasks,graph)
+ return h(RoleView,{working:[...model.working,...model.owner],knownTasks:[...items(tasks?.tasks?.items),...items(tasks?.open_tasks?.items)],knownPlans:items(tasks?.plans?.recent?.items),plans:partitionPlanCards(tasks).plans,fresh:graph.tasksFresh,openCard,data,tick,status})
 }
-export function RoleView({working=[],plans=[],fresh=false,openCard,data,tick}){
+export function RoleView({working=[],knownTasks=[],plans=[],knownPlans=[],fresh=false,openCard,data,tick,status}){
  const expiry=Math.max(tick,Date.now())
  const nested=nestedRoleExecutions(data,expiry)
- const rows=[...(data||[]).filter(r=>r.role!=='dot-work'||!r.lost&&roleState(r,expiry)==='Работает').map(r=>({...r,key:roleKey(r),label:r.lost&&['start','heartbeat'].includes(r.phase)?'Сигнал устарел':roleState(r,expiry)})),...nested.rows]
+ const attempts=dotAttemptRows(data,expiry)
+ const separate=nested.rows.concat(attempts.map(r=>({...r,name:'Dot',key:'dot:'+r.execution_id,label:roleState(r,expiry)})))
+ const rows=[...(data||[]).filter(r=>!(r.role==='dot-work'&&Object.hasOwn(r,'dot_status'))&&
+   !separate.some(x=>x.role===r.role&&x.task_id===r.task_id&&x.plan_id===r.plan_id))
+   .map(r=>({...r,key:roleKey(r),label:r.lost&&['start','heartbeat'].includes(r.phase)?'Сигнал устарел':roleState(r,expiry)})),...separate]
  const visible=rows.filter(r=>r.label!=='Нет подтверждения'&&r.label!=='Завершено')
- return h('section',{className:'roleStrip','aria-label':'Агенты',style:{display:'flex',flexWrap:'wrap',alignItems:'center',gap:8,fontSize:12,padding:'4px 0'}},
-   h('strong',null,'Агенты'),h('small',null,'Агент и модель могут относиться к одному запуску'),
-   !data?'Сигнал недоступен':nested.issues.size?'Часть наблюдений недоступна':!visible.length?'Нет подтверждённой работы':null,
-   visible.map(r=>{
+ const ended=rows.filter(r=>r.label==='Завершено')
+ const quiet=rows.filter(r=>r.label==='Нет подтверждения')
+ const unavailable=!data||data.length>0&&data.every(r=>r.lost)
+ return h('section',{className:'roleStrip','aria-label':'Агенты'},
+   h('div',{className:'roleStripHead'},h('strong',null,'Агенты'),
+      h('span',{role:'status'},status==='loading'?'Загрузка сигналов…':unavailable?'Источник сигналов недоступен':nested.issues.size||data.some(r=>r.dot_status&&r.dot_status!=='ok')?'Часть сигналов недоступна':!visible.length?'Нет свежих сигналов':null)),
+   visible.length>0&&h('div',{className:'roleStripItems'},visible.map(r=>{
      const live=r.label==='Работает',stale=r.label==='Сигнал устарел'
-     const b=fresh&&working.find(b=>b.taskId===r.task_id&&!eventWait(b.task)&&b.task.status==='RUNNING'&&(!r.plan_id||b.activePlanIds.includes(r.plan_id)))
-     const target=b?.task||(!r.task_id&&fresh&&plans.find(p=>p.id===r.plan_id))
-     const props=target&&openCard?{type:'button',onClick:()=>openCard(target)}:{}
-     return h(target&&openCard?'button':'span',{...props,key:roleKey(r),'data-role':r.role,'data-agent-state':stale?'stale':undefined,style:{'--orb-tone':'#7cf1c9',display:'inline-flex',alignItems:'center',gap:8,background:'#112437',border:'1px solid #34546b',borderRadius:17,padding:'5px 11px',color:live?'#a5ffe0':'#ccd3df',font:'inherit'}},
-       (live||stale)&&openCard&&h('span',{className:'agentPlasma','aria-hidden':true},h('i'),h('i'),h('i')),
-       [r.name,stale?'Нет свежего сигнала · '+clock(r.heartbeat):r.label,(live||stale)&&(target?.id||(!openCard&&(r.task_id||r.plan_id))||(!r.task_id&&!r.plan_id?'Координатор':'Отдельно'))].filter(Boolean).join(' · '))
-   }),
-   rows.some(r=>r.label==='Завершено')&&h('details',null,h('summary',null,'Последние завершения · '+rows.filter(r=>r.label==='Завершено').length),rows.filter(r=>r.label==='Завершено').map(r=>h('div',{key:roleKey(r)},[r.name,r.task_id,new Date(r.heartbeat).toLocaleString('ru-RU')].filter(Boolean).join(' · ')))),
-   data&&rows.some(r=>r.label==='Нет подтверждения')&&h('details',null,h('summary',null,'Без отдельного сигнала · '+rows.filter(r=>r.label==='Нет подтверждения').length),rows.filter(r=>r.label==='Нет подтверждения').map(r=>r.name).join(', ')))
+     const branch=fresh&&r.task_id&&working.find(b=>b.taskId===r.task_id)
+     const known=fresh&&(r.task_id?(branch?.task||knownTasks.find(t=>t.id===r.task_id)):(plans.find(p=>p.id===r.plan_id)||knownPlans.find(p=>p.id===r.plan_id)))
+     const closed=known&&['COMPLETED','FAILED','CANCELLED','DEFERRED','DONE','REJECTED'].includes(known.status)
+     const waiting=known&&!closed&&(eventWait(known)||ownerTask(known)||known.waiting?.on==='owner'||(r.task_id?known.status!=='RUNNING':known.status!=='ACTIVE'))
+     const exactPlan=!r.task_id||!r.plan_id||branch?.activePlanIds?.includes(r.plan_id)
+     const target=exactPlan?known:null
+     const state=closed?'stale':waiting?'wait':live?'active':stale?'stale':'error'
+     const label=closed?'Карточка закрыта':waiting?'Ожидает':stale?'Нет свежего сигнала':r.label
+     const id=r.task_id||r.plan_id
+     const props=target?.path&&openCard?{type:'button',onClick:()=>openCard(target)}:{}
+     return h(props.onClick?'button':'span',{...props,className:'roleStripItem',key:roleKey(r),'data-role':r.role,'data-agent-state':state,
+       title:stale?'Последний сигнал '+clock(r.heartbeat):undefined},
+       h('i',{'aria-hidden':true}),h('b',null,r.name||r.role),h('span',null,label),id&&h('span',{className:'roleStripRef'},id))
+   })),
+   (ended.length>0||quiet.length>0)&&h('div',{className:'roleStripHistory'},
+     ended.length>0&&h('details',null,h('summary',null,'Завершения · '+ended.length),ended.map(r=>h('div',{key:roleKey(r)},[r.name,r.task_id,clock(r.heartbeat)].filter(Boolean).join(' · ')))),
+     quiet.length>0&&h('details',null,h('summary',null,'Без отдельного сигнала · '+quiet.length),quiet.map(r=>r.name).join(', '))))
 }
 // Roles are local reports, separate from provider-run counters. Only fresh
 // confirmed activity creates a node; no extra inferred provider or task.
-export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot=false) {
+export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot=false,knownTasks=[],linkDot=true) {
  const valid=new Map()
  for(const row of Array.isArray(data)?data:[]){
    if(!row||typeof row.role!=='string'||!/^[a-z][a-z-]{0,39}$/.test(row.role))continue
@@ -532,20 +553,24 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
   const parent=valid.get('dot-work'),hasModern=!!parent&&Object.hasOwn(parent,'dot_status')
   const dotRows=hasModern?dotAttemptRows(data,tick).filter(r=>roleState(r,tick)==='Работает'):(parent?[parent]:[])
   const dotLinks=[]
+  const cards=new Map([...working.map(b=>b.task),...knownTasks].map(t=>[t.id,t]))
   for(const row of [...valid.values()].filter(r=>r.role!=='dot-work').concat(nestedRoleExecutions(data,tick).rows,dotRows)){
    const observed=row.source==='coordinator-execution-v1'?row.label==='Работает':roleState(row,tick)==='Работает'
    if(!['start','heartbeat'].includes(row.phase)||row.lost||!observed)continue
+   const known=fresh&&cards.get(row.task_id)
+   const inactiveCard=known&&(known.status!=='RUNNING'||eventWait(known))
    const linked=fresh&&row.task_id&&working.find(b=>b.taskId===row.task_id&&b.task?.path&&
      b.task.status==='RUNNING'&&!eventWait(b.task)&&(!row.plan_id||b.activePlanIds?.includes(row.plan_id)))
    if(row.role==='dot-work'){
-      // Actual linked work must also match the current task card; never turn a
-      // waiting, owner-held or missing linked task into an invented core stream.
-      if(hasModern&&row.task_id&&!linked&&!allowUnlinkedDot)continue
-      dotLinks.push({target:linked?linked.task:null,taskId:row.task_id,planId:row.plan_id,
-        activePlanIds:linked?(linked.activePlanIds||[]).filter(id=>!row.plan_id||row.plan_id===id):[],
+      // A fresh report may precede its card. Only a verified card receives a ray.
+      if(inactiveCard&&(hasModern||allowUnlinkedDot)||hasModern&&row.task_id&&!linked&&!allowUnlinkedDot)continue
+      const branch=linkDot&&linked
+      dotLinks.push({target:branch?branch.task:null,taskId:row.task_id,planId:row.plan_id,
+        activePlanIds:branch?(branch.activePlanIds||[]).filter(id=>!row.plan_id||row.plan_id===id):[],
         key:row.task_id||row.plan_id||'core', member:row.execution_id||String(row.started)})
       continue
    }
+   if(inactiveCard)continue
    const item={role:row.role,label:row.name||row.role,key:roleKey(row),placement:linked?'task':'core',target:linked?linked.task:null,planId:row.plan_id,taskId:row.task_id,client:row.source==='coordinator-execution-v1'?row.client:null}
    if(linked){
      if(!byTask.has(linked.taskId))byTask.set(linked.taskId,[])
@@ -557,7 +582,7 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
     dot={role:'dot-work',label:'Dot',placement:'above-coordinator',target:one?.target||null,
       taskId:one?.taskId||null,planId:one?.planId||null,
       activePlanIds:[...new Set(dotLinks.flatMap(x=>x.activePlanIds))],links:dotLinks,
-      ...(hasModern?{streams:[...new Set(dotLinks.map(x=>x.key))].sort(),members:dotLinks.map(x=>x.member).sort()}:{}),
+      ...(hasModern?{streams:[...new Set(dotLinks.filter(x=>x.target).map(x=>x.key))].sort(),members:dotLinks.map(x=>x.member).sort()}:{}),
     }
   }
   return {core,byTask,dot}
@@ -572,14 +597,11 @@ export function eligibleRolePlanIds(branch,linkedRoles,activePlans){
 // Dot reports are explicit local observations, not inferred card activity.
 // Card completeness gates outgoing task/plan links, not an independently
 // confirmed personal-assistant observation. Keep the core honest and useful.
-export function resolveDotObservation(data,now,working,tasksFresh,motionReady){
+export function resolveDotObservation(data,now,working,tasksFresh,motionReady,knownTasks=[]){
   const observation=dotObservationState(data,now,true)
-  const roles=selectMapRoles(data,now,working,tasksFresh)
+  const roles=selectMapRoles(data,now,working,tasksFresh,true,knownTasks,motionReady)
   if(observation.state!=='active')roles.dot=null
-  else if(!motionReady){
-    const standalone=selectMapRoles(data,now,[],false,true).dot
-    roles.dot=standalone?{...standalone,linkageUnavailable:true}:null
-  }
+  else if(roles.dot)roles.dot.linkageUnavailable=!motionReady||roles.dot.links.every(link=>link.taskId&&!link.target)
   if(observation.state==='active'&&!roles.dot)observation.state='unknown'
   return {roles,observation,staleNotice:staleDotNotice(data,now,working,motionReady)}
 }
@@ -659,7 +681,7 @@ export function projectDotEpochs(registry,dot,proof){
     return String(registry.ids.get(id))
   }
   const entries=proof.map(x=>[token(x.id),x.state])
-  return {streams:dot?.streams?dot.links.map(x=>x.key+':'+token(x.member)).join(','):undefined,
+  return {streams:dot?.streams?dot.links.filter(x=>dot.streams.includes(x.key)).map(x=>x.key+':'+token(x.member)).join(','):undefined,
     proof:entries.map(([id,state])=>id+':'+state).join(',')}
 }
 // One finite, noninteractive ghost. Keep the layout slot during its dissolve.
@@ -712,13 +734,15 @@ export function useDotPresence(slotRef,active,state,epoch,members=null,proof=nul
 export function DotCoordinatorNode({target,taskId,planId,links=[],streams,streamEpochs,linkageUnavailable=false,openCard}){
  const clickable=!!target&&typeof openCard==='function'
   const count=links.length||1
+  const linkedCount=links.filter(x=>x.target).length
+  const partial=linkedCount>0&&linkedCount<count
   const details=['Dot · Личный помощник · Работает',count>1?'Параллельные потоки: '+count:null,...(linkageUnavailable?['Связь с карточками не подтверждена']:count>1?links.map(x=>x.taskId||x.planId||'Отдельная работа'):[taskId,planId]),clickable?'Открыть карточку задачи':null].filter(Boolean).join(' · ')
  return h('div',{className:'coreDotDock','data-role-node':'dot-work','data-placement':'above-coordinator',
     'data-role-target':clickable?target.id:undefined,'data-dot-streams':streams?.join(','),'data-dot-stream-epochs':streamEpochs,'data-dot-stream-count':count},
    h(clickable?'button':'span',{className:'mapAgent coreDotOrb',type:clickable?'button':undefined,title:details,'aria-label':details,
        onClick:clickable?()=>openCard(target):undefined,style:{'--orb-tone':'#93f0cd'}},
      h('span',{className:'agentPlasma','aria-hidden':true},h('i'),h('i'),h('i')),
-     h('span',{className:'agentCaption'},h('strong',null,'Dot'),h('span',null,linkageUnavailable?'Работает · без связи с карточками':count>1?'Работает · потоки: '+count:'Работает'))))
+     h('span',{className:'agentCaption'},h('strong',null,'Dot'),h('span',null,linkageUnavailable?'Работает · без связи с карточками':partial?'Работает · связано '+linkedCount+' из '+count:count>1?'Работает · потоки: '+count:'Работает'))))
 }
 export function MapRoleNode({role,label,placement,target,taskId,planId,client,openCard}) {
  const linked=placement==='task'&&target
@@ -738,10 +762,10 @@ export function TaskRoleNodes({rows=[],openCard}){
  return rows.length?h('div',{className:'mapTaskRoles','aria-label':'Подтверждённые роли задачи'},
    rows.map(r=>h(MapRoleNode,{...r,key:roleKey(r),openCard}))):null
 }
-export function Coordination({tasks, openCard, readObservation}) {
+export function Coordination({tasks, tasksLoading=false, openCard, readObservation}) {
   const [observation, setObservation] = React.useState(null)
   const [now, setNow] = React.useState(Date.now)
-  const {data:roleData,tick:roleTick}=useRoleData()
+  const {data:roleData,tick:roleTick,status:roleStatus}=useRoleData()
 
   React.useEffect(() => {
     const stop=pollVisible(readObservation,value=>{
@@ -751,9 +775,10 @@ export function Coordination({tasks, openCard, readObservation}) {
     return()=>{stop();clearInterval(clockTick)}
   }, [readObservation])
   const graph = React.useMemo(() => buildCoordination(tasks, observation, now), [tasks, observation, now])
-  const {working,owner,activePlans,ownerPlans,planInfo,groups,pending,queued,planning,blocked,agents,sourceFresh,tasksFresh}=buildMapModel(tasks,graph)
+  const {working,owner,activePlans,ownerPlans,planInfo,groups,sourceFresh,tasksFresh}=buildMapModel(tasks,graph)
   const roleNow=Math.max(roleTick,Date.now()),motionReady=tasksFresh&&completeMotionSnapshot(tasks)
-  const {roles,observation:dotObservation,staleNotice}=resolveDotObservation(roleData,roleNow,working,tasksFresh,motionReady)
+  const knownTasks=[...items(tasks?.tasks?.items),...items(tasks?.open_tasks?.items)]
+  const {roles,observation:dotObservation,staleNotice}=resolveDotObservation(roleData,roleNow,working,tasksFresh,motionReady,knownTasks)
   const dotEpochRegistry=React.useRef({ids:new Map(),next:0})
   const dotProjection=projectDotEpochs(dotEpochRegistry.current,roles.dot,dotObservation.proof)
   if(roles.dot&&dotProjection.streams!==undefined)roles.dot.streamEpochs=dotProjection.streams
@@ -766,7 +791,6 @@ export function Coordination({tasks, openCard, readObservation}) {
     const i=sizes[0]<=sizes[1]?0:1
     sides[i].push(g);sizes[i]+=Math.max(1,g.children.length)
   }
-  const stateOf=b=>mapTaskState(b,graph)
   const plan=p=>{
     const info=planInfo.get(p.id)
     const dotPlan=[...dotPlansByTask.values()].some(ids=>ids.includes(p.id))
@@ -783,10 +807,11 @@ export function Coordination({tasks, openCard, readObservation}) {
         r.status!=='stale'&&r.event.requested_model&&!r.event.confirmed_model&&h('span',null,'Запрошена '+r.event.requested_model)))
   }
   function card(b){
-    const t=b.task,w=t.wait,state=stateOf(b)
+    const t=b.task,w=t.wait
     const activeRuns=[...b.agentRuns,...b.faded]
     const linkedRoles=roles.byTask.get(b.taskId)||[]
     const dotTask=roles.dot?.links.some(x=>x.target?.id===b.taskId)
+    const state=mapTaskState(b,graph,Boolean(linkedRoles.length||dotTask))
     const notes=state==='snapshot'?'Снимок устарел':state==='wait'?'◷ В ожидании · '+[w.reason,w.trigger,w.until].filter(Boolean).join(' · ')
       :state==='queued'?'В очереди':state==='planning'?'Планируется':state==='blocked'?'Заблокирована':dotTask?'Dot работает над задачей':state==='unknown'?'Источник событий недоступен':(activeRuns.length||linkedRoles.length)?null:b.runs.length?BRANCH_LABEL[b.runs[0].status]||'Нет подтверждённой работы':'Запуск не наблюдается'
     return h('div',{key:b.taskId,className:'mapNode','data-id':b.taskId,'data-state':state,'data-dot-task':dotTask?'yes':undefined,'data-dot-plans':(dotPlansByTask.get(b.taskId)||[]).join(','),'data-role-task':linkedRoles.length?'yes':undefined,'data-role-plans':(rolePlansByTask.get(b.taskId)||[]).join(','),'data-depth':(b.agentRuns.length||linkedRoles.length||dotTask)?'near':['wait','queued','planning'].includes(state)?'far':'neutral','data-plans':b.activePlanIds.join(',')},
@@ -818,20 +843,23 @@ export function Coordination({tasks, openCard, readObservation}) {
     }),ownerRows.length>Math.max(2,Math.min(ownerPlans.length,3))&&h('button',{className:'ownerMore','aria-expanded':expanded,onClick:()=>setExpanded(!expanded)},expanded?'Свернуть':'Ещё '+(ownerRows.length-Math.max(2,Math.min(ownerPlans.length,3)))),
     part.ownerTotal>ownerPlans.length&&h('span',{className:'mapNote'},'В снимке показаны не все планы'))):null
   const any=groups.length>0
+  const idle=motionReady&&!any&&!ownerBar&&!roles.dot&&!roles.core.length
   return h('div',{className:'ahpc mapped',ref:mapRef},h('style',null,CSS+MAPCSS),
-    h('header',{className:'ahpc-header'},h('h2',null,'Координация'),
-      h('div',{role:'status'},[!tasksFresh?'Снимок задач недоступен или устарел':'Планы в работе · '+part.activeTotal,
-        'Задачи · '+working.length,pending?'В ожидании · '+pending:null,queued?'В очереди · '+queued:null,planning?'Планируются · '+planning:null,blocked?'Заблокированы · '+blocked:null,agents?'Исполнители · '+agents:null,
-        !sourceFresh?'Источник событий недоступен':graph.branches.some(b=>b.status==='stale')?'Есть устаревшие записи':observation?.truncated?'Часть событий не показана':null].filter(Boolean).join('   /   '))),
-    h('p',{className:'ahpc-coverage'},'Движущийся импульс по лучу и небольшая плазма означают свежую запись о работе исполнителя. ',!completePlanSnapshot(tasks)?'В снимке показаны не все планы. ':null,tasks?.generated_at&&'Снимок '+clock(tasks.generated_at),
-      staleNotice&&h('span',{className:'dotStaleNotice'},' · Dot: '+(staleNotice.count>1?staleNotice.count+' потоков без подтверждения; ':'')+'последний подтверждённый сигнал '+clock(staleNotice.at)+'; выполнение не подтверждено')),
     h('div',{className:'mapViewport'},ownerBar,
-    h('div',{className:'ahpc-scene mapScene'+(!sizes[1]?' mono':'')+(any?'':' empty'),'data-motion-ready':motionReady?'yes':'no','data-dot-observation':dotObservation.state,'data-dot-proof':dotProjection.proof},side(0),h(Core,{large:false,roleNodesJson:coreRolesJson,dotJson,dotState:dotObservation.state,dotEpoch:dotObservation.epoch,dotProofJson:JSON.stringify(dotObservation.proof||null),openCard,energized:working.some(b=>b.agentRuns.length||roles.byTask.has(b.taskId))}),side(1))),
+    h('div',{className:'ahpc-scene mapScene'+(!sizes[1]?' mono':'')+(any?'':' empty'),'data-idle':idle?'yes':undefined,'data-motion-ready':motionReady?'yes':'no','data-dot-observation':dotObservation.state,'data-dot-proof':dotProjection.proof},side(0),h(Core,{large:idle,roleNodesJson:coreRolesJson,dotJson,dotState:dotObservation.state,dotEpoch:dotObservation.epoch,dotProofJson:JSON.stringify(dotObservation.proof||null),openCard,energized:working.some(b=>b.agentRuns.length||roles.byTask.has(b.taskId)||roles.dot?.links.some(x=>x.target?.id===b.taskId))}),side(1))),
+    h('div',{className:'coreNotices',role:'status'},
+      !tasksFresh&&h('span',null,tasksLoading?'Загрузка задач…':'Снимок задач недоступен или устарел'),
+      !sourceFresh&&h('span',null,observation===null?'Загрузка событий…':'Источник событий недоступен'),
+      roleStatus==='unavailable'&&h('span',null,'Сигналы агентов недоступны'),
+      tasksFresh&&!completePlanSnapshot(tasks)&&h('span',null,'В снимке показаны не все планы'),
+      observation?.truncated&&h('span',null,'Часть событий не показана'),
+      staleNotice&&h('span',null,'Dot · Нет свежего сигнала · '+clock(staleNotice.at))),
     h('div',{className:'mapTransitionLayer',ref:ghostRef,'aria-hidden':'true'}))
 }
 
 const MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;height:100%;min-height:0;min-width:0;overflow:hidden;position:relative;padding:clamp(9px,1.4vw,20px)}
- .ahpc.mapped>.ahpc-header,.ahpc.mapped>.ahpc-coverage{flex:none}
+ .coreNotices{display:flex;flex-wrap:wrap;gap:4px 14px;color:#bfcad9;font-size:12px}
+ .coreNotices:not(:empty){padding-top:6px}
  .mapViewport{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;overflow:auto;scrollbar-gutter:stable;border:1px solid #21415a;border-radius:14px;background:#0b1526;padding:0;overscroll-behavior:contain}
  .mapped .mapViewport>.mapOwner{flex:0 0 auto;padding:0 12px}
  .mapped .mapViewport>.mapScene{flex:1 0 auto;min-height:0;border:0;border-radius:0;overflow:hidden;align-content:center}
@@ -840,6 +868,8 @@ const MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;heig
 .mapped .mono .side1,.mapped .empty .mapSide{display:none}
 .mapped .mapScene.empty{display:flex!important;justify-content:center;min-height:215px}
 .mapped .empty .ahpc-core{max-width:270px}
+.mapped .mapScene.empty:has(.ahpc-core-large){padding-inline:12px}
+.mapped .mapScene.empty .ahpc-core-large{width:min(100%,540px,68vh);max-width:none}
 .mapped .mapScene .ahpc-core{grid-column:2;grid-row:auto;min-width:0}
 .mapSide,.mapGroup,.mapHub,.mapKids,.mapGrid{min-width:0;display:grid;gap:12px}
 .mapGroup{align-items:center;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);column-gap:10%;--strand:#71e4ff}
@@ -923,6 +953,7 @@ const MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;heig
  .mapped .ahpc-core{grid-template-rows:auto auto auto auto;row-gap:0;isolation:isolate}
  .coreDotSlot{grid-row:1;grid-column:1;position:relative;justify-self:stretch;display:grid;justify-items:center;align-items:start;height:0;min-width:0;pointer-events:none;z-index:3;transition:height 320ms ease}
  .coreDotSlot[data-live=yes],.coreDotSlot.dotReturning{height:68px}
+ .coreDotSlot[data-live=yes]{transition:none}
  .mapScene[data-dot-observation=unknown] .coreDotSlot{transition:none}
  .coreDotSlot>.coreDotDock{position:relative;z-index:3;pointer-events:auto;max-width:100%}
  .coreDotDock .coreDotOrb{padding:6px 12px 6px 6px;gap:8px;border:1px solid #c6efe7b8;background:linear-gradient(145deg,#233642 0%,#152c38 54%,#111d2d 100%);box-shadow:0 0 0 3px #b8fff012,inset 0 1px 0 #f1fff426,0 0 18px #87e9d533;pointer-events:auto}
@@ -1073,14 +1104,14 @@ const CSS = `
 // Plasma and branch connectors. No event producers or network calls.
 if (typeof document !== "undefined" && document.getElementById("root")) {
 ;(()=>{
-const mode=matchMedia('(min-width: 960px) and (prefers-reduced-motion: no-preference)')
+const mode=matchMedia('(prefers-reduced-motion: no-preference)')
 let root,frame,canvas,broken=false
 const css=document.createElement('style')
 css.textContent=`
 .ahpc-scene:has(canvas){background:radial-gradient(ellipse at 50% 45%,#123242 0%,#101b27 38%,#0b1019 76%)!important}
 .ahpc-scene .ahpc-core:has(canvas){width:min(100%,485px)}
 .ahpc-core:has(canvas) svg{display:none}
-.ahpc-core:has(canvas) canvas{display:block;width:100%;filter:none}
+.ahpc-core>canvas{display:block;width:100%;aspect-ratio:21/16;filter:none}
 .ahpc-core:has(canvas) .ahpc-core-label{margin-top:0;font-weight:550;letter-spacing:.06em}
 `
 document.head.append(css)
@@ -1096,7 +1127,7 @@ function stop(){
 }
 function sync(){
  const next=document.querySelector('.ahpc-core')
- if(!mode.matches||broken||navigator.hardwareConcurrency<4||navigator.connection?.saveData){stop();return}
+ if(!mode.matches||broken){stop();return}
  if(!next||document.hidden){
   if(root){
    cancelAnimationFrame(frame)
@@ -1116,8 +1147,8 @@ window.addEventListener('pagehide',stop)
 window.addEventListener('pageshow',sync)
 function render(){
  const c=canvas=document.createElement('canvas')
- c.width=840;c.height=640;c.setAttribute('aria-hidden','true')
- const g=c.getContext('webgl',{alpha:true,antialias:true,powerPreference:'low-power'})
+ c.width=420;c.height=320;c.setAttribute('aria-hidden','true')
+ const g=c.getContext('webgl',{alpha:true,antialias:false,powerPreference:'low-power'})
  if(!g)throw Error('WebGL unavailable')
  c.addEventListener('webglcontextlost',()=>{if(canvas===c){broken=true;stop()}})
  const program=g.createProgram()
@@ -1138,7 +1169,7 @@ function render(){
  }
  shader(g.VERTEX_SHADER,`
  attribute vec3 pos,normal;
- uniform float layer,t,active;
+ uniform float layer,t,active,idle;
  varying vec3 p,info;
  mat2 rot(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
  void main(){
@@ -1150,7 +1181,8 @@ function render(){
    p.xz=rot(.23*sin(.23*t))*p.xz;
    p+=.025*sin(6.*p.yzx+t*.46);
   float scale=(1.+.015*sin(t*1.3))/(1.-.21*p.z);
-  gl_Position=vec4(p.xy*vec2(.7619,1.)*scale,0.,1.);
+  vec2 drift=idle*vec2(.022*sin(t*.53),.028*sin(t*.71));
+  gl_Position=vec4(p.xy*vec2(.7619,1.)*scale+drift,0.,1.);
   gl_PointSize=normal.x*scale*(layer==3.?4.5:1.);
  }`)
  shader(g.FRAGMENT_SHADER,`
@@ -1243,19 +1275,31 @@ function render(){
  const shell=batch(mesh,g.TRIANGLES),fiber=batch(lines,g.LINES),stars=batch(points,g.POINTS)
  g.enable(g.BLEND)
  const active=g.getUniformLocation(program,'active')
+ const idle=g.getUniformLocation(program,'idle')
  const attributes=['pos','normal'].map(name=>g.getAttribLocation(program,name))
- let last=0,slow=0,count=0,start=0,elapsed=0
+ const economy=navigator.hardwareConcurrency<4||navigator.connection?.saveData
+ let last=0,elapsed=0,frameBudget=economy?1000/24:1000/30,slow=0,quality=1
+ let cssWidth=0
+ const resize=new ResizeObserver(([entry])=>{cssWidth=entry.contentRect.width})
+ resize.observe(c)
+ const disposeGL=dispose
+ dispose=()=>{resize.disconnect();disposeGL()}
  function draw(ms){
-  if(last&&ms-last>160)slow++;else slow=0
-  if(slow>12){broken=true;stop();return}
   frame=requestAnimationFrame(draw)
-  if(last&&ms-last<30)return
-  if(!start)start=ms
-  if(++count===36&&c.width>630&&ms-start>1650){
-   c.width=630;c.height=480;g.viewport(0,0,630,480)
+  const dt=last?ms-last:0
+  if(dt&&dt<frameBudget-1)return
+  slow=dt>frameBudget*1.8?slow+1:Math.max(0,slow-1)
+  if(slow>=12&&quality===1){quality=.72;frameBudget=1000/24}
+  const dpr=Math.min(window.devicePixelRatio||1,economy?1:1.5)
+  const width=Math.max(1,Math.round(Math.min(840,cssWidth*dpr)*quality))
+  const height=Math.max(1,Math.round(width*16/21))
+  if(cssWidth&&(width!==c.width||height!==c.height)){
+   c.width=width;c.height=height;g.viewport(0,0,width,height)
   }
-  elapsed+=last?Math.min(100,ms-last):0
-  g.uniform1f(active,root.closest('.ahpc-scene')?.querySelector('.ahpc-branch:is([data-status="active"],[data-status="running"],[data-status="checking"])')?1:0)
+  const resting=root.classList.contains('ahpc-core-large')
+  elapsed+=Math.min(100,dt)*(resting ? .62 : 1)
+  g.uniform1f(active,root.classList.contains('ahpc-core-energized')?1:0)
+  g.uniform1f(idle,resting?1:0)
   last=ms
   g.uniform1f(time,elapsed*.001)
   g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)
@@ -1263,7 +1307,7 @@ function render(){
   g.blendFuncSeparate(g.SRC_ALPHA,g.ONE,g.ONE,g.ONE_MINUS_SRC_ALPHA)
   fiber(1);stars(3);stars(2)
  }
- resume=()=>{last=slow=count=start=0;draw(performance.now())}
+ resume=()=>{last=slow=0;draw(performance.now())}
  root.prepend(c);resume()
 }
 new MutationObserver(sync).observe(document.getElementById('root'),{childList:true,subtree:true})

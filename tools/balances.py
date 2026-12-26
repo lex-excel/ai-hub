@@ -40,6 +40,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import hubio
+import codexbin
 from route import CODEX_STALE_MINUTES
 
 HUB = Path(__file__).resolve().parent.parent
@@ -58,6 +59,36 @@ def codex_shim() -> Path:
     """Шим Codex CLI: находит свежий codex.exe и проверяет Happ (T-0181)."""
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "AI-Hub" / "bin" / "codex.cmd"
+
+
+def codex_live_command(config_path: Path | None = None) -> list[str]:
+    """Choose only the explicitly configured local Codex route; default is shim."""
+    config_path = config_path or HUB / "config" / "economy.yaml"
+    try:
+        lines = config_path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        lines = []
+    except (OSError, UnicodeError) as error:
+        raise CodexLiveError("не удалось прочитать настройку codex_live_cli") from error
+    values = [line.split(":", 1)[1].split("#", 1)[0].strip().strip('"').strip("'")
+              for line in lines if re.match(r"^codex_live_cli\s*:", line)]
+    if len(values) > 1 or (values and values[0] not in {"shim", "native"}):
+        raise CodexLiveError("некорректная настройка codex_live_cli")
+    mode = values[0] if values else "shim"
+    if mode == "shim":
+        path = codex_shim()
+    else:
+        cli = codexbin.find_codex()
+        if not cli:
+            raise CodexLiveError("локальный CLI Codex не найден")
+        path = Path(cli)
+    if not path.is_absolute() or not path.is_file():
+        raise CodexLiveError("настроенный CLI Codex не найден")
+    if path.suffix.lower() == ".cmd":
+        return ["cmd", "/d", "/c", str(path), "app-server"]
+    if path.suffix.lower() == ".exe":
+        return [str(path), "app-server"]
+    raise CodexLiveError("неподдерживаемый формат CLI Codex")
 
 
 def happ_listening(port: int = VPN_PORT, timeout: float = 0.4) -> bool:
@@ -656,21 +687,20 @@ def _live_failure(reason: str, proc: subprocess.Popen, stderr_tail: list[str]) -
 def codex_app_limits(now: datetime | None = None, timeout: int = CODEX_LIVE_TIMEOUT) -> dict:
     """Спросить у codex app-server текущие лимиты: `account/rateLimits/read`.
 
-    Запуск — через шим `codex.cmd`: он проверяет Happ, находит свежий codex.exe
-    и выставляет прокси только своему процессу (T-0181). Глобальные прокси не
+    По умолчанию — через шим `codex.cmd`; только в отдельном контуре с явной
+    настройкой native используется уже выбранный локальный CLI (T-0238).
+    Проверка Happ обязательна для обоих режимов. Глобальные прокси не
     задаются, `auth.json` и токены не читаются. Ответ JSON-RPC отдаётся как есть
     (`result`), разбирает его чистый `codex_live_report`. Любая ошибка — это
     `CodexLiveError`: вызывающий обязан откатиться на журналы. `now` оставлен для
     симметрии с `codex_plan`: время снимка ставит разбор ответа.
     """
-    shim = codex_shim()
-    if not shim.is_file():
-        raise CodexLiveError(f"нет шима {shim}")
+    command = codex_live_command()
     if not happ_listening():
         raise CodexLiveError("Happ выключен: нет прокси 127.0.0.1:10809")
     try:
         proc = subprocess.Popen(
-            ["cmd", "/c", str(shim), "app-server"],
+            command,
             cwd=str(Path.home()),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

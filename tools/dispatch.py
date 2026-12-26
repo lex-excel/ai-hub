@@ -707,7 +707,10 @@ def render_brief(brief: dict) -> str:
             five = (quota.get("five_hour") or {}).get("used_percent")
             week = (quota.get("week") or {}).get("used_percent")
             stale = "устарел" if quota.get("stale") else "свежий"
-            state = "пауза" if quota.get("blocked") else "можно"
+            if quota.get("stale") or five is None or week is None:
+                state = "квота не подтверждена"
+            else:
+                state = "пауза" if quota.get("blocked") else "ниже порога"
             lines.append(f"Квота Codex: 5 ч — {five if five is not None else '—'}%, "
                          f"неделя — {week if week is not None else '—'}%, порог "
                          f"{quota.get('threshold_percent') or 95}%, сигнал {stale}, {state}.")

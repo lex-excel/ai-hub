@@ -149,9 +149,9 @@ async function main() {
   }
   await paint()
   const topTabs = tabsByGroup.get('Разделы рабочей панели')
-  const tabLabels = ['Координация', 'Пульт', 'Проекты', 'Возможности', 'Агенты', 'Правила', 'Расходы']
+  const tabLabels = ['Ядро', 'Пульт', 'Проекты', 'Возможности', 'Агенты', 'Правила', 'Расходы']
   if ([...topTabs.keys()].join('|') !== tabLabels.join('|')) problems.push('изменился состав вкладок')
-  if (topTabs.get('Координация')?.['aria-selected'] !== 'true') problems.push('Координация не выбрана по умолчанию')
+  if (topTabs.get('Ядро')?.['aria-selected'] !== 'true') problems.push('Ядро не выбрана по умолчанию')
   topTabs.get('Пульт').onClick()
   await paint()
 

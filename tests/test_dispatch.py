@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import unittest
@@ -135,6 +136,17 @@ class OfflineBrief(unittest.TestCase):
 
 
 class BriefTests(OfflineBrief):
+    def test_quota_summary_requires_fresh_data_from_both_windows(self):
+        for stale, week in ((True, {"used_percent": 5}), (False, None)):
+            economy = {"control": {"codex": {"stale": stale,
+                       "five_hour": {"used_percent": 5}, "week": week}}}
+            with self.subTest(stale=stale), mock.patch.object(dispatch, "_read", return_value=fake_card()), \
+                    mock.patch.object(dispatch.economy_tool, "snapshot", return_value=economy):
+                brief = dispatch.build_brief("T-9000")
+                quota_line = next(line for line in dispatch.render_brief(brief).splitlines()
+                                  if line.startswith("Квота Codex:"))
+                self.assertIn("квота не подтверждена", quota_line)
+
     def test_codex_deadline_and_conflicts_block_without_fallback(self):
         for legacy, paid_until, day, allowed, reason in (
             ("", "2026-12-16", 16, True, ""),
@@ -231,8 +243,60 @@ class BriefTests(OfflineBrief):
                     mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
                 dispatch.hub.cmd_task_launch(args)
                 command = run.call_args.args[0]
+                self.assertEqual(Path(command[2]), dispatch.hub.HUB.resolve())
+                self.assertEqual(Path(run.call_args.kwargs["cwd"]), dispatch.hub.HUB.resolve())
                 self.assertEqual(command[3:10], ["-m", "gpt-6.2-sol", "-c",
                                                 f"model_reasoning_effort={effort}", "-c", 'service_tier="default"', "--no-daemon"])
+
+    def test_interactive_exit_cannot_block_a_restarted_task(self):
+        _, meta, body = fake_card()
+        meta.update(status="RUNNING", assignee="codex", codex_launch_attempt="b" * 32)
+        reference = dispatch.hub.task_ref(meta, body)
+        with mock.patch.object(dispatch.hub, "task_write_lock"), \
+                mock.patch.object(dispatch.hub, "get_task_path"), \
+                mock.patch.object(dispatch.hub, "read_task", return_value=(meta, body)), \
+                mock.patch.object(dispatch.hub, "_mutate") as mutate:
+            dispatch.hub.finish_launched_session(meta["id"], reference, "старый выход", attempt="a" * 32)
+            mutate.assert_not_called()
+            meta["wait_reason"] = "Ждём событие"
+            dispatch.hub.finish_launched_session(meta["id"], reference, "выход при ожидании", attempt="b" * 32)
+            mutate.assert_not_called()
+            meta.pop("wait_reason")
+            dispatch.hub.finish_launched_session(meta["id"], reference, "текущий выход", attempt="b" * 32)
+            self.assertEqual(mutate.call_args.kwargs["new_status"], "BLOCKED")
+
+    def test_wait_and_resume_commands_use_coordinator_lock(self):
+        ref = "T-9000:" + "a" * 64
+        commands = (
+            ("cmd_task_wait", ["task", "wait", "T-9000", "--ref", ref, "--reason", "event"]),
+            ("cmd_plan_wait", ["plan", "wait", "P-9000", "--reason", "event"]),
+            ("cmd_plan_resume", ["plan", "resume", "P-9000", "--note", "event observed"]),
+        )
+        for handler, args in commands:
+            with self.subTest(handler=handler), mock.patch.object(sys, "argv", ["hub.py", *args]), \
+                    mock.patch.dict(os.environ, {"AI_HUB_DELEGATED": "0"}), \
+                    mock.patch.object(dispatch.hub, "task_write_lock") as lock, \
+                    mock.patch.object(dispatch.hub, handler) as execute:
+                execute.side_effect = lambda _: self.assertTrue(lock.return_value.__enter__.called)
+                dispatch.hub.main()
+                execute.assert_called_once()
+                lock.return_value.__exit__.assert_called_once()
+
+    def test_delegated_wait_cannot_mutate_any_card(self):
+        ref = "T-9000:" + "a" * 64
+        commands = (
+            ["task", "wait", "T-9000", "--ref", ref, "--reason", "event"],
+            ["plan", "wait", "P-9000", "--reason", "event"],
+            ["plan", "resume", "P-9000", "--note", "event observed"],
+        )
+        for args in commands:
+            with self.subTest(args=args):
+                env = {**os.environ, "AI_HUB_DELEGATED": "1",
+                       "AI_HUB_ROOT": str(hubtest.RUN_DIR), "PYTHONIOENCODING": "utf-8"}
+                result = subprocess.run([sys.executable, "-B", str(HUB / "tools/hub.py"), *args],
+                                        env=env, capture_output=True, encoding="utf-8")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Дочерний запуск не управляет карточками", result.stderr)
 
     def test_high_requires_reason(self):
         with mock.patch.object(dispatch, "_read", return_value=fake_card()):
