@@ -59,3 +59,24 @@ for(const [status,state] of [['COMPLETED','stale'],['QUEUED','wait'],['PLANNING'
 }
 const unknownRole=render(React.createElement(M.RoleView,{data:w([live]),tick:now,fresh:true,knownTasks:[]}));
 assert.match(unknownRole,/data-agent-state="active"/);
+
+// Unlinked personal work and exact task work are different visual states.
+const own={...live,task_id:null,plan_id:null};
+const actual=M.resolveDotObservation(w([own]),now,[],true,true);
+assert.equal(actual.observation.state,'active');
+assert.equal(actual.roles.dot.links.length,1);
+const living=render(React.createElement(M.Core,{dotJson:JSON.stringify(actual.roles.dot)}));
+assert.match(living,/data-dot-independent="yes"/);
+assert.match(living,/dotLivingSphere/);
+assert.equal((living.match(/class="dotFilamentPulse"/g)||[]).length,25);
+assert.match(living,/dotCrossMesh/);
+assert.match(living,/Работает · отдельно/);
+assert.doesNotMatch(living,/ahpc-core-energized/);
+const attached=render(React.createElement(M.Core,{dotJson:JSON.stringify(linked.roles.dot)}));
+assert.match(attached,/ahpc-core-energized/);
+assert.doesNotMatch(attached,/data-dot-independent/);
+console.log('PASS standalone spherical entity independent from Coordinator; exact links energize the core');
+
+assert.equal(old.unconfirmedAt,stale.heartbeat);
+assert.equal(M.resolveDotObservation(w([{...stale,phase:"done",freshness:"terminal"}]),now,[card(a)],true,true).unconfirmedAt,null);
+assert.equal(M.resolveDotObservation(w([stale]),now,[card(a,"REVIEW")],true,true).unconfirmedAt,null);

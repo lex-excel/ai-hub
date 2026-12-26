@@ -35,8 +35,8 @@ const rays=()=>scene.querySelector('.threads').all().filter(x=>x.cls==='beamEdge
 const pulse=e=>e.all().find(x=>x.cls==='signal')
 // two independently confirmed task-linked Dot streams, one orb
 const dock=new Element('div','coreDotDock',{x:585,y:70,width:110,height:40}); dock.dataset.dotStreams='T-0001,T-0003';dock.dataset.dotStreamEpochs='T-0001:10,T-0003:20';scene.append(dock);scene.dataset.dotObservation='active';scene.dataset.dotProof='10:active,20:active';
-a.node.dataset.state='unobserved';a.node.dataset.dotTask='yes';a.node.dataset.dotPlans='P-0001';a.node.dataset.plans='P-0001,P-0002';
-const c=mk('T-0003','unobserved',1000,350,'P-0001,P-0002');c.node.dataset.dotTask='yes';c.node.dataset.dotPlans='P-0002';
+a.node.dataset.state='active';a.node.dataset.dotTask='yes';a.node.dataset.dotPlans='P-0001';a.node.dataset.plans='P-0001,P-0002';
+const c=mk('T-0003','active',1000,350,'P-0001,P-0002');c.node.dataset.dotTask='yes';c.node.dataset.dotPlans='P-0002';
 const addPlan=(group,id,x,y)=>{const p=new Element('button','mapPlan',{x,y,width:120,height:55});p.dataset.plan=id;p.dataset.state='wait';p.dataset.dotPlan='yes';group.prepend(p);return p}
 addPlan(a.group,'P-0001',330,190);addPlan(c.group,'P-0002',820,350);tick();
 let dr=()=>rays().filter(e=>e.attrs['data-dot-edge']==='yes');let lit=()=>rays().filter(e=>pulse(e).style.display==='');
@@ -45,6 +45,8 @@ const first=dr()[0],second=dr()[1];mutation();assert.deepEqual(dr(),[first,secon
 // Same task and edge key, but an actual new public attempt must extinguish and replay only its beam.
 dock.dataset.dotStreamEpochs='T-0001:11,T-0003:20';scene.dataset.dotProof='10:terminal,11:active,20:active';mutation();
 assert.deepEqual(dr(),[first,second]);assert.equal(first.attrs['data-enter'],'yes');assert.equal(first.attrs['data-dot-cycle'],'alt');assert.equal(second.attrs['data-enter'],undefined);mutation();assert.equal(first.attrs['data-dot-cycle'],'alt');
+assert.equal(a.node.dataset.dotStage,'waiting');assert.equal(c.node.dataset.dotStage,undefined);assert.equal(b.node.dataset.dotStage,undefined);
+now+=1500;mutation();assert.equal(a.node.dataset.dotStage,undefined);
 
 dock.dataset.dotStreams='T-0003';dock.dataset.dotStreamEpochs='T-0003:20';scene.dataset.dotProof='11:terminal,20:active';delete a.node.dataset.dotTask;delete a.node.dataset.dotPlans;mutation();assert.deepEqual(dr(),[first,second]);assert.equal(first.attrs['data-leave'],'yes');assert.equal(pulse(first).style.display,'none');assert.equal(pulse(second).style.display,'');
 // Loss of this precise terminator clears the ghost even while unrelated history remains.
@@ -70,3 +72,13 @@ console.log('PASS real core pulse with partial task snapshot, all task/plan puls
 // Reduced motion leaves static paths, no enter/leave animations.
 reduced=true;listeners.get('media:change')();tick();assert(!rays().some(e=>e.attrs['data-enter']||e.attrs['data-leave']));
 console.log('PASS real SVG renderer: two distinct incoming paths, exact scoped plan branches, waiting dim, stable identity, one terminal leaves other, unknown removes, reduced motion');
+
+// Genuine standalone personal work is visible but does not feed coordinator/task rays.
+scene.dataset.dotObservation='active';
+scene.dataset.dotProof='40:active';
+dock.dataset.dotStreams='';
+dock.dataset.dotStreamEpochs='';
+dock.dataset.dotIndependent='yes';
+scene.append(dock);mutation();
+assert.equal(dr().length,0);
+console.log('PASS independent Dot has no false incoming coordinator ray');

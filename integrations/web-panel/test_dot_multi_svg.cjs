@@ -35,8 +35,8 @@ const rays=()=>scene.querySelector('.threads').all().filter(x=>x.cls==='beamEdge
 const pulse=e=>e.all().find(x=>x.cls==='signal')
 // two independently confirmed task-linked Dot streams, one orb
 const dock=new Element('div','coreDotDock',{x:585,y:70,width:110,height:40}); dock.dataset.dotStreams='T-0001,T-0003';dock.dataset.dotStreamEpochs='T-0001:10,T-0003:20';scene.append(dock);scene.dataset.dotObservation='active';scene.dataset.dotProof='10:active,20:active';
-a.node.dataset.state='unobserved';a.node.dataset.dotTask='yes';a.node.dataset.dotPlans='P-0001';a.node.dataset.plans='P-0001,P-0002';
-const c=mk('T-0003','unobserved',1000,350,'P-0001,P-0002');c.node.dataset.dotTask='yes';c.node.dataset.dotPlans='P-0002';
+a.node.dataset.state='active';a.node.dataset.dotTask='yes';a.node.dataset.dotPlans='P-0001';a.node.dataset.plans='P-0001,P-0002';
+const c=mk('T-0003','active',1000,350,'P-0001,P-0002');c.node.dataset.dotTask='yes';c.node.dataset.dotPlans='P-0002';
 const addPlan=(group,id,x,y)=>{const p=new Element('button','mapPlan',{x,y,width:120,height:55});p.dataset.plan=id;p.dataset.state='wait';p.dataset.dotPlan='yes';group.prepend(p);return p}
 addPlan(a.group,'P-0001',330,190);addPlan(c.group,'P-0002',820,350);tick();
 let dr=()=>rays().filter(e=>e.attrs['data-dot-edge']==='yes');let lit=()=>rays().filter(e=>pulse(e).style.display==='');
