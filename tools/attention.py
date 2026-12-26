@@ -27,6 +27,7 @@ sys.path.insert(0, str(HUB / "tools"))
 import hubio  # noqa: E402
 
 TASKS_DIR = HUB / "tasks"
+PLANS_DIR = HUB / "plans"
 ECONOMY_FILE = HUB / "storage" / "economy.json"
 ROUTES_FILE = HUB / "config" / "routes.yaml"
 
@@ -196,13 +197,14 @@ def _money_items(economy_file: Path, routes_file: Path, now: datetime) -> list[d
     return items
 
 
-def collect(*, tasks_dir: Path = TASKS_DIR, economy_file: Path = ECONOMY_FILE,
+def collect(*, tasks_dir: Path = TASKS_DIR, plans_dir: Path | None = None, economy_file: Path = ECONOMY_FILE,
             routes_file: Path = ROUTES_FILE, stale_hours: float = 24.0,
             include_all: bool = False, dashboard: bool = False, now: datetime | None = None) -> list[dict]:
     """Собрать и отсортировать очередь. Ничего не пишет."""
     now = now or datetime.now()
     items: list[dict] = []
     details = {}
+    task_status = {}
     for path in _card_files(tasks_dir):
         try:
             meta, body = hubio.read_card(path)
@@ -215,6 +217,8 @@ def collect(*, tasks_dir: Path = TASKS_DIR, economy_file: Path = ECONOMY_FILE,
         title = str(meta.get("title") or path.stem)
         age = _age_days(mtime, now)
         base = STATUS_RANK.get(status, 0)
+        event_wait = status == "RUNNING" and bool(meta.get("wait_reason"))
+        task_status[task_id] = "WAITING_EVENT" if event_wait else status
 
         if dashboard and meta.get("level") in ("L0", "L1"):
             def summary(name):
@@ -229,6 +233,20 @@ def collect(*, tasks_dir: Path = TASKS_DIR, economy_file: Path = ECONOMY_FILE,
             notes = re.findall(r"(?im)^- [^\n]*?следующий шаг\s*:\s*([^\r\n]+)", history)
             if notes and status in ("RUNNING", "BLOCKED"):
                 details[task_id]["recommendation"] = notes[-1].split(" · Готово:", 1)[0][:240]
+        if event_wait:
+            # A declared event wait is not a hung executor. Alert only when its explicit local deadline arrives.
+            due = meta.get("wait_due") or ""
+            try:
+                due_at = datetime.strptime(due, "%Y-%m-%d %H:%M") if due else None
+            except ValueError:
+                due_at = None
+            if due_at is not None and due_at <= now:
+                items.append({"id": task_id, "kind": "wait_due", "title": title, "status": status,
+                              "priority": priority, "wait_due": due, "reason": f"срок ожидания события истёк: {due}",
+                              "recommendation": "проверить наступление события; продолжить только после подтверждения",
+                              "action": f"python tools/hub.py task context {task_id}",
+                              "age_days": round(age, 1), "score": 75 + PRIORITY_RANK.get(priority, 20)})
+            continue
         rule = STATUS_RULES.get(status)
         if dashboard and status == "RUNNING" and age * 24 < stale_hours:
             rule = ("running", "в работе", "открыть контекст и последний шаг",
@@ -277,7 +295,7 @@ def collect(*, tasks_dir: Path = TASKS_DIR, economy_file: Path = ECONOMY_FILE,
                 "priority": priority,
                 "reason": "согласована, но не запущена",
                 "recommendation": "запустить или снять с очереди",
-                "action": f"python tools/hub.py task start {task_id}",
+                "action": f"python tools/hub.py task context {task_id}",
                 "age_days": round(age, 1),
                 "score": base + PRIORITY_RANK.get(priority, 20),
             })
@@ -285,6 +303,31 @@ def collect(*, tasks_dir: Path = TASKS_DIR, economy_file: Path = ECONOMY_FILE,
     if dashboard:
         for item in items:
             item.update(details.get(item["id"], {}))
+    # Pult already has a canonical dedicated owner-plans section. Only the standalone
+    # attention CLI needs the plan rows, so dashboard task limits and counters are unchanged.
+    if not dashboard:
+        plan_root = Path(plans_dir) if plans_dir is not None else Path(tasks_dir).parent / "plans"
+        if plan_root.is_dir():
+            from balances import open_plans
+            report = open_plans(plan_root, limit=len(list(plan_root.glob("P-*.md"))), task_status=task_status)
+            task_ids = {item["id"] for item in items}
+            for plan in report.get("items", []):
+                if (plan.get("status") not in ("DRAFT", "ACTIVE", "PAUSED") or
+                        (plan.get("waiting") or {}).get("on") != "owner"):
+                    continue
+                work = plan.get("work") or {}
+                if work.get("state") == "review" and set(work.get("review") or []) <= task_ids:
+                    continue  # already shown via its actual review tasks
+                if plan.get("status") == "PAUSED":
+                    continue  # deliberate deferral is not an urgent decision
+                pid = plan.get("id") or ""
+                if not re.fullmatch(r"P-\d{4,}", pid):
+                    continue
+                items.append({"id": pid, "kind": "plan_approval", "title": plan.get("title") or pid,
+                              "status": plan["status"], "priority": "normal", "project": plan.get("project") or "general",
+                              "reason": "план ожидает решения владельца",
+                              "recommendation": "открыть план: согласовать, отложить или отказаться",
+                              "action": f"python tools/hub.py plan show {pid}", "age_days": 0.0, "score": 55})
     items.extend(_money_items(economy_file, routes_file, now))
     items.sort(key=lambda item: (-item["score"], item["id"]))
     return items

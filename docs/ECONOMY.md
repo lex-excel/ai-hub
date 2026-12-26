@@ -37,9 +37,7 @@
 предупреждением `rates-fallback`. Подписка Codex уже оплачена и в этот лимит не
 входит: она показывается отдельной строкой.
 
-Журнал `storage/budget.json` (резервы `budget.py reserve/settle`) остаётся для
-предварительной проверки в `tools/budget.py check`; на цифры панели он больше не
-влияет — там фактический расход из журналов сессий.
+Журнал `storage/budget.json` хранит резервы и сверку расходов. `budget.py status` показывает только суммы этого журнала, а не весь API-расход; `budget.py check`, CLI reserve и делегирование используют общий допуск: фактический расход недели + отдельно учтённый расход + неподтверждённые резервы. Панель `control.budget` отображает эту формулу, если снимок расходов свеж и полный; неизвестные цены или устаревший снимок блокируют платный допуск. Нельзя удалять reserve/settle: они защищают от повторного расхода и параллельных запусков.
 
 ## Как считается в рублях
 
@@ -129,8 +127,7 @@ python tools/dispatch.py economy        # то же из координатор�
 python tools/budget.py check --amount 40
 ```
 
-`tools/rates.py` запускают `scripts/panel-balances.vbs` и
-`scripts/start-home-assistant.ps1` перед `tools/economy.py`. Сам `economy.py`
+`tools/rates.py` запускает `scripts/panel-balances.vbs` перед `tools/economy.py`. Сам `economy.py`
 сеть не трогает: читает готовый `storage/rates-daily.json`. Без сети панель
 работает на последнем кэше, а `rates.py` возвращает 0, чтобы не ломать сборку.
 

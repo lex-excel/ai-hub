@@ -107,6 +107,39 @@ class CollectTests(unittest.TestCase):
         ids = [item["id"] for item in self.collect(include_all=True)]
         self.assertEqual(ids, ["T-0020"])
 
+    def test_event_wait_not_stale_until_explicit_due(self):
+        for ident, due in (("T-0030", "2026-12-12 09:00"), ("T-0031", ""), ("T-0032", "2026-12-11 11:30")):
+            path = write_card(self.dir, ident, "RUNNING")
+            text = path.read_text(encoding="utf-8").replace("status:", f"wait_reason: ночная проверка\nwait_due: {due}\nstatus:")
+            path.write_text(text, encoding="utf-8")
+            old=(self.now-timedelta(days=2)).timestamp()
+            os.utime(path,(old,old))
+        for dashboard in (False,True):
+            rows=self.collect(dashboard=dashboard)
+            self.assertEqual([(r["id"],r["kind"]) for r in rows],[("T-0032","wait_due")])
+            self.assertIn("срок ожидания",rows[0]["reason"])
+
+    def test_plan_attention_matches_pult_without_paused_or_review_duplicates(self):
+        plans=self.dir/"plans";plans.mkdir()
+        def plan(id,status,body="",tasks=""):
+            (plans/f"{id}-demo.md").write_text(f"---\nid: {id}\nstatus: {status}\ntasks: {tasks}\nlevel: L1\nproject: demo\n---\n{body}",encoding="utf-8")
+        plan("P-0001","DRAFT")
+        plan("P-0002","PAUSED","## Нужно от владельца\nЯнварь")
+        plan("P-0003","CANCELLED","## Нужно от владельца\nСтарый текст")
+        plan("P-0004","ACTIVE","## Нужно от владельца\nРешить")
+        write_card(self.dir,"T-0033","REVIEW")
+        plan("P-0005","DRAFT",tasks="T-0033")
+        write_card(self.dir,"T-0034","RUNNING")
+        plan("P-0006","DRAFT","## Нужно от владельца\nСтарое",tasks="T-0034")
+        items=self.collect(plans_dir=plans)
+        self.assertEqual({i["id"] for i in items},{"T-0033","P-0001","P-0004"})
+        self.assertTrue(all(i["action"].startswith("python tools/hub.py plan show") for i in items if i["kind"]=="plan_approval"))
+        self.assertFalse(any(i["kind"]=="plan_approval" for i in self.collect(plans_dir=plans,dashboard=True)))
+
+    def test_queued_action_can_open_without_approval_reference(self):
+        write_card(self.dir,"T-0035","QUEUED","high")
+        self.assertEqual(self.collect(include_all=True)[0]["action"],"python tools/hub.py task context T-0035")
+
     def test_subscription_due_is_not_duplicated(self):
         economy = self.dir / "economy.json"
         economy.write_text(json.dumps({"warnings": [

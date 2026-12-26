@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const s=fs.readFileSync('coordination.js','utf8'); const code=s.slice(s.indexOf('export function pollVisible'),s.indexOf('function useRoleData(){')).replace('export function','function');
+const s=fs.readFileSync('coordination.js','utf8'); const code=s.slice(s.indexOf('export function pollVisible'),s.indexOf('function useRoleData(')).replace('export function','function');
 const pollVisible=vm.runInNewContext(code+';pollVisible',{AbortController});
 let t=0,id=0,pending=new Map(),listeners=new Set(),starts=[],values=[],lost=0,active=0,max=0;const doc={hidden:false,addEventListener:(n,f)=>listeners.add(f),removeEventListener:(n,f)=>listeners.delete(f)};
 const later=(cb,ms)=>{const key=++id;pending.set(key,{at:t+ms,cb});return key},cancel=k=>pending.delete(k);

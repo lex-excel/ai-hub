@@ -50,6 +50,7 @@ __export(coordination_exports, {
   dotObservationState: () => dotObservationState,
   eligibleRolePlanIds: () => eligibleRolePlanIds,
   flipVector: () => flipVector,
+  lastConfirmedDotTasks: () => lastConfirmedDotTasks,
   mapTaskState: () => mapTaskState,
   nestedRoleExecutions: () => nestedRoleExecutions,
   partitionPlanCards: () => partitionPlanCards,
@@ -201,7 +202,7 @@ var points = Array.from({ length: 100 }, (_, i) => {
   return [150 + Math.cos(angle) * radius * 97, 134 + Math.sin(angle) * radius * 81];
 });
 var edges = points.flatMap(([x, y], i) => points.slice(i + 1).flatMap(([a, b], j) => Math.hypot(x - a, y - b) < (i < 22 && j + i < 33 ? 44 : 20) ? ["M" + x.toFixed(1) + " " + y.toFixed(1) + "L" + a.toFixed(1) + " " + b.toFixed(1)] : []));
-var Core = React.memo(function Core2({ large, roleNodesJson = "[]", dotJson = "null", dotState = "unknown", dotEpoch = null, dotProofJson = "null", dotUnconfirmedAt = null, openCard, energized = false }) {
+var Core = React.memo(function Core2({ large, roleNodesJson = "[]", dotJson = "null", dotState = "unknown", dotEpoch = null, dotProofJson = "null", dotUnconfirmedAt = null, dotUnconfirmedTasks = 0, openCard, energized = false }) {
   const dot = JSON.parse(dotJson);
   const dotSlot = React.useRef(null);
   const unconfirmed = !dot && Number.isFinite(dotUnconfirmedAt);
@@ -210,7 +211,7 @@ var Core = React.memo(function Core2({ large, roleNodesJson = "[]", dotJson = "n
   return h(
     "div",
     { className: "ahpc-core" + (large ? " ahpc-core-large" : "") + (dot ? " ahpc-core-dot" : "") + (energized || dot && !dotIndependent ? " ahpc-core-energized" : "") },
-    h("div", { className: "coreDotSlot", ref: dotSlot, key: "dot-slot", "data-live": dot ? "yes" : "no", "data-unconfirmed": unconfirmed ? "yes" : void 0, "data-dot-epoch": dot ? dotEpoch : void 0 }, dot && h(DotCoordinatorNode, { ...dot, openCard, key: "dot" }), unconfirmed && h("div", { className: "dotUnconfirmed", title: "\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435: " + clock(dotUnconfirmedAt) }, h("span", { className: "dotUnconfirmedArt", "aria-hidden": true }, h(DotNeuralArt)), h("strong", null, "Dot"), h("span", null, "\u041D\u0435\u0442 \u0441\u0432\u0435\u0436\u0435\u0433\u043E \u0441\u0438\u0433\u043D\u0430\u043B\u0430"))),
+    h("div", { className: "coreDotSlot", ref: dotSlot, key: "dot-slot", "data-live": dot ? "yes" : "no", "data-unconfirmed": unconfirmed ? "yes" : void 0, "data-dot-epoch": dot ? dotEpoch : void 0 }, dot && h(DotCoordinatorNode, { ...dot, openCard, key: "dot" }), unconfirmed && h("div", { className: "dotUnconfirmed", "data-last-dot-tasks": dotUnconfirmedTasks || void 0, title: (dotUnconfirmedTasks ? "\u041A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u0432 \u0440\u0430\u0431\u043E\u0442\u0435, \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435: " : "\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435: ") + clock(dotUnconfirmedAt) }, h("span", { className: "dotUnconfirmedArt", "aria-hidden": true }, h(DotNeuralArt)), h("strong", null, "Dot"), h("span", null, dotUnconfirmedTasks ? "\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0438\u0441\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u044C \xB7 \u0432 \u0440\u0430\u0431\u043E\u0442\u0435" : "\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0441\u0438\u0433\u043D\u0430\u043B"), h("span", null, clock(dotUnconfirmedAt)))),
     h(
       "svg",
       { key: "plasma", viewBox: "0 0 300 268", "aria-hidden": "true", focusable: "false" },
@@ -275,14 +276,18 @@ function buildMapModel(snapshot, graph) {
     working.push(b);
   }
   const groups = new Map(activePlans.map((p) => [p.id, { id: p.id, plan: p, children: [] }]));
-  const planInfo = /* @__PURE__ */ new Map();
+  const planInfo = /* @__PURE__ */ new Map(), relatedByPlan = /* @__PURE__ */ new Map();
   for (const b of working) {
+    for (const pid of b.activePlanIds) {
+      if (!relatedByPlan.has(pid)) relatedByPlan.set(pid, []);
+      relatedByPlan.get(pid).push(b);
+    }
     const id = b.activePlanIds[0] || b.taskId;
     if (!groups.has(id)) groups.set(id, { id, children: [] });
     groups.get(id).children.push(b);
   }
   for (const p of activePlans) {
-    const related = working.filter((b) => b.activePlanIds.includes(p.id));
+    const related = relatedByPlan.get(p.id) || [];
     const live = related.some((b) => b.agentRuns.length);
     const explicit = p.status === "ACTIVE" && p.wait?.kind === "event" && Boolean(p.wait.reason);
     const state = !graph.tasksFresh ? "snapshot" : explicit ? "event-wait" : live ? "active" : "wait";
@@ -705,7 +710,7 @@ function pollVisible(read, onValue, onLost, { interval = 2500, timeout = 4500, d
     doc.removeEventListener("visibilitychange", visibility);
   };
 }
-function useRoleData() {
+function useRoleData(ownClock = true) {
   const [signal, set] = React.useState({ data: null, status: "loading" }), [tick, time] = React.useState(Date.now);
   React.useEffect(() => {
     const stop = pollVisible(async (signal2) => {
@@ -721,14 +726,14 @@ function useRoleData() {
       set((previous) => ({ data: previous.data?.map((r) => ({ ...r, lost: true })) || null, status: "unavailable" }));
       time(Date.now());
     }, { timeout: 7e3 });
-    const clock2 = setInterval(() => {
+    const clock2 = ownClock ? setInterval(() => {
       if (!document.hidden) time(Date.now());
-    }, 1e3);
+    }, 1e3) : null;
     return () => {
       stop();
-      clearInterval(clock2);
+      if (clock2 !== null) clearInterval(clock2);
     };
-  }, []);
+  }, [ownClock]);
   return { ...signal, tick };
 }
 var EXEC_CLIENTS = /* @__PURE__ */ new Set(["dot", "codex", "deepseek", "claude", "opencode", "local", "other"]);
@@ -909,20 +914,34 @@ function resolveDotObservation(data, now, working, tasksFresh, motionReady, know
   if (observation.state !== "active") roles.dot = null;
   else if (roles.dot) roles.dot.linkageUnavailable = !motionReady || roles.dot.links.every((link) => link.taskId && !link.target);
   if (observation.state === "active" && !roles.dot) observation.state = "unknown";
-  const staleNotice = staleDotNotice(data, now, working, motionReady);
-  const pending = observation.state === "expired" ? dotAttemptRows(data, now).filter((r) => roleState(r, now) === "\u0421\u0438\u0433\u043D\u0430\u043B \u0443\u0441\u0442\u0430\u0440\u0435\u043B" && now - r.heartbeat < 864e5 && (!r.task_id && !r.plan_id || staleNotice && working.some((b) => b.taskId === r.task_id && b.task?.status === "RUNNING" && !eventWait(b.task) && (!r.plan_id || b.activePlanIds?.includes(r.plan_id))))) : [];
-  return { roles, observation, staleNotice, unconfirmedAt: pending.length ? Math.max(...pending.map((r) => r.heartbeat)) : null };
+  const lastDotTasks = lastConfirmedDotTasks(data, now, working, motionReady);
+  const staleNotice = lastDotTasks.size ? { count: lastDotTasks.size, at: Math.max(...lastDotTasks.values()) } : null;
+  const standalone = observation.state === "expired" ? dotAttemptRows(data, now).filter((r) => !r.task_id && !r.plan_id && roleState(r, now) === "\u0421\u0438\u0433\u043D\u0430\u043B \u0443\u0441\u0442\u0430\u0440\u0435\u043B" && now - r.heartbeat < 864e5) : [];
+  const unconfirmedAt = !roles.dot ? staleNotice?.at ?? (standalone.length ? Math.max(...standalone.map((r) => r.heartbeat)) : null) : null;
+  return { roles, observation, staleNotice, unconfirmedAt, lastDotTasks };
 }
-function staleDotNotice(data, now, working, complete) {
-  if (!complete || !Array.isArray(data)) return null;
+function lastConfirmedDotTasks(data, now, working, complete) {
+  const result = /* @__PURE__ */ new Map();
+  if (!complete || !Array.isArray(data)) return result;
   const parent = data.filter((r) => r?.role === "dot-work");
-  if (parent.length !== 1 || parent[0].lost) return null;
+  if (parent.length !== 1 || parent[0].lost) return result;
   const row = parent[0];
   const attempts = Object.hasOwn(row, "dot_status") ? dotAttemptRows(data, now) : row.source === "coordinator-report" ? [row] : [];
-  const freshTasks = new Set(attempts.filter((x) => roleState(x, now) === "\u0420\u0430\u0431\u043E\u0442\u0430\u0435\u0442").map((x) => x.task_id));
-  const stale = attempts.filter((x) => x.task_id && !freshTasks.has(x.task_id) && roleState(x, now) === "\u0421\u0438\u0433\u043D\u0430\u043B \u0443\u0441\u0442\u0430\u0440\u0435\u043B" && working.some((b) => b.taskId === x.task_id && b.task?.path && b.task.status === "RUNNING" && !eventWait(b.task) && (!x.plan_id || b.activePlanIds?.includes(x.plan_id))));
-  if (!stale.length) return null;
-  return { count: new Set(stale.map((x) => x.task_id)).size, at: Math.max(...stale.map((x) => x.heartbeat)) };
+  const latest = /* @__PURE__ */ new Map();
+  for (const r of attempts) {
+    if (!r.task_id) continue;
+    const prev = latest.get(r.task_id);
+    if (!prev || r.heartbeat > prev.heartbeat || r.heartbeat === prev.heartbeat && ["done", "error"].includes(r.phase)) latest.set(r.task_id, r);
+  }
+  for (const [taskId, r] of latest) {
+    if (roleState(r, now) !== "\u0421\u0438\u0433\u043D\u0430\u043B \u0443\u0441\u0442\u0430\u0440\u0435\u043B" || now - r.heartbeat >= 864e5) continue;
+    if (working.some((b) => b.taskId === taskId && b.task?.path && b.task.status === "RUNNING" && !eventWait(b.task) && (!r.plan_id || b.activePlanIds?.includes(r.plan_id)))) result.set(taskId, r.heartbeat);
+  }
+  return result;
+}
+function staleDotNotice(data, now, working, complete) {
+  const map = lastConfirmedDotTasks(data, now, working, complete);
+  return map.size ? { count: map.size, at: Math.max(...map.values()) } : null;
 }
 function dotObservationState(data, now, complete) {
   if (!complete || !Array.isArray(data)) return { state: "unknown", epoch: null };
@@ -1190,7 +1209,7 @@ function TaskRoleNodes({ rows = [], openCard }) {
 function Coordination({ tasks, tasksLoading = false, openCard, readObservation }) {
   const [observation, setObservation] = React.useState(null);
   const [now, setNow] = React.useState(Date.now);
-  const { data: roleData, tick: roleTick, status: roleStatus } = useRoleData();
+  const { data: roleData, tick: roleTick, status: roleStatus } = useRoleData(false);
   React.useEffect(() => {
     const stop = pollVisible(readObservation, (value) => {
       setObservation((previous) => value?.status === "ok" ? value : { ...previous, status: "unavailable" });
@@ -1208,10 +1227,10 @@ function Coordination({ tasks, tasksLoading = false, openCard, readObservation }
     };
   }, [readObservation]);
   const graph = React.useMemo(() => buildCoordination(tasks, observation, now), [tasks, observation, now]);
-  const { working, owner, activePlans, ownerPlans, planInfo, groups, sourceFresh, tasksFresh } = buildMapModel(tasks, graph);
-  const roleNow = Math.max(roleTick, Date.now()), motionReady = tasksFresh && completeMotionSnapshot(tasks);
+  const { working, owner, activePlans, ownerPlans, planInfo, groups, sourceFresh, tasksFresh } = React.useMemo(() => buildMapModel(tasks, graph), [tasks, graph]);
+  const roleNow = Math.max(now, roleTick, Date.now()), motionReady = tasksFresh && completeMotionSnapshot(tasks);
   const knownTasks = [...items(tasks?.tasks?.items), ...items(tasks?.open_tasks?.items)];
-  const { roles, observation: dotObservation, staleNotice, unconfirmedAt } = resolveDotObservation(roleData, roleNow, working, tasksFresh, motionReady, knownTasks);
+  const { roles, observation: dotObservation, staleNotice, unconfirmedAt, lastDotTasks } = resolveDotObservation(roleData, roleNow, working, tasksFresh, motionReady, knownTasks);
   const dotEpochRegistry = React.useRef({ ids: /* @__PURE__ */ new Map(), next: 0 });
   const dotProjection = projectDotEpochs(dotEpochRegistry.current, roles.dot, dotObservation.proof);
   if (roles.dot && dotProjection.streams !== void 0) roles.dot.streamEpochs = dotProjection.streams;
@@ -1219,6 +1238,7 @@ function Coordination({ tasks, tasksLoading = false, openCard, readObservation }
   const dotJson = JSON.stringify(roles.dot);
   const rolePlansByTask = new Map(working.map((b) => [b.taskId, eligibleRolePlanIds(b, roles.byTask.get(b.taskId) || [], activePlans)]));
   const dotPlansByTask = new Map(working.map((b) => [b.taskId, eligibleRolePlanIds(b, (roles.dot?.links || []).filter((x) => x.target?.id === b.taskId), activePlans)]));
+  const liveDotPlans = new Set([...dotPlansByTask.values()].flat()), liveRolePlans = new Set([...rolePlansByTask.values()].flat());
   const sides = [[], []], sizes = [0, 0];
   for (const g of groups) {
     const i = sizes[0] <= sizes[1] ? 0 : 1;
@@ -1227,8 +1247,8 @@ function Coordination({ tasks, tasksLoading = false, openCard, readObservation }
   }
   const plan = (p) => {
     const info = planInfo.get(p.id);
-    const dotPlan = [...dotPlansByTask.values()].some((ids) => ids.includes(p.id));
-    const rolePlan = [...rolePlansByTask.values()].some((ids) => ids.includes(p.id));
+    const dotPlan = liveDotPlans.has(p.id);
+    const rolePlan = liveRolePlans.has(p.id);
     const livePlan = !!(dotPlan || rolePlan) && info?.state === "wait";
     return h(
       "button",
@@ -1258,11 +1278,12 @@ function Coordination({ tasks, tasksLoading = false, openCard, readObservation }
     const activeRuns = [...b.agentRuns, ...b.faded];
     const linkedRoles = roles.byTask.get(b.taskId) || [];
     const dotTask = roles.dot?.links.some((x) => x.target?.id === b.taskId);
+    const lastDot = lastDotTasks.get(b.taskId);
     const state = mapTaskState(b, graph, Boolean(linkedRoles.length || dotTask));
-    const notes = state === "snapshot" ? "\u0421\u043D\u0438\u043C\u043E\u043A \u0443\u0441\u0442\u0430\u0440\u0435\u043B" : state === "wait" ? "\u25F7 \u0412 \u043E\u0436\u0438\u0434\u0430\u043D\u0438\u0438 \xB7 " + [w.reason, w.trigger, w.until].filter(Boolean).join(" \xB7 ") : state === "queued" ? "\u0412 \u043E\u0447\u0435\u0440\u0435\u0434\u0438" : state === "planning" ? "\u041F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u0442\u0441\u044F" : state === "blocked" ? "\u0417\u0430\u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u043D\u0430" : dotTask ? "Dot \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u043D\u0430\u0434 \u0437\u0430\u0434\u0430\u0447\u0435\u0439" : state === "unknown" ? "\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u0441\u043E\u0431\u044B\u0442\u0438\u0439 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" : activeRuns.length || linkedRoles.length ? null : b.runs.length ? BRANCH_LABEL[b.runs[0].status] || "\u041D\u0435\u0442 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043D\u043D\u043E\u0439 \u0440\u0430\u0431\u043E\u0442\u044B" : "\u0417\u0430\u043F\u0443\u0441\u043A \u043D\u0435 \u043D\u0430\u0431\u043B\u044E\u0434\u0430\u0435\u0442\u0441\u044F";
+    const notes = state === "snapshot" ? "\u0421\u043D\u0438\u043C\u043E\u043A \u0443\u0441\u0442\u0430\u0440\u0435\u043B" : state === "wait" ? "\u25F7 \u0412 \u043E\u0436\u0438\u0434\u0430\u043D\u0438\u0438 \xB7 " + [w.reason, w.trigger, w.until].filter(Boolean).join(" \xB7 ") : state === "queued" ? "\u0412 \u043E\u0447\u0435\u0440\u0435\u0434\u0438" : state === "planning" ? "\u041F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u0442\u0441\u044F" : state === "blocked" ? "\u0417\u0430\u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u043D\u0430" : dotTask ? "Dot \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u043D\u0430\u0434 \u0437\u0430\u0434\u0430\u0447\u0435\u0439" : state === "unknown" ? "\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u0441\u043E\u0431\u044B\u0442\u0438\u0439 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" : activeRuns.length || linkedRoles.length ? null : lastDot ? "\u0412 \u0440\u0430\u0431\u043E\u0442\u0435 \xB7 Dot, \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435 " + clock(lastDot) : b.runs.length ? BRANCH_LABEL[b.runs[0].status] || "\u041D\u0435\u0442 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0451\u043D\u043D\u043E\u0439 \u0440\u0430\u0431\u043E\u0442\u044B" : "\u0417\u0430\u043F\u0443\u0441\u043A \u043D\u0435 \u043D\u0430\u0431\u043B\u044E\u0434\u0430\u0435\u0442\u0441\u044F";
     return h(
       "div",
-      { key: b.taskId, className: "mapNode", "data-id": b.taskId, "data-state": state, "data-dot-task": dotTask ? "yes" : void 0, "data-provider-active": b.agentRuns.length ? "yes" : void 0, "data-dot-plans": (dotPlansByTask.get(b.taskId) || []).join(","), "data-role-task": linkedRoles.length ? "yes" : void 0, "data-role-plans": (rolePlansByTask.get(b.taskId) || []).join(","), "data-depth": b.agentRuns.length || linkedRoles.length || dotTask ? "near" : ["wait", "queued", "planning"].includes(state) ? "far" : "neutral", "data-plans": b.activePlanIds.join(",") },
+      { key: b.taskId, className: "mapNode", "data-id": b.taskId, "data-state": state, "data-dot-task": dotTask ? "yes" : void 0, "data-dot-last": !dotTask && lastDot ? "yes" : void 0, "data-provider-active": b.agentRuns.length ? "yes" : void 0, "data-dot-plans": (dotPlansByTask.get(b.taskId) || []).join(","), "data-role-task": linkedRoles.length ? "yes" : void 0, "data-role-plans": (rolePlansByTask.get(b.taskId) || []).join(","), "data-depth": b.agentRuns.length || linkedRoles.length || dotTask ? "near" : ["wait", "queued", "planning"].includes(state) ? "far" : "neutral", "data-plans": b.activePlanIds.join(",") },
       h(
         "button",
         { className: "ahpc-branch", disabled: !t.path, "data-status": state, onClick: () => openCard(t) },
@@ -1330,7 +1351,7 @@ function Coordination({ tasks, tasksLoading = false, openCard, readObservation }
       "div",
       { className: "mapViewport" },
       ownerBar,
-      h("div", { className: "ahpc-scene mapScene" + (!sizes[1] ? " mono" : "") + (any ? "" : " empty"), "data-idle": idle ? "yes" : void 0, "data-motion-ready": motionReady ? "yes" : "no", "data-dot-observation": dotObservation.state, "data-dot-proof": dotProjection.proof }, side(0), h(Core, { large: idle, roleNodesJson: coreRolesJson, dotJson, dotState: dotObservation.state, dotEpoch: dotObservation.epoch, dotProofJson: JSON.stringify(dotObservation.proof || null), dotUnconfirmedAt: unconfirmedAt, openCard, energized: working.some((b) => b.agentRuns.length || roles.byTask.has(b.taskId) || roles.dot?.links.some((x) => x.target?.id === b.taskId)) }), side(1))
+      h("div", { className: "ahpc-scene mapScene" + (!sizes[1] ? " mono" : "") + (any ? "" : " empty"), "data-idle": idle ? "yes" : void 0, "data-motion-ready": motionReady ? "yes" : "no", "data-dot-observation": dotObservation.state, "data-dot-proof": dotProjection.proof }, side(0), h(Core, { large: idle, roleNodesJson: coreRolesJson, dotJson, dotState: dotObservation.state, dotEpoch: dotObservation.epoch, dotProofJson: JSON.stringify(dotObservation.proof || null), dotUnconfirmedAt: unconfirmedAt, dotUnconfirmedTasks: lastDotTasks.size, openCard, energized: working.some((b) => b.agentRuns.length || roles.byTask.has(b.taskId) || roles.dot?.links.some((x) => x.target?.id === b.taskId)) }), side(1))
     ),
     h(
       "div",
@@ -1340,7 +1361,7 @@ function Coordination({ tasks, tasksLoading = false, openCard, readObservation }
       roleStatus === "unavailable" && h("span", null, "\u0421\u0438\u0433\u043D\u0430\u043B\u044B \u0430\u0433\u0435\u043D\u0442\u043E\u0432 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B"),
       tasksFresh && !completePlanSnapshot(tasks) && h("span", null, "\u0412 \u0441\u043D\u0438\u043C\u043A\u0435 \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u044B \u043D\u0435 \u0432\u0441\u0435 \u043F\u043B\u0430\u043D\u044B"),
       observation?.truncated && h("span", null, "\u0427\u0430\u0441\u0442\u044C \u0441\u043E\u0431\u044B\u0442\u0438\u0439 \u043D\u0435 \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u0430"),
-      staleNotice && h("span", null, "Dot \xB7 \u041D\u0435\u0442 \u0441\u0432\u0435\u0436\u0435\u0433\u043E \u0441\u0438\u0433\u043D\u0430\u043B\u0430 \xB7 " + clock(staleNotice.at))
+      staleNotice && roles.dot && h("span", null, "\u0414\u0440\u0443\u0433\u0438\u0435 \u0437\u0430\u0434\u0430\u0447\u0438 Dot \xB7 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435 " + clock(staleNotice.at))
     ),
     h("div", { className: "mapTransitionLayer", ref: ghostRef, "aria-hidden": "true" })
   );
@@ -1442,9 +1463,9 @@ var MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;height
  .coreDotSlot{grid-row:1;grid-column:1;position:relative;justify-self:stretch;display:grid;justify-items:center;align-items:start;height:0;min-width:0;pointer-events:none;z-index:3;transition:height 320ms ease}
  .coreDotSlot[data-live=yes]{height:auto;min-height:178px;padding-bottom:9px}.coreDotSlot.dotReturning{height:178px}
  .coreDotSlot[data-live=yes]{transition:none}
- .coreDotSlot[data-unconfirmed=yes]{height:auto;min-height:122px;padding-bottom:6px;pointer-events:auto}
- .dotUnconfirmed{display:grid;justify-items:center;align-items:center;color:#a9b5c7;font-size:11px;line-height:1.35;gap:2px;pointer-events:auto}
- .dotUnconfirmed strong{font-size:13px}.dotUnconfirmedArt{display:block;width:72px;height:72px;opacity:.42;filter:grayscale(.8)}.dotUnconfirmedArt svg.dotNeuralArt{display:block;width:100%;height:100%}.dotUnconfirmedArt svg *{animation:none!important}.dotUnconfirmedArt .dotFilamentPulse{opacity:0!important}.coreDotSlot[data-unconfirmed=yes] .dotReturnGhost{display:none!important}
+ .coreDotSlot[data-unconfirmed=yes]{height:auto;min-height:178px;padding-bottom:9px;pointer-events:auto}
+ .dotUnconfirmed{display:grid;justify-items:center;align-items:center;color:#ccece9;font-size:11px;line-height:1.3;gap:1px;pointer-events:auto;text-align:center}
+ .dotUnconfirmed strong{grid-row:1;font-size:14px;font-weight:650;letter-spacing:.10em;color:#e8fff8;text-shadow:0 0 9px #83fff18f}.dotUnconfirmed>span:nth-child(3){grid-row:2}.dotUnconfirmed>span:nth-child(4){grid-row:3}.dotUnconfirmedArt{grid-row:4;display:block;width:clamp(90px,10vw,132px);height:clamp(90px,10vw,132px);opacity:1;filter:drop-shadow(0 0 6px #77f3e675)}.dotUnconfirmedArt svg.dotNeuralArt{display:block;width:100%;height:100%}.dotUnconfirmedArt svg *{animation:none!important}.dotUnconfirmedArt .dotFilamentPulse{opacity:0!important}.coreDotSlot[data-unconfirmed=yes] .dotReturnGhost{display:none!important}
  .mapScene[data-dot-observation=unknown] .coreDotSlot{transition:none}
  .coreDotSlot>.coreDotDock{position:relative;z-index:3;pointer-events:auto;max-width:100%}
  .coreDotDock .coreDotOrb{display:grid;justify-items:center;gap:4px;padding:1px 9px 3px;min-width:0;max-width:100%;background:none;border:0;box-shadow:none;text-align:center;pointer-events:auto}
@@ -1471,7 +1492,7 @@ var MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;height
  @keyframes dot-core-intent{0%,100%{transform:scale(.93);opacity:.85}44%{transform:scale(1.13);opacity:1}63%{transform:scale(1.02);opacity:.95}}
  .map-motion-paused .dotNeuralArt *{animation-play-state:paused!important}
  @media(prefers-reduced-motion:reduce){.dotNeuralArt *{animation:none!important}.dotFilamentPulse{stroke-dashoffset:37;opacity:.7}}
- @media(max-width:680px){.coreDotSlot[data-live=yes]{min-height:142px}.coreDotSlot.dotReturning{height:142px}.coreDotDock .dotLivingSphere{--dot-size:92px}}
+ @media(max-width:680px){.coreDotSlot[data-live=yes],.coreDotSlot[data-unconfirmed=yes]{min-height:142px}.coreDotSlot.dotReturning{height:142px}.coreDotDock .dotLivingSphere{--dot-size:92px}.dotUnconfirmedArt{width:92px;height:92px}}
  .coreDotDock button:focus-visible{outline:2px solid #93f0cd;outline-offset:2px}
  .mapped .ahpc-core>svg,.mapped .ahpc-core>canvas{grid-row:2;grid-column:1;position:relative;z-index:1}
  .mapped .ahpc-core>.ahpc-core-label{grid-row:3;grid-column:1}
@@ -1518,7 +1539,7 @@ var MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;height
 .ahpc.mapped{position:relative}
 .mapTransitionLayer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
  .ahpc.mapped{--card-neural-lattice:url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2080%22%20preserveAspectRatio%3D%22none%22%3E%3Cdefs%3E%3CradialGradient%20id%3D%22a%22%3E%3Cstop%20stop-color%3D%22%23fff%22%2F%3E%3Cstop%20offset%3D%22.3%22%20stop-color%3D%22%23a8fff7%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2373c8fd%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%22127.1%22%20cy%3D%2254.3%22%20r%3D%225.7%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%22127.1%22%20cy%3D%2254.3%22%20r%3D%221.7%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.84%22%2F%3E%3Ccircle%20cx%3D%22107.9%22%20cy%3D%2251.8%22%20r%3D%221.1%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.92%22%2F%3E%3Ccircle%20cx%3D%22106.6%22%20cy%3D%2239.5%22%20r%3D%220.8%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.79%22%2F%3E%3Ccircle%20cx%3D%2225.0%22%20cy%3D%2249.7%22%20r%3D%221.9%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.77%22%2F%3E%3Ccircle%20cx%3D%22146.5%22%20cy%3D%2251.5%22%20r%3D%221.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.60%22%2F%3E%3Ccircle%20cx%3D%2290.9%22%20cy%3D%2250.5%22%20r%3D%221.4%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.79%22%2F%3E%3Ccircle%20cx%3D%2274.1%22%20cy%3D%2237.4%22%20r%3D%221.4%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.68%22%2F%3E%3Ccircle%20cx%3D%2225.9%22%20cy%3D%2238.9%22%20r%3D%222.5%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2225.9%22%20cy%3D%2238.9%22%20r%3D%220.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.96%22%2F%3E%3Ccircle%20cx%3D%2214.7%22%20cy%3D%2226.2%22%20r%3D%220.9%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.80%22%2F%3E%3Ccircle%20cx%3D%2299.9%22%20cy%3D%2226.0%22%20r%3D%220.8%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.58%22%2F%3E%3Ccircle%20cx%3D%22123.4%22%20cy%3D%2235.0%22%20r%3D%220.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.92%22%2F%3E%3Ccircle%20cx%3D%2221.2%22%20cy%3D%2265.8%22%20r%3D%220.7%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.91%22%2F%3E%3Ccircle%20cx%3D%2221.7%22%20cy%3D%2216.3%22%20r%3D%221.9%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.75%22%2F%3E%3Ccircle%20cx%3D%2270.2%22%20cy%3D%2231.0%22%20r%3D%221.1%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.46%22%2F%3E%3Ccircle%20cx%3D%22127.5%22%20cy%3D%2220.8%22%20r%3D%226.0%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%22127.5%22%20cy%3D%2220.8%22%20r%3D%221.8%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.68%22%2F%3E%3Ccircle%20cx%3D%22110.2%22%20cy%3D%2237.8%22%20r%3D%221.0%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.50%22%2F%3E%3Ccircle%20cx%3D%2247.6%22%20cy%3D%2267.3%22%20r%3D%220.7%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.83%22%2F%3E%3Ccircle%20cx%3D%22109.7%22%20cy%3D%2230.1%22%20r%3D%221.2%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.57%22%2F%3E%3Ccircle%20cx%3D%22126.2%22%20cy%3D%2249.0%22%20r%3D%220.8%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.67%22%2F%3E%3Ccircle%20cx%3D%22108.8%22%20cy%3D%2250.5%22%20r%3D%220.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.65%22%2F%3E%3Ccircle%20cx%3D%2272.4%22%20cy%3D%2236.6%22%20r%3D%222.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.64%22%2F%3E%3Ccircle%20cx%3D%2210.7%22%20cy%3D%2214.1%22%20r%3D%223.7%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2210.7%22%20cy%3D%2214.1%22%20r%3D%221.1%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.93%22%2F%3E%3Ccircle%20cx%3D%22117.2%22%20cy%3D%2228.5%22%20r%3D%221.3%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.47%22%2F%3E%3Ccircle%20cx%3D%2274.4%22%20cy%3D%2211.7%22%20r%3D%221.7%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.71%22%2F%3E%3Ccircle%20cx%3D%22140.9%22%20cy%3D%2237.2%22%20r%3D%220.9%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.61%22%2F%3E%3Ccircle%20cx%3D%22131.5%22%20cy%3D%2227.9%22%20r%3D%221.4%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.69%22%2F%3E%3Ccircle%20cx%3D%2280.2%22%20cy%3D%2257.7%22%20r%3D%220.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.49%22%2F%3E%3Ccircle%20cx%3D%2298.0%22%20cy%3D%2245.6%22%20r%3D%221.6%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.48%22%2F%3E%3Ccircle%20cx%3D%2285.2%22%20cy%3D%2264.8%22%20r%3D%223.3%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2285.2%22%20cy%3D%2264.8%22%20r%3D%221.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.85%22%2F%3E%3Ccircle%20cx%3D%22143.9%22%20cy%3D%2243.2%22%20r%3D%221.5%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.98%22%2F%3E%3Ccircle%20cx%3D%22115.3%22%20cy%3D%2231.6%22%20r%3D%221.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.76%22%2F%3E%3Ccircle%20cx%3D%2260.9%22%20cy%3D%2236.6%22%20r%3D%221.7%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.79%22%2F%3E%3Ccircle%20cx%3D%2261.5%22%20cy%3D%2229.8%22%20r%3D%221.3%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.46%22%2F%3E%3Ccircle%20cx%3D%2243.3%22%20cy%3D%2244.0%22%20r%3D%221.1%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.56%22%2F%3E%3Ccircle%20cx%3D%2264.5%22%20cy%3D%228.3%22%20r%3D%221.3%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.98%22%2F%3E%3Ccircle%20cx%3D%2278.5%22%20cy%3D%2249.7%22%20r%3D%225.5%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2278.5%22%20cy%3D%2249.7%22%20r%3D%221.7%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.92%22%2F%3E%3Ccircle%20cx%3D%2296.8%22%20cy%3D%2257.4%22%20r%3D%221.9%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.66%22%2F%3E%3Ccircle%20cx%3D%2264.5%22%20cy%3D%2249.7%22%20r%3D%221.2%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.96%22%2F%3E%3Ccircle%20cx%3D%2275.6%22%20cy%3D%2229.3%22%20r%3D%221.5%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.61%22%2F%3E%3Ccircle%20cx%3D%22120.6%22%20cy%3D%2243.6%22%20r%3D%221.6%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.86%22%2F%3E%3Ccircle%20cx%3D%2245.9%22%20cy%3D%2225.4%22%20r%3D%221.2%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.74%22%2F%3E%3Ccircle%20cx%3D%22123.5%22%20cy%3D%2228.4%22%20r%3D%221.3%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.49%22%2F%3E%3Ccircle%20cx%3D%22117.3%22%20cy%3D%2265.2%22%20r%3D%224.9%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%22117.3%22%20cy%3D%2265.2%22%20r%3D%221.5%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.71%22%2F%3E%3Ccircle%20cx%3D%2223.8%22%20cy%3D%2229.2%22%20r%3D%221.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.59%22%2F%3E%3Ccircle%20cx%3D%2274.9%22%20cy%3D%2224.9%22%20r%3D%221.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.90%22%2F%3E%3Ccircle%20cx%3D%22137.8%22%20cy%3D%2248.3%22%20r%3D%221.8%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.73%22%2F%3E%3Ccircle%20cx%3D%2292.4%22%20cy%3D%2242.6%22%20r%3D%221.3%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.70%22%2F%3E%3Ccircle%20cx%3D%2230.7%22%20cy%3D%2252.4%22%20r%3D%220.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%221.00%22%2F%3E%3Ccircle%20cx%3D%2254.2%22%20cy%3D%2231.0%22%20r%3D%221.5%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.48%22%2F%3E%3Ccircle%20cx%3D%2286.3%22%20cy%3D%2253.7%22%20r%3D%222.3%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2286.3%22%20cy%3D%2253.7%22%20r%3D%220.7%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.92%22%2F%3E%3Ccircle%20cx%3D%2221.6%22%20cy%3D%2268.0%22%20r%3D%221.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.60%22%2F%3E%3Ccircle%20cx%3D%22142.2%22%20cy%3D%2215.4%22%20r%3D%220.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.96%22%2F%3E%3Ccircle%20cx%3D%22145.2%22%20cy%3D%2244.6%22%20r%3D%222.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.97%22%2F%3E%3Ccircle%20cx%3D%2299.4%22%20cy%3D%2223.3%22%20r%3D%221.6%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.95%22%2F%3E%3Ccircle%20cx%3D%22121.3%22%20cy%3D%2263.3%22%20r%3D%221.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.95%22%2F%3E%3Ccircle%20cx%3D%22126.8%22%20cy%3D%2265.5%22%20r%3D%221.6%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.79%22%2F%3E%3C%2Fsvg%3E')}
-.mapArrive{transform-origin:var(--birth-ox,50%) var(--birth-oy,50%);animation:map-assemble 1150ms cubic-bezier(.18,.72,.22,1) both}
+.mapArrive{transform-origin:var(--birth-ox,50%) var(--birth-oy,50%);animation:map-assemble 1150ms linear both;will-change:transform,opacity}
 .mapHandoff{animation:map-handoff 850ms ease-out both}
 .mapArrive::after,.mapHandoff::after{content:"";position:absolute;inset:0;border-radius:17px;pointer-events:none;z-index:3;box-shadow:inset 0 0 22px #91eaff24,0 0 19px #83defb32;animation:map-glow 1080ms ease-out both}
 .mapDissolve{position:absolute;pointer-events:none;display:flex;align-items:center;padding:9px 12px;border-radius:16px;border:1px solid #72c5e5;background:linear-gradient(110deg,#15344b,#172233);color:#cbdef1;overflow:hidden;animation:map-dissolve 1260ms cubic-bezier(.42,0,.64,1) both}
@@ -1537,14 +1558,14 @@ var MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;height
  @keyframes neuro-spark-drain{0%{opacity:.85;transform:translate(0,0) scale(.9)}32%{opacity:1}100%{opacity:0;transform:translate(var(--drain-x),var(--drain-y)) scale(.15)}}
  @keyframes neuro-grid-assemble{0%{opacity:.9}20%{opacity:1}69%{opacity:1}87%{opacity:.65}100%{opacity:0}}
  .mapArrive[data-birth-edge].mapNode>.ahpc-branch,.mapArrive[data-birth-edge].mapNode>.mapAgentDock,.mapArrive[data-birth-edge].mapPlan>*{animation:neuro-form-reveal 1150ms ease both}
- .mapArrive[data-birth-edge].mapPlan{animation:map-assemble 1150ms cubic-bezier(.18,.72,.22,1) both,neuro-plan-shell 1150ms ease both}
- @keyframes neuro-form-reveal{0%,69%{opacity:0;filter:blur(4px)}86%,100%{opacity:1;filter:none}}
- @keyframes neuro-plan-shell{0%,69%{background:transparent;border-color:transparent;box-shadow:none;color:transparent}86%,100%{background:linear-gradient(125deg,#16394c,#121c32);border-color:var(--strand,#78bddd);color:#f2f8ff}}
+ .mapArrive[data-birth-edge].mapPlan{animation:map-assemble 1150ms linear both,neuro-plan-shell 1150ms ease both}
+ @keyframes neuro-form-reveal{0%,57%{opacity:0}90%,100%{opacity:1}}
+ @keyframes neuro-plan-shell{0%,57%{background:transparent;border-color:transparent;box-shadow:none;color:transparent}90%,100%{background:linear-gradient(125deg,#16394c,#121c32);border-color:var(--strand,#78bddd);color:#f2f8ff}}
  @media(prefers-reduced-motion:reduce){.mapArrive[data-birth-edge] *{animation:none!important}}
  @keyframes neuro-edge-assemble{0%,72%{opacity:0}88%{opacity:.9}100%{opacity:0}}
  .mapDissolve span{font:500 13px/1.35 system-ui;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mapDissolve i{position:absolute;left:var(--x);top:var(--y);width:3px;height:3px;border-radius:50%;background:#d5f9ff;box-shadow:0 0 7px #67d9f8;animation:map-particle 1000ms ease-out both}
-@keyframes map-assemble{0%{opacity:0;transform:translate(var(--birth-x,0px),var(--birth-y,0px)) scale(.035,.055)}12%{opacity:.88;transform:translate(var(--birth-x,0px),var(--birth-y,0px)) scale(.075,.22)}50%{opacity:.93;transform:translate(calc(var(--birth-x,0px)*.22),calc(var(--birth-y,0px)*.22)) scale(.18,.61)}70%{opacity:.96;transform:translate(0,0) scale(.23,.84)}88%{opacity:1;transform:translate(0,0) scale(1.035,1.015)}100%{opacity:1;transform:translate(0,0) scale(1)}}
+@keyframes map-assemble{0%{opacity:0;transform:translate(var(--birth-x,0px),var(--birth-y,0px)) scale(.035,.055)}10%{opacity:.88;transform:translate(calc(var(--birth-x,0px)*.90),calc(var(--birth-y,0px)*.90)) scale(.075,.14)}30%{opacity:.95;transform:translate(calc(var(--birth-x,0px)*.52),calc(var(--birth-y,0px)*.52)) scale(.20,.33)}55%{opacity:1;transform:translate(calc(var(--birth-x,0px)*.12),calc(var(--birth-y,0px)*.12)) scale(.43,.64)}72%{opacity:1;transform:translate(0,0) scale(.72,.84)}90%{opacity:1;transform:translate(0,0) scale(.98,.99)}100%{opacity:1;transform:translate(0,0) scale(1)}}
 @keyframes map-handoff{from{opacity:.78}to{opacity:1}}
 @keyframes map-glow{0%,18%{opacity:0}45%{opacity:.75}100%{opacity:0}}
 @keyframes map-dissolve{0%{opacity:.88}40%{opacity:.65}100%{opacity:0;transform:translate(var(--return-x,0px),var(--return-y,0px)) scale(.055);filter:blur(3px)}}
@@ -1845,7 +1866,7 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
       const idle = g.getUniformLocation(program, "idle");
       const attributes = ["pos", "normal"].map((name) => g.getAttribLocation(program, name));
       const economy = navigator.hardwareConcurrency < 4 || navigator.connection?.saveData;
-      let last = 0, elapsed = 0, frameBudget = economy ? 1e3 / 24 : 1e3 / 30, slow = 0, quality = 1;
+      let last = 0, elapsed = 0, frameBudget = economy ? 1e3 / 24 : 1e3 / 30, slow = 0, severe = 0, quality = 1;
       let cssWidth = 0;
       const resize = new ResizeObserver(([entry]) => {
         cssWidth = entry.contentRect.width;
@@ -1861,9 +1882,11 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
         const dt = last ? ms - last : 0;
         if (dt && dt < frameBudget - 1) return;
         slow = dt > frameBudget * 1.8 ? slow + 1 : Math.max(0, slow - 1);
-        if (slow >= 12 && quality === 1) {
+        severe = dt > 100 ? severe + 1 : 0;
+        if ((slow >= 12 || severe >= 3) && quality === 1) {
           quality = 0.72;
           frameBudget = 1e3 / 24;
+          severe = 0;
         }
         const dpr = Math.min(window.devicePixelRatio || 1, economy ? 1 : 1.5);
         const width = Math.max(1, Math.round(Math.min(840, cssWidth * dpr) * quality));
@@ -1888,7 +1911,7 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
         stars(2);
       }
       resume = () => {
-        last = slow = 0;
+        last = slow = severe = 0;
         draw(performance.now());
       };
       root.prepend(c);
@@ -2046,12 +2069,27 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
           links.set(key ? "dot:core:" + key : "dot:core", { a: [r.x + r.w / 2 + spread * 0.45, r.y + r.h * (orb?.nodeType === 1 ? 0.83 : 1)], b: [c.x + c.w / 2 + spread, c.y + c.h * 0.34], side: 1, kind: 1, dim: false, small: false, lane: 0, dot: true, source: false, born: !!slot?.classList.contains?.("dotBorn"), epoch });
         }
       }
+      const quiet = scene.querySelector(".dotUnconfirmed[data-last-dot-tasks]");
+      if (quiet) {
+        const r = rect(quiet.querySelector?.(".dotUnconfirmedArt") || quiet);
+        if (r.w && r.h) links.set("dot:last:core", { a: [r.x + r.w / 2, r.y + r.h * 0.86], b: [c.x + c.w / 2, c.y + c.h * 0.34], side: 1, kind: 0, dim: true, small: false, lane: 0, quietDot: true, source: false });
+      }
       const signal = (e) => ["active", "running", "checking"].includes(e.dataset.state) ? 1 : ["returned", "completed", "result_ready"].includes(e.dataset.state) ? -1 : 0;
       const observedDot = (k) => k.dataset.dotTask === "yes" && k.dataset.state !== "wait";
       const observedRole = (k) => k.dataset.roleTask === "yes" && k.dataset.state !== "wait";
       const actualOwn = (k) => signal(k) === 1 && (observedDot(k) || observedRole(k)) && k.dataset.providerActive !== "yes" ? 0 : signal(k);
       const exactDotPlan = (k, id) => observedDot(k) && dotPlans.has(id) && (k.dataset.dotPlans === void 0 || k.dataset.dotPlans.split(",").includes(id));
       const exactRolePlan = (k, id) => observedRole(k) && rolePlans.has(id) && (k.dataset.rolePlans || "").split(",").includes(id);
+      const mapKids = [...scene.querySelectorAll(".mapNode[data-id]")], contributorsByPlan = /* @__PURE__ */ new Map();
+      for (const k of mapKids) {
+        if (k.dataset.state === "wait") continue;
+        const own = actualOwn(k) !== 0;
+        for (const id of new Set((k.dataset.plans || "").split(","))) {
+          if (!id || !(own || exactDotPlan(k, id) || exactRolePlan(k, id))) continue;
+          if (!contributorsByPlan.has(id)) contributorsByPlan.set(id, []);
+          contributorsByPlan.get(id).push(k);
+        }
+      }
       for (const group of scene.querySelectorAll(".mapGroup")) {
         const side = group.closest(".side0") ? -1 : 1;
         const from = [c.x + c.w * (small ? 0.35 : 0.5 + side * 0.11), c.y + c.h * 0.49];
@@ -2064,7 +2102,7 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
         for (const node of group.querySelectorAll(".mapPlan[data-plan]")) {
           const id = node.dataset.plan;
           const live2 = node.dataset.state === "active" || dotPlans.has(id) || rolePlans.has(id);
-          const contributors = [...scene.querySelectorAll(".mapNode[data-id]")].filter((k) => (k.dataset.plans || "").split(",").includes(id) && k.dataset.state !== "wait" && (actualOwn(k) !== 0 || exactDotPlan(k, id) || exactRolePlan(k, id)));
+          const contributors = contributorsByPlan.get(id) || [];
           const soleDot = dotPlans.has(id) && !rolePlans.has(id) && contributors.length > 0 && contributors.every((k) => actualOwn(k) === 0 && exactDotPlan(k, id) && !exactRolePlan(k, id));
           connect("core:" + id, from, globalPlans.get(id), live2 ? 1 : 0, !live2, false, true, soleDot ? contributors.map((k) => k.dataset.id) : null, id);
         }
@@ -2141,6 +2179,7 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
           const stops = [el("stop", { offset: "0%" }, gradient), el("stop", { offset: "32%" }, gradient), el("stop", { offset: "100%" }, gradient)];
           const group = el("g", { class: "beamEdge" }, svg);
           if (l.dot) group.setAttribute("data-dot-edge", "yes");
+          if (l.quietDot) group.setAttribute("data-last-dot-edge", "yes");
           if (l.targetId) group.setAttribute("data-edge-target", l.targetId);
           if (l.parentId) group.setAttribute("data-edge-parent", l.parentId);
           const layers = ["beamGlow", "beamMain", "beamFine"].map((cls) => el("path", { class: "beamLine " + cls, fill: "none", stroke: "url(#" + gid + ")", pathLength: "100" }, group));
@@ -2175,11 +2214,18 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
           e.group.removeAttribute("data-enter");
         }
         if (l.dot && id.startsWith("dot:core:") && !motion.matches && e.revealUntil > ms) staged.add(id.slice("dot:core:".length));
-        if (l.dotRoute && (Array.isArray(l.dotRoute) ? l.dotRoute.length > 0 && l.dotRoute.every((key2) => staged.has(key2)) : staged.has(l.dotRoute))) e.group.setAttribute("data-dot-staged", "yes");
-        else e.group.removeAttribute("data-dot-staged");
+        const isStaged = Boolean(l.dotRoute && (Array.isArray(l.dotRoute) ? l.dotRoute.length > 0 && l.dotRoute.every((key2) => staged.has(key2)) : staged.has(l.dotRoute)));
+        if (e.staged !== isStaged) {
+          e.staged = isStaged;
+          if (isStaged) e.group.setAttribute("data-dot-staged", "yes");
+          else e.group.removeAttribute("data-dot-staged");
+        }
         const hue = l.dot ? "#93f0cd" : l.dim ? "#9889d6" : l.side === 1 ? "#adafff" : "#67daff";
-        e.group.setAttribute("data-dim", l.dim ? "yes" : "no");
-        const d = l.dot ? dotBeamPath(l.a, l.b) : connectorPath(l.a, l.b, l.side, l.small, l.lane);
+        if (e.dim !== l.dim) {
+          e.dim = l.dim;
+          e.group.setAttribute("data-dim", l.dim ? "yes" : "no");
+        }
+        const d = l.dot || l.quietDot ? dotBeamPath(l.a, l.b) : connectorPath(l.a, l.b, l.side, l.small, l.lane);
         const coords = { x1: l.a[0], y1: l.a[1], x2: l.b[0], y2: l.b[1] };
         const key = JSON.stringify([d, hue, l.source, l.dot, coords]);
         if (e.key !== key) {
@@ -2201,9 +2247,10 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
           }
         }
       }
-      for (const n of scene.querySelectorAll(".mapNode[data-id]")) {
-        if (n.dataset.dotTask === "yes" && staged.has(n.dataset.id) && n.dataset.providerActive !== "yes" && n.dataset.roleTask !== "yes") n.dataset.dotStage = "waiting";
-        else delete n.dataset.dotStage;
+      for (const n of mapKids) {
+        const waiting = n.dataset.dotTask === "yes" && staged.has(n.dataset.id) && n.dataset.providerActive !== "yes" && n.dataset.roleTask !== "yes";
+        if (waiting && n.dataset.dotStage !== "waiting") n.dataset.dotStage = "waiting";
+        else if (!waiting && n.dataset.dotStage !== void 0) delete n.dataset.dotStage;
       }
       initialized = true;
       wasReady = ready;
@@ -2278,6 +2325,7 @@ if (typeof document !== "undefined" && document.getElementById("root")) {
   dotObservationState,
   eligibleRolePlanIds,
   flipVector,
+  lastConfirmedDotTasks,
   mapTaskState,
   nestedRoleExecutions,
   partitionPlanCards,

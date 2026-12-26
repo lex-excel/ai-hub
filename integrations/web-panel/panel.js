@@ -773,8 +773,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         if (item.kind === 'money') { alerts.push(item); continue }
         const card = cards.get(item.id)
         if ((hasTasks && !card) || (card && card.status !== item.status)) continue
+        if(card?.wait?.kind==='event'&&item.kind==='stale')continue
+        if(item.kind==='wait_due'&&card&&(card.wait?.kind!=='event'||card.wait.until!==item.wait_due))continue
         details.set(item.id, item)
-        if (['stale', 'blocked', 'failed'].includes(item.kind)
+        if (['stale', 'blocked', 'failed', 'wait_due'].includes(item.kind)
             || (!hasTasks && ['approval', 'review'].includes(item.kind))) alerts.push(item)
       }
       for (const card of cards.values()) {
@@ -787,7 +789,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     function Attention({ info, cards, scope, onOpen, onCopy, onMoney }) {
       const [group, setGroup] = React.useState('all')
       const labels = { stale: 'Давно без изменений', blocked: 'Заблокировано',
-        failed: 'Ошибка', money: 'Экономика', review: 'Приёмка', approval: 'Согласование' }
+        failed: 'Ошибка', money: 'Экономика', review: 'Приёмка', approval: 'Согласование', wait_due: 'Срок ожидания истёк' }
       const { fresh } = info
       const alerts = info.alerts.filter(item => !scope || item.kind === 'money'
         || (cards.get(item.id)?.project || item.project) === scope)

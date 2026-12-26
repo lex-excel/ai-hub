@@ -80,3 +80,14 @@ console.log('PASS standalone spherical entity independent from Coordinator; exac
 assert.equal(old.unconfirmedAt,stale.heartbeat);
 assert.equal(M.resolveDotObservation(w([{...stale,phase:"done",freshness:"terminal"}]),now,[card(a)],true,true).unconfirmedAt,null);
 assert.equal(M.resolveDotObservation(w([stale]),now,[card(a,"REVIEW")],true,true).unconfirmedAt,null);
+
+assert.equal(old.lastDotTasks.get(a),stale.heartbeat);
+assert.equal(M.resolveDotObservation(w([{...stale,phase:"done",freshness:"terminal"}]),now,[card(a)],true,true).lastDotTasks.size,0);
+assert.equal(M.resolveDotObservation(w([stale]),now,[card(a,"REVIEW")],true,true).lastDotTasks.size,0);
+assert.equal(M.resolveDotObservation(w([stale]),now,[card(a)],true,false).lastDotTasks.size,0);
+
+const ancientStale={...stale,phase:"heartbeat",started:now-90000000,heartbeat:now-89000000};
+const ancientTerminal={...ancientStale,execution_id:"f".repeat(64),phase:"done",freshness:"terminal",heartbeat:now-87000000};
+assert.equal(M.dotAttemptRows(w([ancientStale,ancientTerminal]),now).length,1);
+assert.equal(M.resolveDotObservation(w([ancientStale,ancientTerminal]),now,[card(a)],true,true).lastDotTasks.size,0);
+assert.equal(M.resolveDotObservation(w([ancientStale]),now,[card(a)],true,true).unconfirmedAt,null);
