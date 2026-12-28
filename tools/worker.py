@@ -187,6 +187,9 @@ def graph_blocker(task, reference):
     if hub.task_ref(meta, body) != reference:
         return "Карточка изменилась"
     scope = hub.scope_digest(meta, body)
+    import safe_reserve
+    if safe_reserve.has_marker(task_id,scope):
+        return "Резерв уже запускался; требуется сверка этапа"
     if hub.stages_required(body, scope, hub.HUB / "artifacts" / task_id):
         return "Многоэтапная задача: следующий шаг выбирает Координатор через tools/steps.py"
     return ""
@@ -200,6 +203,10 @@ def choose_waiting(waiting, reasons, run):
         launch = None
         if not reason:
             launch, reason = preflight(task)
+            if launch is None:
+                import safe_reserve
+                reserve_launch=safe_reserve.preflight(task,reference)
+                if reserve_launch is not None:launch,reason=reserve_launch,""
             if launch is None and not reason:
                 reason = "Бриф не вернул разрешение запуска"
         if not reason:
@@ -223,6 +230,12 @@ def recover(active):
     if (meta.get("status") != "RUNNING" or hub.task_ref(meta, body) != active["ref"]
             or meta.get("worker_attempt") != active.get("attempt") or not active.get("attempt")):
         return None
+    if active.get("route")=="safe-reserve":
+        import safe_reserve
+        ok,folder=safe_reserve.recovered(active)
+        status="REVIEW" if ok else "BLOCKED"
+        set_status(task_id,active["ref"],status,"Восстановление резерва без повторного API-запроса",active["attempt"])
+        return outcome(task_id,status,folder)
     for path in (hub.HUB / "artifacts" / task_id).glob("*/run.json"):
         result = hubio.read_json_or(path)
         if (isinstance(result, dict) and result.get("worker_attempt") == active["attempt"]
@@ -295,17 +308,32 @@ def process_once(queue_path, lock_path, run):
                     task_id = task["id"]
                     run["task"] = task_id
                     active = {"task": task_id, "ref": reference, "attempt": uuid.uuid4().hex}
+                    if launch.get("route")=="safe-reserve":active["route"]="safe-reserve"
                     hubio.write_json_atomic(queue_path, snapshot(waiting, last, locked=True, active=active, reasons=reasons))
-                    set_status(task_id, reference, "RUNNING", "Запуск фонового worker Codex", active["attempt"])
+                    set_status(task_id, reference, "RUNNING", "Запуск ограниченного DeepSeek резерва" if active.get("route")=="safe-reserve" else "Запуск фонового worker Codex", active["attempt"])
 
-                    result = delegate_once(task, launch, active)
+                    if active.get("route")=="safe-reserve":
+                        import safe_reserve
+                        result=safe_reserve.execute(active,launch)
+                    else:
+                        result = delegate_once(task, launch, active)
+                        # A documented no-launch result alone permits checking the
+                        # same approved checkpoint against a fresh quota refusal.
+                        # A started/unknown process is never automatically retried.
+                        if result.get("executed") is False and result.get("ok") is False and not result.get("card_conflict"):
+                            import safe_reserve
+                            reserve_launch=safe_reserve.preflight(task,reference,expected_status="RUNNING",attempt=active["attempt"])
+                            if reserve_launch is not None:
+                                active["route"]="safe-reserve"
+                                hubio.write_json_atomic(queue_path,snapshot(waiting,last,locked=True,active=active,reasons=reasons))
+                                result=safe_reserve.execute(active,reserve_launch)
                     run_dir = result.get("run_dir")
                     if result.get("card_conflict"):
                         reason = result.get("error") or "Карточку изменили во время прогона. Сверьте состояние."
                         current = outcome(task_id, "CONFLICT", run_dir, reason)
                         exit_code = 2
                     elif result.get("executed") is True and result.get("ok") is True and result.get("exit") == 0:
-                        note = f"Прогон Codex: {Path(run_dir) / 'run.json'}" if run_dir else "Прогон Codex завершён"
+                        note = f"Проверить рекомендацию DeepSeek: {run_dir}" if active.get("route")=="safe-reserve" else f"Прогон Codex: {Path(run_dir) / 'run.json'}" if run_dir else "Прогон Codex завершён"
                         set_status(task_id, reference, "REVIEW", note, active["attempt"])
                         current = outcome(task_id, "REVIEW", run_dir)
                     else:
