@@ -18,6 +18,7 @@ COMMITS_CLI = TOOLS / "commits.py"
 
 sys.path.insert(0, str(TOOLS))
 import hubtest  # noqa: E402,F401  — изоляция временных каталогов (I-0035)
+import commits as commit_module
 
 
 class GitTestCase(unittest.TestCase):
@@ -83,6 +84,60 @@ class GitTestCase(unittest.TestCase):
 
 
 class CommitsTest(GitTestCase):
+    def test_local_only_paths_are_hard_blocked_without_changing_index(self):
+        names = ("input/T-fixture/advice.json", "config/auto-reserve.json")
+        # Actual ignore rules: only synthetic data in this repository.
+        ignore = self.root / ".gitignore"
+        ignore.write_text((TOOLS.parent / ".gitignore").read_text(encoding="utf-8"), encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "T-0000: fixture ignore rules")
+        config = self.root / "config/commits.json"
+        config.write_text(json.dumps({"blocked_paths": [], "allow_paths": ["input/", "config/"],
+                                      "prefer_staged": False}), encoding="utf-8")
+        files = [self.root / name for name in names]
+        for path in files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture", encoding="utf-8")
+        for name in names:
+            self.git("check-ignore", name)
+            self.assertIsNotNone(commit_module.blocked_reason(name, commit_module.load_config(self.root)))
+        notes = self.root / "notes.txt"
+        notes.write_text("staged", encoding="utf-8")
+        self.git("add", "notes.txt")
+        notes.write_text("unstaged", encoding="utf-8")
+        before = self.commits_count()
+
+        def assert_blocked(paths):
+            index = self.git("ls-files", "--stage", "-z").stdout
+            result = commit_module.auto_commit("T-0001", root=self.root, meta={"title": "fixture"},
+                                               body="", paths=paths)
+            self.assertEqual(result["status"], "blocked", result)
+            self.assertEqual(self.git("ls-files", "--stage", "-z").stdout, index)
+            self.assertEqual(self.commits_count(), before)
+            self.assertEqual(notes.read_text(encoding="utf-8"), "unstaged")
+
+        for name in names:
+            assert_blocked([name, "notes.txt"])
+        # Force-stage ignored paths, then try automatic and explicit selection.
+        for name in names:
+            self.git("add", "-f", "--", name)
+            assert_blocked(None)
+            assert_blocked(["notes.txt"])
+            self.commits("check-staged", ok=False)
+        # Simulate legacy tracked files (fixture-only commit, without hooks).
+        self.git("commit", "-q", "-m", "T-0000: legacy tracked fixture")
+        before = self.commits_count()
+        for path in files:
+            path.write_text("changed", encoding="utf-8")
+        assert_blocked(["config"])
+        assert_blocked(["input"])
+        assert_blocked(["."])
+        assert_blocked(None)
+        # Even Git rename detection must not hide the protected old name.
+        self.git("mv", "--", names[0], "moved-fixture.json")
+        assert_blocked(["moved-fixture.json"])
+        self.commits("check-staged", ok=False)
+
     def test_complete_creates_commit_from_card(self):
         ref = self.make_running_task("Автокоммит задачи")
         (self.root / "notes.txt").write_text("итог\n", encoding="utf-8")

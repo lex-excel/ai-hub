@@ -11,8 +11,10 @@
 | Windows 10/11 | установщик и планировщик задач на PowerShell | — |
 | Python | CLI хаба, тесты, проверка версии | 3.10+ (`python` или `py -3`) |
 | Git | получение версии и история экземпляра | любая актуальная |
-| Node.js | ИИ-офис (сборка и запуск) | 20+ |
-| DeepSeek Harness | рабочая панель и профиль `desktop` | актуальная версия приложения |
+| Node.js и npm (только Office) | ИИ-офис (сборка и запуск) | 22.12+ |
+| ИИ-клиент (опционально) | исполнение ИИ-задач | выбранный доступный клиент |
+
+Core включает Python CLI и независимую веб-панель: API-ключи, Codex, Harness и Node.js не требуются.
 
 Хаб работает и на Linux/macOS (`scripts/setup.sh`), но профиль Harness и офис в этой
 поставке рассчитаны на Windows.
@@ -30,30 +32,51 @@ cd ai-hub
 ## 2. Установщик
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1
+powershell -File scripts\setup-home.ps1 -SkipHarness
 ```
 
 Скрипт идемпотентен, ничего не перезаписывает без нужды и делает по порядку:
 
-1. проверяет Python, Git, Node.js и наличие ключевых каталогов хаба;
+1. проверяет Python, Git и наличие ключевых каталогов хаба (Node.js только для Office);
 2. создаёт `.env` из `.env.example`, если файла ещё нет (ключи вписывает владелец);
 3. записывает название бренда в `config/branding.json` — по умолчанию `AI-Hub`, своё имя
    задаётся ключом `-Brand` (см. ниже);
-4. приводит пользовательские файлы инструкций установленных клиентов к стандарту хаба
-   (`python tools\client_instructions.py --apply`, D-036): в них появляется блок, который
-   направляет агента к `AGENTS.md` хаба;
+4. проверяет пользовательские инструкции без записи (`python tools/client_instructions.py --check`);
+   изменить глобальную привязку можно только явно для выбранного клиента;
 5. создаёт каталоги `storage/`, `backups/` (в Git не попадают);
-6. если найден DeepSeek Harness — устанавливает профиль `desktop` и плагины панели
-   (см. шаг 4);
+6. оставляет профиль Harness без изменений, если не выбран `-InstallProfile`;
 7. запоминает путь резервных копий по умолчанию в `storage/backup-home.json`;
-8. запускает `python tools\hub.py doctor` — самопроверку.
+8. запускает `python tools/hub.py doctor --core` — самопроверку Core (при `-InstallProfile` стандартный doctor).
+
+### Независимая веб-панель Core
+
+```powershell
+python -B integrations/web-panel/server.py --root . --port 8765
+```
+
+Откройте http://127.0.0.1:8765/; остановка Ctrl+C. Не нужно устанавливать
+Node.js или клиент, если используется готовая сборка панели из репозитория.
+См. [README панели](../integrations/web-panel/README.md).
+
+### Глобальная привязка выбранного клиента
+
+```powershell
+python tools/client_instructions.py --check
+powershell -File scripts/setup-home.ps1 -SkipHarness -LinkClient codex
+```
+
+Допустимые id: `dsh`, `codex`, `claude`, `opencode`, `cursor`.
+Установка Core не перезаписывает клиентские инструкции. Для привязки другого хаба
+обычный `-LinkClient` завершится отказом; только после явного решения владельца
+можно добавить `-RebindClient` к одному выбранному клиенту.
+Повреждённые или дублированные маркеры не исправляются автоматически даже при переназначении.
 
 **Бренд экземпляра.** Название продукта хранится в `config/branding.json`: оно попадает в
 шапку офиса, панели «Задачи»/«Планы», мета-описание страницы и раздел «О программе». Имя
 задаётся один раз при установке (без интерактива, ключом) — по умолчанию `AI-Hub`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -Brand "Моя компания"
+powershell -File scripts\setup-home.ps1 -Brand "Моя компания"
 ```
 
 Повторный запуск без `-Brand` сохраняет уже заданное имя. Офис читает файл при выдаче
@@ -76,8 +99,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -Brand "Моя �
 notepad .env
 ```
 
-Минимум для работы чата и проверки баланса — ключ DeepSeek; остальные поставщики
-подключаются по необходимости. Имена переменных описаны в `.env.example`,
+Для CLI и панели ключи не нужны. Платные API подключаются по необходимости. Имена переменных описаны в `.env.example`,
 порядок маршрутизации моделей — в [config/routing.yaml](../config/routing.yaml) и
 [MODEL_ROUTING.md](MODEL_ROUTING.md).
 
@@ -90,10 +112,10 @@ py -3 -B scripts\balance.py
 Если баланс нулевой, платные шаги не запускайте: сначала пополните счёт в кабинете
 поставщика.
 
-## 4. Профиль DeepSeek Harness и панель
+## 4. Профиль DeepSeek Harness и панель (опционально)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -InstallProfile
+powershell -File scripts\setup-home.ps1 -InstallProfile
 ```
 
 Что делает шаг:
@@ -167,33 +189,37 @@ python tools\version.py check
 ```
 
 Результат пишется в `storage/version.json`, его читает панель. Для регулярной проверки
-раз в 6 часов:
+раз в 6 часов после согласия владельца (сначала план без регистрации):
 
 ```powershell
-powershell -File scripts\setup-home.ps1 -ScheduleVersionCheck
+powershell -File scripts/install-version-check-task.ps1 -PlanOnly
+powershell -File scripts/setup-home.ps1 -SkipHarness -NoOnboard -ScheduleVersionCheck
 ```
 
 ## 8. Итоговые проверки
 
 ```powershell
-python tools\hub.py doctor
-python tools\hub.py doctor --deep
+python tools/hub.py doctor --core
+python tools/hub.py doctor --deep
 python -m unittest discover -s tests -t tests
 python tools\version.py show
 ```
 
-Ожидаемо: `doctor` без ошибок, тесты зелёные, версия совпадает с `VERSION` и видна
-в панели.
+Ожидаемо: `doctor --core` без ошибок, тесты зелёные, версия совпадает с `VERSION` и видна
+в панели. Полный `doctor --deep` дополнительно проверяет глобальные инструкции,
+профиль Harness, данные и документацию; необязательные клиентские привязки проверяйте отдельно.
 
 ## Если что-то не работает
 
 - **`python` не найден** — установите Python 3.12 и перезапустите терминал; проверьте
   `py -3 -V` и `python -V`. Установщик сам использует `py -3`, если `python` нет в `PATH`.
-- **`doctor` ругается на `.env`** — файла нет или он пуст: скопируйте `.env.example`
-  в `.env` и впишите ключи.
+- **`doctor` ругается на `.env`** — если файл отсутствует, скопируйте `.env.example`
+  в `.env`. Пустые значения ключей допустимы для Core.
+- **Инструкции клиента не совпадают** — проверьте `--check`; не привязывайте
+  другой активный экземпляр без согласия владельца.
 - **Панели нет в Harness** — профиль не установлен или не установлены зависимости:
   повторите `-InstallProfile`, перезапустите Harness, посмотрите `package.json` профиля.
-- **Офис не собирается** — проверьте Node.js 20+ и выполните `npm ci` в
+- **Офис не собирается** — проверьте Node.js 22.12+ и выполните `npm ci` в
   `integrations/habblaud/app`.
 - **`version.py check` пишет «не удалось проверить»** — нет доступа к репозиторию или
   не настроен вход Git; метка обновления в панели появится после успешной проверки.

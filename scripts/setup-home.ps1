@@ -1,14 +1,14 @@
 # AI-Hub — установка экземпляра на текущем ПК (идемпотентная).
 #
 # Использование:
-#   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -InstallProfile
-#   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -BackupRoot "<путь>"
-#   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -Brand "Название"
-#   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -Mark office
-#   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -Profile web
-#   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -NoOnboard
-#   powershell -ExecutionPolicy Bypass -File scripts\setup-home.ps1 -ScheduleVersionCheck
+#   powershell -File scripts\setup-home.ps1
+#   powershell -File scripts\setup-home.ps1 -InstallProfile
+#   powershell -File scripts\setup-home.ps1 -BackupRoot "<путь>"
+#   powershell -File scripts\setup-home.ps1 -Brand "Название"
+#   powershell -File scripts\setup-home.ps1 -Mark office
+#   powershell -File scripts\setup-home.ps1 -Profile web
+#   powershell -File scripts\setup-home.ps1 -NoOnboard
+#   powershell -File scripts\setup-home.ps1 -ScheduleVersionCheck
 #
 # Скрипт ничего не перезаписывает без нужды: .env создаётся только если его нет,
 # плагины и профиль Harness копируются из репозитория, ключи вводит владелец.
@@ -24,7 +24,9 @@ param(
     [string]$BackupRoot = '',
     [string]$Brand = '',
     [string]$Mark = '',
-    [switch]$ScheduleVersionCheck
+    [switch]$ScheduleVersionCheck,
+    [ValidateSet('dsh','codex','claude','opencode','cursor')][string]$LinkClient,
+    [switch]$RebindClient
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +34,8 @@ $hub = Split-Path -Parent $PSScriptRoot
 $dshHome = Join-Path $env:USERPROFILE '.dsh'
 $profileName = $Profile
 $problems = @()
+if ($RebindClient -and -not $LinkClient) { throw '-RebindClient requires -LinkClient <one-client>' }
+if ($SkipHarness -and $InstallProfile) { throw 'Choose either -SkipHarness or -InstallProfile' }
 
 function Write-Step($text) { Write-Host ("  " + $text) }
 function Write-Bad($text) { Write-Host ("  !! " + $text) -ForegroundColor Yellow; $script:problems += $text }
@@ -86,7 +90,7 @@ $envFile = Join-Path $hub '.env'
 $envSample = Join-Path $hub '.env.example'
 if ((-not (Test-Path -LiteralPath $envFile)) -and (Test-Path -LiteralPath $envSample)) {
     Copy-Item -LiteralPath $envSample -Destination $envFile
-    Write-Step "OK  Создан .env из .env.example — впишите свои ключи: notepad .env"
+    Write-Step "OK  Создан .env из .env.example — ключи необязательны для Core"
 } elseif (Test-Path -LiteralPath $envFile) {
     Write-Step "OK  .env уже существует (ключи не трогаем)"
 } else {
@@ -107,14 +111,20 @@ if ($NoOnboard) {
     }
 }
 
-# 3c. Инструкции клиентов (D-036): единый блок правил, ведущий к AGENTS.md хаба
+# 3c. Client instructions: read-only by default; change only a chosen client.
 $ciTool = Join-Path $hub 'tools\client_instructions.py'
 if ($pythonExe -and (Test-Path -LiteralPath $ciTool)) {
-    & $pythonExe @pythonArgs -B $ciTool --apply | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        Write-Step "OK  Инструкции клиентов приведены к стандарту хаба"
+    if ($LinkClient) {
+        $linkArgs = @('--apply', '--client', $LinkClient, '--hub', $hub)
+        if ($RebindClient) { $linkArgs += '--allow-rebind' }
+        & $pythonExe @pythonArgs -B $ciTool @linkArgs
+        if ($LASTEXITCODE -ne 0) { throw "Client link refused: $LinkClient. See the status above." }
+        Write-Step "OK  Explicit client linked: $LinkClient"
     } else {
-        Write-Host "  ~   инструкции клиентов не обновлены — выполните: python tools\client_instructions.py --apply"
+        & $pythonExe @pythonArgs -B $ciTool --check --hub $hub
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "  ~   Client link is optional. No global files were changed. Choose -LinkClient <id> explicitly."
+        } else { Write-Step "OK  Client link check (no global files changed)." }
     }
 }
 
@@ -312,7 +322,9 @@ if ($NoDoctor) {
 } elseif ($pythonExe) {
     Write-Host ""
     Write-Host "Самопроверка:"
-    & $pythonExe @pythonArgs -B (Join-Path $hub 'tools\hub.py') doctor
+    $doctorArgs = @('doctor')
+    if (-not $InstallProfile) { $doctorArgs += '--core' }
+    & $pythonExe @pythonArgs -B (Join-Path $hub 'tools\hub.py') @doctorArgs
     if ($LASTEXITCODE -ne 0) { Write-Bad "doctor вернул код $LASTEXITCODE" }
 }
 
@@ -323,10 +335,11 @@ if ($problems.Count -gt 0) {
     $problems | ForEach-Object { Write-Host ("  - " + $_) }
     exit 1
 }
-Write-Host "Готово. Дальше:"
-Write-Host "  1. Впишите ключи: notepad .env"
-Write-Host "  2. Проверьте настройку: python tools\onboard.py --check"
-Write-Host "  3. Проверьте баланс: py -3 -B scripts\balance.py"
-Write-Host "  4. Запустите независимую панель по integrations/web-panel/README.md; Harness необязателен"
-Write-Host "  5. Резервная копия: powershell -File scripts\backup-home.ps1"
+Write-Host "Core ready. Next:"
+Write-Host "  1. From the hub root: python -B integrations/web-panel/server.py --root . --port 8765"
+Write-Host "     Open http://127.0.0.1:8765/ (local only)."
+Write-Host "  2. Optional: choose one AI client, then use -LinkClient <id> if global binding is wanted."
+Write-Host "  3. Optional: configure your chosen paid API in .env; no API key needed for Core."
+Write-Host "  4. Optional Office: integrations/habblaud/README-united.md (Node.js and npm)."
+Write-Host "  5. Backup: powershell -File scripts/backup-home.ps1"
 exit 0

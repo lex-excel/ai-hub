@@ -46,6 +46,8 @@ config/branding.json
 config/backup.json
 config/subscriptions.yaml
 config/budget.yaml
+/config/auto-reserve.json
+/input/
 
 # Optional local web panel
 integrations/web-panel/web-panel.pid

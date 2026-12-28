@@ -16,6 +16,8 @@
     "storage/",
     "backups/",
     "artifacts/",
+    "input/",
+    "config/auto-reserve.json",
     ".obsidian/",
     ".zcode/",
     "node_modules/",

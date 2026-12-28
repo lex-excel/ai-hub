@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -108,6 +109,33 @@ class ProductTests(unittest.TestCase):
         self.assertNotIn("harness/desktop/cordis.patch.yml", names)
         self.assertIn("plugins/continue-chat/client.js", names)
         self.assertTrue(all((ROOT / name).is_file() for name in names))
+
+    def test_real_product_export_import_reserve(self):
+        package = self.src.parent / "real-package"
+        manifest = product.export(ROOT, package)
+        modules = ("safe_reserve", "bounded", "gateway_transport", "gateway_receipt", "worker")
+        for module in modules:
+            self.assertIn(f"tools/{module}.py", manifest["files"])
+        self.assertNotIn("config/auto-reserve.json", manifest["files"])
+        self.assertFalse((package / "input").exists())
+        script = ("import sys; from pathlib import Path; "
+                  "sys.path.insert(0, str(Path('tools').resolve())); "
+                  "import worker,safe_reserve,bounded,gateway_transport,gateway_receipt; "
+                  "assert all(Path(sys.modules[n].__file__).parent == Path('tools').resolve() "
+                  "for n in ('worker','safe_reserve','bounded','gateway_transport','gateway_receipt'))")
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", script], cwd=package,
+                                capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_manifest_change_still_blocks_update(self):
+        product.update(self.dst, self.one, True)
+        write(self.dst, "config/product-files.json",
+              json.dumps({"schema": 1, "files": [*self.names, "tools/new.py"]}))
+        before = (self.dst / product.STATE).read_bytes()
+        with self.assertRaisesRegex(ValueError, "Состав пакета"):
+            product.update(self.dst, self.two, True)
+        self.assertEqual((self.dst / product.STATE).read_bytes(), before)
+        self.assertEqual((self.dst / self.names[0]).read_bytes(), b"1")
 
     def test_staging_is_fresh_and_local(self):
         with patch.object(release, "HUB", self.dst):

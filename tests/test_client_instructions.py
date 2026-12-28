@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -77,7 +78,7 @@ class ClientInstructionsTest(unittest.TestCase):
     def test_stale_block_is_replaced(self):
         path = self.entry()["path"]
         path.write_text(
-            "# Мои правила\n\n%s\n## Старый текст\n%s\n" % (ci.MARK_BEGIN, ci.MARK_END),
+            "# Мои правила\n\n" + ci.marked_block(self.hub).replace("## Работа через AI-Hub", "## Старый текст").replace("--apply --client <id>", "--apply") + "\n",
             encoding="utf-8",
         )
         entry = self.entry()
@@ -119,6 +120,57 @@ class ClientInstructionsTest(unittest.TestCase):
         found = ci.problems(self.hub, [present, absent, optional])
         self.assertEqual(len(found), 1)
         self.assertIn("dsh", found[0])
+
+    def test_foreign_requires_explicit_single_client_rebind(self):
+        entry = self.entry("codex")
+        second = self.entry("dsh")
+        entry["path"].write_text("# user\n" + ci.marked_block("D:/Other") + "\n", encoding="utf-8")
+        second["path"].write_text("# personal", encoding="utf-8")
+        before = entry["path"].read_bytes(), second["path"].read_bytes()
+        self.assertEqual(ci.analyse(entry, self.hub)[0], ci.STATUS_OTHER_HUB)
+        with patch.object(ci, "load_registry", return_value=[entry, second]):
+            self.assertEqual(ci.main(["--check", "--hub", str(self.hub)]), 1)
+            self.assertEqual(ci.main(["--apply", "--hub", str(self.hub)]), 1)
+            self.assertEqual(ci.main(["--apply", "--client", "codex", "--hub", str(self.hub)]), 1)
+            self.assertEqual((entry["path"].read_bytes(), second["path"].read_bytes()), before)
+            self.assertEqual(ci.main(["--apply", "--client", "codex", "--hub", str(self.hub), "--allow-rebind"]), 0)
+            self.assertEqual(ci.main(["--apply", "--client", "codex", "--hub", str(self.hub)]), 0)
+        self.assertIn("# user", entry["path"].read_text(encoding="utf-8"))
+        self.assertEqual(ci.analyse(entry, self.hub)[0], ci.STATUS_OK)
+        self.assertEqual(second["path"].read_bytes(), before[1])
+
+    def test_duplicate_and_ambiguous_blocks_refused(self):
+        entry = self.entry()
+        for content in (ci.marked_block(self.hub) * 2, ci.MARK_END + ci.MARK_BEGIN,
+                        ci.marked_block(self.hub).replace("D:/Hub/tools", "D:/Other/tools"),
+                        ci.MARK_BEGIN + "\n## Неизвестный путь\n" + ci.MARK_END):
+            entry["path"].write_text(content, encoding="utf-8")
+            before = entry["path"].read_bytes()
+            with patch.object(ci, "load_registry", return_value=[entry]):
+                self.assertEqual(ci.analyse(entry, self.hub)[0], ci.STATUS_BROKEN)
+                self.assertEqual(ci.main(["--apply", "--client", "dsh", "--hub", str(self.hub), "--allow-rebind"]), 1)
+            self.assertEqual(entry["path"].read_bytes(), before)
+
+    def test_invalid_client_selection_does_not_partially_apply(self):
+        entry = self.entry()
+        other = self.entry("codex")
+        for item in (entry, other):
+            item["path"].write_text("# personal", encoding="utf-8")
+        before = [item["path"].read_bytes() for item in (entry, other)]
+        with patch.object(ci, "load_registry", return_value=[entry, other]):
+            for args in (["--apply"], ["--apply", "--allow-rebind"],
+                         ["--apply", "--client", "dsh", "--client", "unknown"],
+                         ["--apply", "--client", "dsh", "--client", "codex"],
+                         ["--apply", "--client", "dsh", "--client", "dsh"]):
+                self.assertEqual(ci.main(args), 1)
+        self.assertEqual([item["path"].read_bytes() for item in (entry, other)], before)
+
+    def test_same_hub_old_text_can_be_updated(self):
+        entry = self.entry()
+        entry["path"].write_text(ci.marked_block(self.hub).replace("--apply --client <id>", "--apply"), encoding="utf-8")
+        self.assertEqual(ci.analyse(entry, self.hub)[0], ci.STATUS_STALE)
+        self.assertTrue(ci.apply_entry(entry, self.hub)[1])
+        self.assertFalse(ci.apply_entry(entry, self.hub)[1])
 
     def test_registry_shape(self):
         registry = ci.load_registry()

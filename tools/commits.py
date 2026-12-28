@@ -60,6 +60,7 @@ DEFAULT_CONFIG = {
     "secret_scan": True,
     "blocked_paths": [
         ".env", ".venv/", "storage/", "backups/", "artifacts/", ".obsidian/",
+        "input/", "config/auto-reserve.json",
         ".zcode/", "node_modules/", "__pycache__/", ".tmp/", ".git/",
     ],
     "blocked_suffixes": [".pem", ".key", ".pfx", ".p12", ".kdbx", ".db",
@@ -67,6 +68,10 @@ DEFAULT_CONFIG = {
     "blocked_names": ["id_rsa", "id_ed25519", ".netrc", "credentials"],
     "allow_paths": [],
 }
+
+# Machine-local input and paid-reserve state are never shareable, including
+# when a local config replaces blocked_paths or supplies allow_paths.
+HARD_BLOCKED_PATHS = ("input/", "config/auto-reserve.json")
 
 # Высокоточные признаки секретов. Общие словари вроде "password=" сюда не входят:
 # они дают ложные срабатывания на тестах и документации. Совпадения маскируются.
@@ -236,7 +241,8 @@ def changed_entries(root: Path) -> list[dict]:
 
 
 def staged_paths(root: Path, *pathspec: str) -> list[str]:
-    args = ["diff", "--cached", "--name-only", "-z"]
+    # Include both sides of a rename; a prohibited old path must not vanish.
+    args = ["--literal-pathspecs", "diff", "--cached", "--no-renames", "--name-only", "-z"]
     if pathspec:
         args.extend(["--", *pathspec])
     result = run_git(root, *args)
@@ -263,7 +269,19 @@ def ignored_paths(root: Path, paths: list[str]) -> set[str]:
     return {line.strip() for line in (result.stdout or "").splitlines() if line.strip()}
 
 
+def hard_blocked_reason(rel: str) -> str | None:
+    low = rel.replace("\\", "/").removeprefix("./").lower()
+    for prefix in HARD_BLOCKED_PATHS:
+        item = prefix.rstrip("/")
+        if low == item or low.startswith(item + "/"):
+            return f"локальный путь {prefix} запрещён без исключений"
+    return None
+
+
 def blocked_reason(rel: str, cfg: dict) -> str | None:
+    hard = hard_blocked_reason(rel)
+    if hard:
+        return hard
     path = rel.replace("\\", "/")
     if path.startswith("./"):
         path = path[2:]
@@ -310,7 +328,7 @@ def _added_lines(diff_text: str) -> list[str]:
 
 
 def staged_diff(root: Path, *pathspec: str) -> str:
-    args = ["diff", "--cached", "--unified=0", "--no-color", "--no-ext-diff"]
+    args = ["--literal-pathspecs", "diff", "--cached", "--unified=0", "--no-color", "--no-ext-diff"]
     if pathspec:
         args.extend(["--", *pathspec])
     result = run_git(root, *args)
@@ -441,7 +459,7 @@ def _hook_infrastructure_failure(output: str) -> bool:
 
 def _commit_command(root: Path, message_file: str, targets: list[str],
                     no_verify: bool = False) -> list[str]:
-    command = ["git", "-C", str(root), "commit", "--file", message_file]
+    command = ["git", "-C", str(root), "--literal-pathspecs", "commit", "--file", message_file]
     if no_verify:
         command.append("--no-verify")
     command.extend(["--", *targets])
@@ -513,6 +531,15 @@ def auto_commit(task_id: str, *, root: Path | str | None = None,
     old_by_path = {entry["path"]: entry["old"] for entry in entries_all if entry.get("old")}
     old_paths = set(old_by_path.values())
 
+    # Reject forced staged paths before any git add/reset, including when the
+    # caller selects another path. Do not touch the user's index on refusal.
+    staged = staged_paths(actual_root)
+    prohibited_staged = [path for path in staged if hard_blocked_reason(path)]
+    if prohibited_staged:
+        result["status"] = "blocked"
+        result["reason"] = "локальные пути в индексе: " + ", ".join(prohibited_staged[:5])
+        return result
+
     if paths:
         normalized = []
         for item in paths:
@@ -526,7 +553,6 @@ def auto_commit(task_id: str, *, root: Path | str | None = None,
                 return result
         targets = normalized
     else:
-        staged = staged_paths(actual_root)
         if cfg.get("prefer_staged", True) and staged:
             targets = list(staged)
         elif cfg.get("scope") == "staged":
@@ -549,6 +575,21 @@ def auto_commit(task_id: str, *, root: Path | str | None = None,
     targets = list(dict.fromkeys(targets))
     if not targets:
         result["reason"] = "нет изменений для коммита"
+        return result
+
+    # Check literal path targets and changed descendants of a selected folder
+    # before ignoring paths or modifying the index (including tracked files).
+    selected = {p.lower().rstrip("/") for p in targets}
+    candidates = set(targets)
+    for entry in entries_all:
+        for path in (entry["path"], entry.get("old")):
+            if path and any(p == "." or path.lower() == p or path.lower().startswith(p + "/")
+                            for p in selected):
+                candidates.add(path)
+    hard = sorted(path for path in candidates if hard_blocked_reason(path))
+    if hard:
+        result["status"] = "blocked"
+        result["reason"] = "запрещённые локальные пути: " + ", ".join(hard[:5])
         return result
 
     # Личный слой (карточки, планы, знания) в Git не входит: такие пути не
@@ -593,7 +634,7 @@ def auto_commit(task_id: str, *, root: Path | str | None = None,
         result["status"] = "dry-run"
         return result
 
-    add = run_git(actual_root, "add", "-A", "--", *targets)
+    add = run_git(actual_root, "--literal-pathspecs", "add", "-A", "--", *targets)
     if add.returncode:
         result["status"] = "error"
         result["reason"] = (add.stderr or add.stdout).strip() or "git add завершился ошибкой"
@@ -818,7 +859,7 @@ def cmd_check_staged(a) -> int:
         why = blocked_reason(path, cfg)
         if why:
             problems.append(f"{path} — {why}")
-    if cfg.get("secret_scan", True):
+    if not problems and cfg.get("secret_scan", True):
         findings = secret_findings("\n".join(_added_lines(staged_diff(actual))))
         problems.extend(f"похоже на секрет — {item}" for item in findings)
     for issue in problems:

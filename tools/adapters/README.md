@@ -120,13 +120,13 @@ opencode.ai/docs/rules); каталог моделей берётся из model
 
 ```cmd
 python tools\client_instructions.py --check     :: код 1 при расхождении
-python tools\client_instructions.py --apply     :: подтянуть все файлы к хабу
+python tools\client_instructions.py --apply --client codex  :: только выбранный клиент
 python tools\hub.py doctor                      :: те же расхождения в самопроверке
 ```
 
-`--check` и `--apply` принимают `--client <id>`, чтобы работать с одним клиентом.
+`--check` проверяет, `--apply --client <id>` обновляет только явно выбранный клиент. Если его блок уже связан с другим хабом, не перепривязывайте молча. `--allow-rebind` допустим только после отдельного решения владельца для выбранного клиента.
 Новый клиент: добавьте запись в `config/clients.json` (`id`, `title`, `file`,
-`required`; для файла с frontmatter — `header`) и выполните `--apply`. Запись с
+`required`; для файла с frontmatter — `header`) и выполните `--apply --client <id>`. Запись с
 `required: false` не блокирует `doctor`, если клиент не читает этот файл.
 
 Блок действует и на субагентов: они наследуют пользовательский файл клиента.
