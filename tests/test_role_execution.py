@@ -22,6 +22,45 @@ class ExecutionFixture(unittest.TestCase):
             return re.attest(self.root,phase,evidence='callback' if phase in re.TERMINAL else 'observed-running',observed_at=self.now,**kwargs)
     def read(self):return re.read_executions(self.root,{'analyst','model-watch'},self.now)
     def start(self,role='analyst',task='T-0100',**kwargs):return self.emit('start',role=role,task=task,**kwargs)
+    def test_dot_reported_status_survives_freshness_and_terminal_history(self):
+        def emit(phase, **kwargs):
+            with patch.object(re,'clock',return_value=self.now):
+                return re.attest_dot(self.root,phase,**kwargs)
+        older=emit('start',task='T-0100')
+        self.now+=re.TTL_MS+1
+        rows,status=re.read_dot_attempts(self.root,self.now)
+        self.assertEqual(status,'ok')
+        self.assertEqual((rows[0]['freshness'],rows[0]['reported_active']),('stale',True))
+        newer=emit('start',task='T-0100')
+        self.now+=1
+        emit('done',attempt=older)  # a late callback must not stop the newer attempt
+        rows,status=re.read_dot_attempts(self.root,self.now)
+        self.assertEqual(status,'ok')
+        self.assertEqual(sum(x['reported_active'] for x in rows),1)
+        self.assertTrue(any(x['phase']=='start' and x['reported_active'] for x in rows))
+        self.now+=re.TTL_MS+1
+        newest=emit('start',task='T-0100')
+        self.now+=1
+        emit('done',attempt=newest)
+        self.now+=re.TERMINAL_VIEW_MS+1
+        rows,status=re.read_dot_attempts(self.root,self.now)
+        self.assertEqual(status,'ok')
+        self.assertEqual(len(rows),1)  # older stale start still exists, but must stay inactive
+        self.assertFalse(rows[0]['reported_active'])
+
+    def test_dot_standalone_reported_status_until_explicit_end(self):
+        with patch.object(re,'clock',return_value=self.now):
+            attempt=re.attest_dot(self.root,'start')
+        self.now+=re.TERMINAL_VIEW_MS+1
+        rows,status=re.read_dot_attempts(self.root,self.now)
+        self.assertEqual(status,'ok')
+        self.assertTrue(rows[0]['reported_active'])
+        self.assertEqual(rows[0]['freshness'],'stale')
+        with patch.object(re,'clock',return_value=self.now):
+            re.attest_dot(self.root,'error',attempt=attempt)
+        rows,status=re.read_dot_attempts(self.root,self.now)
+        self.assertFalse(rows[0]['reported_active'])
+
     def test_parallel_roles_and_immutable_metadata(self):
         one=self.start(plan='P-0100',client='dot'); two=self.start(task='T-0101',client='codex')
         self.assertNotEqual(one,two)

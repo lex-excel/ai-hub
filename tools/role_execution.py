@@ -392,12 +392,17 @@ def read_dot_attempts(root,now=None):
     try:files,malformed=dot_inventory(root)
     except MissingStore:return [],'ok'
     except (OSError,ValueError,TypeError,KeyError):return [],'unavailable'
-    rows=[]; known=set(); status='partial' if malformed else 'ok'; links={}
+    rows=[]; known=set(); status='partial' if malformed else 'ok'; links={}; latest={}
     for path in files:
         try:
             e=validate_dot(parse(bounded(root,path,1024)),path,now)
             if e['execution'] in known:raise ValueError('duplicate Dot identity')
             known.add(e['execution'])
+            key=(e['task_id'],None if e['task_id'] else e['plan_id'])
+            rank=(e['started'],e['heartbeat'],e['phase'] in TERMINAL)
+            previous=latest.get(key)
+            if previous is None or rank>previous[0]:latest[key]=(rank,e['execution'])
+            elif rank==previous[0]:latest[key]=(rank,None)
             if e['phase'] in TERMINAL and now-e['heartbeat']>=TERMINAL_VIEW_MS:continue
             link=(e['task_id'],e['plan_id'])
             # Old history must not hide unrelated fresh work if a historical
@@ -410,6 +415,11 @@ def read_dot_attempts(root,now=None):
             row['freshness']='terminal' if e['phase'] in TERMINAL else 'fresh' if now-e['heartbeat']<TTL_MS else 'stale'
             rows.append(row)
         except (OSError,ValueError,TypeError,KeyError,UnicodeError,RecursionError):status='partial'
+    # Retain the terminal decision internally even when its history receipt is omitted.
+    for row in rows:
+        key=(row['task_id'],None if row['task_id'] else row['plan_id'])
+        winner=latest.get(key,(None,None))[1]
+        row['reported_active']=bool(winner and row['phase'] in ACTIVE and row['execution_id']==hashlib.sha256(('dot-work:'+winner).encode('ascii')).hexdigest())
     rows.sort(key=lambda e:(e['heartbeat'],e['execution_id']),reverse=True)
     # Duplicate fresh task links are ambiguous rather than two actual streams.
     live=[(x['task_id'],None if x['task_id'] else x['plan_id']) for x in rows if x['freshness']=='fresh']

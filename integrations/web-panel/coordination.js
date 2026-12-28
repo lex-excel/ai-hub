@@ -121,7 +121,7 @@ export const Core = React.memo(function Core({large,roleNodesJson='[]',dotJson='
   const dotIndependent=!!dot&&dot.links?.length>0&&dot.links.every(x=>!x.taskId&&!x.planId)
   useDotPresence(dotSlot,!!dot,dotState,dotEpoch,dot?.members||null,JSON.parse(dotProofJson),dotIndependent)
   return h('div', {className: 'ahpc-core' + (large ? ' ahpc-core-large' : '')+(dot?' ahpc-core-dot':'')+(energized||(dot&&!dotIndependent)?' ahpc-core-energized':'')},
-    h('div',{className:'coreDotSlot',ref:dotSlot,key:'dot-slot','data-live':dot?'yes':'no','data-unconfirmed':unconfirmed?'yes':undefined,'data-dot-epoch':dot?dotEpoch:undefined},dot&&h(DotCoordinatorNode,{...dot,openCard,key:'dot'}),unconfirmed&&h('div',{className:'dotUnconfirmed','data-last-dot-tasks':dotUnconfirmedTasks||undefined,title:(dotUnconfirmedTasks?'Карточка в работе, последнее подтверждение: ':'Последнее подтверждение: ')+clock(dotUnconfirmedAt)},h('span',{className:'dotUnconfirmedArt','aria-hidden':true},h(DotNeuralArt)),h('strong',null,'Dot'),h('span',null,dotUnconfirmedTasks?'Последний исполнитель · в работе':'Последний сигнал'),h('span',null,clock(dotUnconfirmedAt)))),
+    h('div',{className:'coreDotSlot',ref:dotSlot,key:'dot-slot','data-live':dot?'yes':'no','data-unconfirmed':unconfirmed?'yes':undefined,'data-dot-epoch':dot?dotEpoch:undefined},dot&&h(DotCoordinatorNode,{...dot,openCard,key:'dot'}),unconfirmed&&h('div',{className:'dotUnconfirmed','data-last-dot-tasks':dotUnconfirmedTasks||undefined,'data-last-dot-status':'running',title:(dotUnconfirmedTasks?'Карточка в работе, последнее подтверждение: ':'Последнее подтверждение: ')+clock(dotUnconfirmedAt)},h('span',{className:'dotUnconfirmedArt','aria-hidden':true},h(DotNeuralArt)),h('strong',null,'Dot'),h('span',null,'Последний статус: в работе'),h('span',null,'Свежесть сигнала неизвестна · '+clock(dotUnconfirmedAt)))),
     h('svg', {key:'plasma',viewBox: '0 0 300 268', 'aria-hidden': 'true', focusable: 'false'},
       h('ellipse', {className: 'ahpc-orbit', cx: 150, cy: 134, rx: 144, ry: 103, transform: 'rotate(-15 150 134)'}),
       h('ellipse', {className: 'ahpc-orbit', cx: 150, cy: 134, rx: 139, ry: 111, transform: 'rotate(25 150 134)'}),
@@ -537,6 +537,30 @@ function useRoleData(ownClock=true){
 }
 const EXEC_CLIENTS=new Set(['dot','codex','deepseek','claude','opencode','local','other'])
 const roleKey=row=>row.key||row.role
+const CLIENT_NAMES=Object.freeze({dot:'Dot',codex:'Codex',deepseek:'DeepSeek',claude:'Claude',opencode:'OpenCode',local:'Локально',other:'Другой клиент'})
+const clientName=client=>CLIENT_NAMES[client]||null
+// A short completed request must be visible even if it finished between refreshes.
+// Only terminal facts from the current checked projection, never stale or inferred work.
+export function recentClientResults(data,tick){
+  return nestedRoleExecutions(data,tick).rows
+    .filter(r=>clientName(r.client)&&r.client!=='dot'&&['done','error'].includes(r.phase)&&tick-r.heartbeat<=45000)
+    .sort((a,b)=>b.heartbeat-a.heartbeat||a.key.localeCompare(b.key)).slice(0,2)
+}
+export function kernelActivity({roles,working,tasksFresh,sourceFresh,roleData,roleStatus,now,unconfirmedAt}){
+  const names=new Set()
+  if(roles.dot)names.add(roles.dot.savedStatus?'Dot (статус сохранён)':roles.dot.mixedStatus?'Dot (часть статусов сохранена)':'Dot')
+  for(const r of [...roles.core,...[...roles.byTask.values()].flat()])names.add(clientName(r.client)||r.label)
+  for(const b of working)for(const r of b.agentRuns||[])names.add(agentLabel(r.event))
+  const partial=roleStatus!=='ok'||!Array.isArray(roleData)||roleData.some(r=>r?.lost||r?.executions_status&&r.executions_status!=='ok'||r?.dot_status&&r.dot_status!=='ok')||nestedRoleExecutions(roleData,now).issues.size>0
+  const unavailable=!tasksFresh||!sourceFresh||partial
+  const inWork=working.some(b=>b.task?.status==='RUNNING'&&!eventWait(b.task))
+  const stale=!!unconfirmedAt||nestedRoleExecutions(roleData,now).rows.some(r=>r.label==='Сигнал устарел')||working.some(b=>(b.faded||[]).length)
+  const active=[...names].filter(Boolean)
+  const status=active.length?'Работают: '+active.join(' · ')+(unavailable?' · часть сигналов недоступна':''):
+    unavailable?'Сигналы работы недоступны':stale?'Нет свежего сигнала':inWork?'Задачи в работе · исполнитель не подтверждён':'Нет подтверждённой активной работы'
+  const recent=partial?[]:recentClientResults(roleData,now)
+  return {status,active,recent}
+}
 export function nestedRoleExecutions(data,tick){
  const byId=new Map(),conflicts=new Set(),issues=new Set()
  for(const parent of Array.isArray(data)?data:[]){
@@ -634,11 +658,11 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
  const core=[],byTask=new Map()
   let dot=null
   const parent=valid.get('dot-work'),hasModern=!!parent&&Object.hasOwn(parent,'dot_status')
-  const dotRows=hasModern?dotAttemptRows(data,tick).filter(r=>roleState(r,tick)==='Работает'):(parent?[parent]:[])
+  const dotRows=hasModern?reportedDotRows(data,tick,working,fresh): (parent?[parent]:[])
   const dotLinks=[]
   const cards=new Map([...working.map(b=>b.task),...knownTasks].map(t=>[t.id,t]))
   for(const row of [...valid.values()].filter(r=>r.role!=='dot-work').concat(nestedRoleExecutions(data,tick).rows,dotRows)){
-   const observed=row.source==='coordinator-execution-v1'?row.label==='Работает':roleState(row,tick)==='Работает'
+   const observed=row.source==='coordinator-execution-v1'?row.label==='Работает':roleState(row,tick)==='Работает'||row.role==='dot-work'&&row.reportedStatus===true
    if(!['start','heartbeat'].includes(row.phase)||row.lost||!observed)continue
    const known=fresh&&cards.get(row.task_id)
    const inactiveCard=known&&(known.status!=='RUNNING'||eventWait(known))
@@ -650,7 +674,7 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
       const branch=linkDot&&linked
       dotLinks.push({target:branch?branch.task:null,taskId:row.task_id,planId:row.plan_id,
         activePlanIds:branch?(branch.activePlanIds||[]).filter(id=>!row.plan_id||row.plan_id===id):[],
-        key:row.task_id||row.plan_id||'core', member:row.execution_id||String(row.started)})
+        key:row.task_id||row.plan_id||'core', member:row.execution_id||String(row.started), saved:row.reportedStatus===true, lastSignal:row.heartbeat, started:row.started})
       continue
    }
    if(inactiveCard)continue
@@ -664,7 +688,7 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
     const one=dotLinks.length===1?dotLinks[0]:null
     dot={role:'dot-work',label:'Dot',placement:'above-coordinator',target:one?.target||null,
       taskId:one?.taskId||null,planId:one?.planId||null,
-      activePlanIds:[...new Set(dotLinks.flatMap(x=>x.activePlanIds))],links:dotLinks,
+      activePlanIds:[...new Set(dotLinks.flatMap(x=>x.activePlanIds))],links:dotLinks, savedStatus:dotLinks.every(x=>x.saved), mixedStatus:dotLinks.some(x=>x.saved)&&dotLinks.some(x=>!x.saved), lastSignal:Math.max(...dotLinks.map(x=>x.lastSignal||0)),
       ...(hasModern?{streams:[...new Set(dotLinks.filter(x=>x.target).map(x=>x.key))].sort(),members:dotLinks.map(x=>x.member).sort()}:{}),
     }
   }
@@ -683,12 +707,16 @@ export function eligibleRolePlanIds(branch,linkedRoles,activePlans){
 export function resolveDotObservation(data,now,working,tasksFresh,motionReady,knownTasks=[]){
   const observation=dotObservationState(data,now,true)
   const roles=selectMapRoles(data,now,working,tasksFresh,true,knownTasks,motionReady)
-  if(observation.state!=='active')roles.dot=null
-  else if(roles.dot)roles.dot.linkageUnavailable=!motionReady||roles.dot.links.every(link=>link.taskId&&!link.target)
+  if(roles.dot){
+    // Explicit recorded work is not ended by the heartbeat TTL. Keep the same member and epoch.
+    observation.state='active'; observation.epoch=Math.min(...roles.dot.links.map(x=>x.started));
+    if(Array.isArray(observation.proof))observation.proof=observation.proof.map(x=>roles.dot.links.some(l=>l.member===x.id)?{...x,state:'active'}:x);
+    roles.dot.linkageUnavailable=!motionReady||roles.dot.links.every(link=>link.taskId&&!link.target)
+  }else if(observation.state!=='active')roles.dot=null
   if(observation.state==='active'&&!roles.dot)observation.state='unknown'
   const lastDotTasks=lastConfirmedDotTasks(data,now,working,motionReady)
   const staleNotice=lastDotTasks.size?{count:lastDotTasks.size,at:Math.max(...lastDotTasks.values())}:null
-  const standalone=observation.state==='expired'?dotAttemptRows(data,now).filter(r=>!r.task_id&&!r.plan_id&&roleState(r,now)==='Сигнал устарел'&&now-r.heartbeat<86400000):[]
+  const standalone=observation.state==='expired'?dotAttemptRows(data,now).filter(r=>!r.task_id&&!r.plan_id&&r.reported_active!==false&&roleState(r,now)==='Сигнал устарел'&&now-r.heartbeat<86400000):[]
   // Last-known identity remains visible only while the corresponding card is actually RUNNING.
   // It does not become a live role or a travelling pulse merely because the card remains open.
   const unconfirmedAt=!roles.dot?(staleNotice?.at??(standalone.length?Math.max(...standalone.map(r=>r.heartbeat)):null)):null
@@ -703,7 +731,7 @@ export function lastConfirmedDotTasks(data,now,working,complete){
   const attempts=Object.hasOwn(row,'dot_status')?dotAttemptRows(data,now):row.source==='coordinator-report'?[row]:[]
   const latest=new Map()
   for(const r of attempts){
-    if(!r.task_id)continue
+    if(!r.task_id||r.reported_active===false)continue
     const prev=latest.get(r.task_id)
     if(!prev||r.heartbeat>prev.heartbeat||(r.heartbeat===prev.heartbeat&&['done','error'].includes(r.phase)))latest.set(r.task_id,r)
   }
@@ -739,6 +767,21 @@ export function dotObservationState(data,now,complete){
   return {state,epoch:state==='unknown'?null:r.started}
 }
 // A bounded nested projection, not a local scan or inferred RUNNING card.
+export function reportedDotRows(data,now,working,fresh){
+  const rows=dotAttemptRows(data,now),latest=new Map()
+  for(const r of rows){
+    const key=r.task_id||r.plan_id||'core',prev=latest.get(key)
+    if(!prev||r.started>prev.started||r.started===prev.started&&(r.heartbeat>prev.heartbeat||r.heartbeat===prev.heartbeat&&['done','error'].includes(r.phase)))latest.set(key,r)
+  }
+  return [...latest.values()].filter(r=>['start','heartbeat'].includes(r.phase)&&r.reported_active!==false).flatMap(r=>{
+    const state=roleState(r,now)
+    if(state==='Работает')return [r]
+    if(state!=='Сигнал устарел'||r.reported_active!==true&&now-r.heartbeat>=86400000)return []
+    if(r.task_id&&(!fresh||!working.some(b=>b.taskId===r.task_id&&b.task?.path&&b.task.status==='RUNNING'&&!eventWait(b.task)&&(!r.plan_id||b.activePlanIds?.includes(r.plan_id)))))return []
+    if(!r.task_id&&r.plan_id)return [] // no persistent plan-only claim without a verified card
+    return [{...r,reportedStatus:true}]
+  })
+}
 export function dotAttemptRows(data,now){
   const parents=Array.isArray(data)?data.filter(r=>r?.role==='dot-work'):[]
   if(parents.length!==1||parents[0].lost||parents[0].dot_status!=='ok'||!Array.isArray(parents[0].dot_attempts)||parents[0].dot_attempts.length>512)return []
@@ -862,29 +905,29 @@ function DotNeuralArt(){
    h('circle',{cx:60,cy:60,r:28,fill:'url(#dotNeuralCore)',className:'dotCoreLight'}),
    h('circle',{cx:60,cy:60,r:4.7,fill:'#fafefc',className:'dotCoreSpark'})))
 }
-export function DotCoordinatorNode({target,taskId,planId,links=[],streams,streamEpochs,linkageUnavailable=false,openCard}){
+export function DotCoordinatorNode({target,taskId,planId,links=[],streams,streamEpochs,linkageUnavailable=false,savedStatus=false,mixedStatus=false,lastSignal=0,openCard}){
  const clickable=!!target&&typeof openCard==='function'
   const count=links.length||1
   const linkedCount=links.filter(x=>x.target).length
   const partial=linkedCount>0&&linkedCount<count
   const independent=links.length>0&&links.every(x=>!x.taskId&&!x.planId)
-  const details=['Dot · Личный помощник · Работает',count>1?'Параллельные потоки: '+count:null,...(linkageUnavailable?['Связь с карточками не подтверждена']:count>1?links.map(x=>x.taskId||x.planId||'Отдельная работа'):[taskId,planId]),clickable?'Открыть карточку задачи':null].filter(Boolean).join(' · ')
+  const details=['Dot · Личный помощник · '+(savedStatus?'В работе по сохранённому статусу; последний сигнал '+clock(lastSignal):'Работает'),count>1?'Параллельные потоки: '+count:null,...(linkageUnavailable?['Связь с карточками не подтверждена']:count>1?links.map(x=>x.taskId||x.planId||'Отдельная работа'):[taskId,planId]),clickable?'Открыть карточку задачи':null].filter(Boolean).join(' · ')
  return h('div',{className:'coreDotDock','data-role-node':'dot-work','data-placement':'above-coordinator',
     'data-role-target':clickable?target.id:undefined,'data-dot-independent':independent?'yes':undefined,'data-dot-streams':streams?.join(','),'data-dot-stream-epochs':streamEpochs,'data-dot-stream-count':count},
    h(clickable?'button':'span',{className:'mapAgent coreDotOrb',type:clickable?'button':undefined,title:details,'aria-label':details,
        onClick:clickable?()=>openCard(target):undefined,style:{'--orb-tone':'#93f0cd'}},
      h('span',{className:'agentPlasma dotLivingSphere','aria-hidden':true},h(DotNeuralArt)),
-     h('span',{className:'agentCaption'},h('strong',null,'Dot'),h('span',null,independent?'Работает · отдельно':linkageUnavailable?'Работает · без связи с карточками':partial?'Работает · связано '+linkedCount+' из '+count:count>1?'Работает · потоки: '+count:'Работает'))))
+     h('span',{className:'agentCaption'},h('strong',null,'Dot'),h('span',null,savedStatus?'В работе · статус сохранён':mixedStatus?'В работе · часть статусов сохранена':independent?'Работает · отдельно':linkageUnavailable?'Работает · без связи с карточками':partial?'Работает · связано '+linkedCount+' из '+count:count>1?'Работает · потоки: '+count:'Работает'))))
 }
 export function MapRoleNode({role,label,placement,target,taskId,planId,client,openCard}) {
  const linked=placement==='task'&&target
  const clickable=linked&&typeof openCard==='function'
  return h('div',{className:'mapRoleDock','data-placement':placement,'data-role-node':role,'data-role-target':linked?target.id:undefined},
    h(clickable?'button':'span',{className:'mapAgent mapRoleOrb',type:clickable?'button':undefined,
-     onClick:clickable?()=>openCard(target):undefined,title:[label,'Работает',taskId,planId,client?'Клиент: '+client:null].filter(Boolean).join(' · '),'aria-label':clickable?label+' · Работает · открыть '+target.id:undefined,
+     onClick:clickable?()=>openCard(target):undefined,title:[label,'Работает',taskId,planId,clientName(client)].filter(Boolean).join(' · '),'aria-label':clickable?label+' · Работает · открыть '+target.id:undefined,
      style:{'--orb-tone':'#7cf1c9'}},
      h('span',{className:'agentPlasma','aria-hidden':true},h('i'),h('i'),h('i')),
-     h('span',{className:'agentCaption'},h('strong',null,label),h('span',null,'Работает · '+(role==='dot-work'?'помощник':'агент')))))
+     h('span',{className:'agentCaption'},h('strong',null,label),h('span',null,clientName(client)?clientName(client)+' · работает':'Работает · '+(role==='dot-work'?'помощник':'агент')))))
 }
 export function CoreRoleNodes({rows=[]}){
  return rows.length?h('div',{className:'mapCoreRoles','aria-label':'Подтверждённая работа у Координатора'},
@@ -945,10 +988,12 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
     const linkedRoles=roles.byTask.get(b.taskId)||[]
     const dotTask=roles.dot?.links.some(x=>x.target?.id===b.taskId)
     const lastDot=lastDotTasks.get(b.taskId)
+     const recentRole=activity.recent.find(r=>r.task_id===b.taskId)
     const state=mapTaskState(b,graph,Boolean(linkedRoles.length||dotTask))
+     const cardRunning=tasksFresh&&t.status==='RUNNING'&&!eventWait(t)
     const notes=state==='snapshot'?'Снимок устарел':state==='wait'?'◷ В ожидании · '+[w.reason,w.trigger,w.until].filter(Boolean).join(' · ')
-      :state==='queued'?'В очереди':state==='planning'?'Планируется':state==='blocked'?'Заблокирована':dotTask?'Dot работает над задачей':state==='unknown'?'Источник событий недоступен':(activeRuns.length||linkedRoles.length)?null:lastDot?'В работе · Dot, последнее подтверждение '+clock(lastDot):b.runs.length?BRANCH_LABEL[b.runs[0].status]||'Нет подтверждённой работы':'Запуск не наблюдается'
-    return h('div',{key:b.taskId,className:'mapNode','data-id':b.taskId,'data-state':state,'data-dot-task':dotTask?'yes':undefined,'data-dot-last':!dotTask&&lastDot?'yes':undefined,'data-provider-active':b.agentRuns.length?'yes':undefined,'data-dot-plans':(dotPlansByTask.get(b.taskId)||[]).join(','),'data-role-task':linkedRoles.length?'yes':undefined,'data-role-plans':(rolePlansByTask.get(b.taskId)||[]).join(','),'data-depth':(b.agentRuns.length||linkedRoles.length||dotTask)?'near':['wait','queued','planning'].includes(state)?'far':'neutral','data-plans':b.activePlanIds.join(',')},
+      :state==='queued'?'В очереди':state==='planning'?'Планируется':state==='blocked'?'Заблокирована':dotTask?(roles.dot?.links.some(x=>x.target?.id===b.taskId&&x.saved)?'Dot · статус работы сохранён':'Dot работает над задачей'):state==='unknown'?'Источник событий недоступен':(activeRuns.length||linkedRoles.length)?null:lastDot?'Dot · последний статус: в работе · свежесть сигнала неизвестна':b.runs.length?BRANCH_LABEL[b.runs[0].status]||'Нет подтверждённой работы':cardRunning&&recentRole?clientName(recentRole.client)+(recentRole.phase==='done'?' · этап завершён':' · ошибка этапа'):cardRunning?'В работе · исполнение не подтверждено':'Запуск не наблюдается'
+    return h('div',{key:b.taskId,className:'mapNode','data-id':b.taskId,'data-card-running':cardRunning?'yes':undefined,'data-state':state,'data-dot-task':dotTask?'yes':undefined,'data-dot-last':!dotTask&&lastDot?'yes':undefined,'data-provider-active':b.agentRuns.length?'yes':undefined,'data-dot-plans':(dotPlansByTask.get(b.taskId)||[]).join(','),'data-role-task':linkedRoles.length?'yes':undefined,'data-role-plans':(rolePlansByTask.get(b.taskId)||[]).join(','),'data-depth':(b.agentRuns.length||linkedRoles.length||dotTask)?'near':['wait','queued','planning'].includes(state)?'far':'neutral','data-plans':b.activePlanIds.join(',')},
       h('button',{className:'ahpc-branch',disabled:!t.path,'data-status':state,onClick:()=>openCard(t)},
         h('span',{className:'ahpc-branch-id'},t.id),h('strong',null,t.title||t.id),notes&&h('span',{className:'mapNote'},notes)),
       (activeRuns.length>0||linkedRoles.length>0)&&h('div',{className:'mapAgents'+(linkedRoles.length?' withRoles':''),'aria-label':linkedRoles.length?'Исполнители и роли':'Исполнители'},
@@ -978,10 +1023,12 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
     part.ownerTotal>ownerPlans.length&&h('span',{className:'mapNote'},'В снимке показаны не все планы'))):null
   const any=groups.length>0
   const idle=motionReady&&!any&&!ownerBar&&!roles.dot&&!roles.core.length&&!unconfirmedAt
+  const activity=kernelActivity({roles,working,tasksFresh,sourceFresh,roleData,roleStatus,now:roleNow,unconfirmedAt})
   return h('div',{className:'ahpc mapped',ref:mapRef},h('style',null,CSS+MAPCSS),
     h('div',{className:'mapViewport'},ownerBar,
     h('div',{className:'ahpc-scene mapScene'+(!sizes[1]?' mono':'')+(any?'':' empty'),'data-idle':idle?'yes':undefined,'data-motion-ready':motionReady?'yes':'no','data-dot-observation':dotObservation.state,'data-dot-proof':dotProjection.proof},side(0),h(Core,{large:idle,roleNodesJson:coreRolesJson,dotJson,dotState:dotObservation.state,dotEpoch:dotObservation.epoch,dotProofJson:JSON.stringify(dotObservation.proof||null),dotUnconfirmedAt:unconfirmedAt,dotUnconfirmedTasks:lastDotTasks.size,openCard,energized:working.some(b=>b.agentRuns.length||roles.byTask.has(b.taskId)||roles.dot?.links.some(x=>x.target?.id===b.taskId))}),side(1))),
     h('div',{className:'coreNotices',role:'status'},
+      h('div',{className:'kernelActivity',title:activity.status},h('span',{className:'kernelActivityState','data-active':activity.active.length?'yes':'no'},activity.status),activity.recent.length>0&&h('span',{className:'kernelActivityRecent'},'Недавно: '+activity.recent.map(r=>[clientName(r.client),r.phase==='done'?'этап завершён':'ошибка',r.task_id].join(' · ')).join('  |  '))),
       !tasksFresh&&h('span',null,tasksLoading?'Загрузка задач…':'Снимок задач недоступен или устарел'),
       !sourceFresh&&h('span',null,observation===null?'Загрузка событий…':'Источник событий недоступен'),
       roleStatus==='unavailable'&&h('span',null,'Сигналы агентов недоступны'),
@@ -991,9 +1038,21 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
     h('div',{className:'mapTransitionLayer',ref:ghostRef,'aria-hidden':'true'}))
 }
 
-const MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;height:100%;min-height:0;min-width:0;overflow:hidden;position:relative;padding:clamp(9px,1.4vw,20px)}
+const MAPCSS = `
+ @keyframes card-work-breathe{0%,100%{opacity:.25}50%{opacity:.76}}
+ .threads [data-card-flow=yes]:not([data-leave=yes]) .beamMain{animation:card-work-breathe 4.6s ease-in-out infinite}
+ @keyframes last-dot-breathe{0%,100%{opacity:.72}50%{opacity:1}}
+ .dotUnconfirmed[data-last-dot-status=running] .dotUnconfirmedArt{animation:last-dot-breathe 4.6s ease-in-out infinite;filter:drop-shadow(0 0 13px #77f3e6)}
+ .map-motion-paused [data-card-flow=yes] .beamMain,.map-motion-paused .dotUnconfirmedArt{animation-play-state:paused}
+ @media(prefers-reduced-motion:reduce){.threads [data-card-flow=yes] .beamMain,.dotUnconfirmed[data-last-dot-status=running] .dotUnconfirmedArt{animation:none}}
+  .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;height:100%;min-height:0;min-width:0;overflow:hidden;position:relative;padding:clamp(9px,1.4vw,20px)}
  .coreNotices{display:flex;flex-wrap:wrap;gap:4px 14px;color:#bfcad9;font-size:12px}
  .coreNotices:not(:empty){padding-top:6px}
+ .kernelActivity{flex:0 0 100%;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:19px;font-size:12px;line-height:1.4;color:#bfcad9}
+ .kernelActivityState,.kernelActivityRecent{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .kernelActivityState[data-active=yes]{color:#9cebcf;font-weight:600}
+ .kernelActivityRecent{color:#b7c9de;text-align:right;font-size:11px;flex:0 1 auto}
+ @media(max-width:600px){.kernelActivity{gap:5px;flex-wrap:wrap;justify-content:flex-start}.kernelActivityRecent{text-align:left;flex:0 0 100%}}
  .mapViewport{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;overflow:auto;scrollbar-gutter:stable;border:1px solid #21415a;border-radius:14px;background:#0b1526;padding:0;overscroll-behavior:contain}
  .mapped .mapViewport>.mapOwner{flex:0 0 auto;padding:0 12px}
  .mapped .mapViewport>.mapScene{flex:1 0 auto;min-height:0;border:0;border-radius:0;overflow:hidden;align-content:center}
@@ -1117,7 +1176,7 @@ const MAPCSS = ` .ahpc.mapped{display:flex;flex-direction:column;flex:1 1 0;heig
  @keyframes dot-core-intent{0%,100%{transform:scale(.93);opacity:.85}44%{transform:scale(1.13);opacity:1}63%{transform:scale(1.02);opacity:.95}}
  .map-motion-paused .dotNeuralArt *{animation-play-state:paused!important}
  @media(prefers-reduced-motion:reduce){.dotNeuralArt *{animation:none!important}.dotFilamentPulse{stroke-dashoffset:37;opacity:.7}}
- @media(max-width:680px){.coreDotSlot[data-live=yes],.coreDotSlot[data-unconfirmed=yes]{min-height:142px}.coreDotSlot.dotReturning{height:142px}.coreDotDock .dotLivingSphere{--dot-size:92px}.dotUnconfirmedArt{width:92px;height:92px}}
+ @media(max-width:680px){.coreDotSlot[data-live=yes],.coreDotSlot[data-unconfirmed=yes]{min-height:142px;margin-top:24px}.coreDotSlot.dotReturning{height:142px}.coreDotDock .dotLivingSphere{--dot-size:92px}.dotUnconfirmedArt{width:92px;height:92px}}
  .coreDotDock button:focus-visible{outline:2px solid #93f0cd;outline-offset:2px}
  .mapped .ahpc-core>svg,.mapped .ahpc-core>canvas{grid-row:2;grid-column:1;position:relative;z-index:1}
  .mapped .ahpc-core>.ahpc-core-label{grid-row:3;grid-column:1}
@@ -1626,6 +1685,7 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
     const exactDotPlan=(k,id)=>observedDot(k)&&dotPlans.has(id)&&(k.dataset.dotPlans===undefined||k.dataset.dotPlans.split(',').includes(id))
     const exactRolePlan=(k,id)=>observedRole(k)&&rolePlans.has(id)&&(k.dataset.rolePlans||'').split(',').includes(id)
     const mapKids=[...scene.querySelectorAll('.mapNode[data-id]')],contributorsByPlan=new Map()
+     const runningPlans=new Set(mapKids.filter(k=>k.dataset.cardRunning==='yes').flatMap(k=>(k.dataset.plans||'').split(',').filter(Boolean)))
     for(const k of mapKids){
       if(k.dataset.state==='wait')continue
       const own=actualOwn(k)!==0
@@ -1640,11 +1700,11 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
      // Originate within the plasma; gradient fades the innermost segment,
      // and the actual canvas/SVG is layered above the physical ray.
      const from=[c.x+c.w*(small?.35:.5+side*.11),c.y+c.h*.49]
-     const connect=(id,a,b,kind,dim,inside,source,dotRoute,targetId,parentId)=>{
+     const connect=(id,a,b,kind,dim,inside,source,dotRoute,targetId,parentId,cardFlow=false)=>{
        if(!b||!b.w||!b.h)return
        const end=[b.x+(small?0:side<0?b.w:0),b.y+b.h/2]
        const lane=inside?Math.max(6,b.x-13):12+(side+1)*4
-       links.set(id,{a,b:end,side,kind,dim,small,lane,source,dotRoute,targetId,parentId})
+       links.set(id,{a,b:end,side,kind,dim,small,lane,source,dotRoute,targetId,parentId,cardFlow})
      }
      for(const node of group.querySelectorAll('.mapPlan[data-plan]')){
        const id=node.dataset.plan
@@ -1652,7 +1712,7 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
        const contributors=contributorsByPlan.get(id)||[]
         const soleDot=dotPlans.has(id)&&!rolePlans.has(id)&&contributors.length>0&&contributors.every(k=>
           actualOwn(k)===0&&exactDotPlan(k,id)&&!exactRolePlan(k,id))
-        connect('core:'+id,from,globalPlans.get(id),live?1:0,!live,false,true,soleDot?contributors.map(k=>k.dataset.id):null,id)
+        connect('core:'+id,from,globalPlans.get(id),live?1:0,!live,false,true,soleDot?contributors.map(k=>k.dataset.id):null,id,undefined,runningPlans.has(id)&&node.dataset.state!=='event-wait')
      }
      for(const kid of group.querySelectorAll('.mapNode[data-id]')){
        const branch=kid.querySelector('.ahpc-branch');if(!branch)continue
@@ -1662,10 +1722,10 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
         const dotEligible=pid=>exactDotPlan(kid,pid)
         const roleEligible=pid=>exactRolePlan(kid,pid)
         const dotRoute=dot&&!role&&kid.dataset.providerActive!=='yes'?id:null
-        if(!related.length)connect('core:'+id,from,b,own||(dot||role?1:0),!(own||dot||role),false,true,dotRoute,id)
+        if(!related.length)connect('core:'+id,from,b,own||(dot||role?1:0),!(own||dot||role),false,true,dotRoute,id,undefined,kid.dataset.cardRunning==='yes')
        for(const pid of related){
          const q=globalPlans.get(pid),linked=own||(dotEligible(pid)||roleEligible(pid)?1:0)
-         connect(pid+':'+id,[q.x+(small?12:side<0?0:q.w),q.y+(small?q.h:q.h/2)],b,linked,!linked,true,false,dotEligible(pid)&&!roleEligible(pid)&&!own?id:null,id,pid)
+         connect(pid+':'+id,[q.x+(small?12:side<0?0:q.w),q.y+(small?q.h:q.h/2)],b,linked,!linked,true,false,dotEligible(pid)&&!roleEligible(pid)&&!own?id:null,id,pid,kid.dataset.cardRunning==='yes'&&!planEls.some(e=>e.dataset.plan===pid&&e.dataset.state==='event-wait'))
        }
        // When an explicit event-wait plan is the only route, the observed
        // Dot task receives its own coordinator ray; the waiting plan stays dim.
@@ -1717,7 +1777,13 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
       if(l.dot&&id.startsWith('dot:core:')&&!motion.matches&&e.revealUntil>ms)staged.add(id.slice('dot:core:'.length))
       const isStaged=Boolean(l.dotRoute&&(Array.isArray(l.dotRoute)?l.dotRoute.length>0&&l.dotRoute.every(key=>staged.has(key)):staged.has(l.dotRoute)))
      if(e.staged!==isStaged){e.staged=isStaged;if(isStaged)e.group.setAttribute('data-dot-staged','yes');else e.group.removeAttribute('data-dot-staged')}
-     const hue=l.dot?'#93f0cd':l.dim?'#9889d6':l.side===1?'#adafff':'#67daff'
+           const cardFlow=ready&&l.cardFlow&&l.kind===0
+      if(e.cardFlow!==cardFlow){
+        e.cardFlow=cardFlow
+        if(cardFlow)e.group.setAttribute('data-card-flow','yes')
+        else e.group.removeAttribute('data-card-flow')
+      }
+      const hue=l.dot?'#93f0cd':l.dim?'#9889d6':l.side===1?'#adafff':'#67daff'
      if(e.dim!==l.dim){e.dim=l.dim;e.group.setAttribute('data-dim',l.dim?'yes':'no')}
      const d=l.dot||l.quietDot?dotBeamPath(l.a,l.b):connectorPath(l.a,l.b,l.side,l.small,l.lane)
      const coords={x1:l.a[0],y1:l.a[1],x2:l.b[0],y2:l.b[1]}
@@ -1739,7 +1805,7 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
    // Bounded geometry-follow window, not a permanent frame loop.
    if(ms<followUntil&&!motion.matches)queue()
  }
- new MutationObserver(records=>{if(!motion.matches&&records.some(r=>r.type==='attributes'&&['data-state','data-depth','data-dot-task','data-dot-plan','data-dot-plans','data-dot-streams','data-dot-independent','data-dot-stream-epochs','data-dot-proof','data-role-task','data-role-plan','data-role-plans','data-provider-active'].includes(r.attributeName)))followUntil=performance.now()+720;queue()}).observe(document.getElementById('root'),{childList:true,subtree:true,attributes:true,attributeFilter:['data-state','data-depth','data-dot-task','data-dot-plan','data-dot-plans','data-dot-streams','data-dot-independent','data-dot-stream-epochs','data-dot-proof','data-role-task','data-role-plan','data-role-plans','data-provider-active','data-plans','data-motion-ready','data-dot-observation']})
+ new MutationObserver(records=>{if(!motion.matches&&records.some(r=>r.type==='attributes'&&['data-state','data-depth','data-dot-task','data-dot-plan','data-dot-plans','data-dot-streams','data-dot-independent','data-dot-stream-epochs','data-dot-proof','data-role-task','data-role-plan','data-role-plans','data-provider-active'].includes(r.attributeName)))followUntil=performance.now()+720;queue()}).observe(document.getElementById('root'),{childList:true,subtree:true,attributes:true,attributeFilter:['data-state','data-depth','data-dot-task','data-dot-plan','data-dot-plans','data-dot-streams','data-dot-independent','data-dot-stream-epochs','data-dot-proof','data-role-task','data-role-plan','data-role-plans','data-provider-active','data-plans','data-card-running','data-motion-ready','data-dot-observation']})
  window.addEventListener('resize',queue)
  const depthMotion=event=>{
     const card=event.target?.closest?.('.mapNode,.mapPlan')

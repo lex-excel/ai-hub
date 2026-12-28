@@ -4005,6 +4005,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const [coreMenuOpen,setCoreMenuOpen]=React.useState(false)
       const coreMenuButton=React.useRef(null)
       const coreMenuPinned=React.useRef(false)
+      const [coreMenuPinnedUI,setCoreMenuPinnedUI]=React.useState(false)
+      const setCoreMenuPinned=value=>{coreMenuPinned.current=value;setCoreMenuPinnedUI(value)}
       const coreMenuTimer=React.useRef(null)
       const clearCoreMenuTimer=()=>{clearTimeout(coreMenuTimer.current);coreMenuTimer.current=null}
       React.useEffect(()=>()=>clearTimeout(coreMenuTimer.current),[])
@@ -4286,7 +4288,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         : view.name === 'projects' || view.name === 'project' ? 'projects'
         : 'panel'
       const activeTabLabel = (PANEL_TABS.find(item => item.key === activeTab) || PANEL_TABS[0]).label
-      const showTab = (tab) => {clearCoreMenuTimer();coreMenuPinned.current=false;setCoreMenuOpen(false);setView({ name: tab === 'panel' ? 'list' : tab })}
+      const showTab = (tab) => {clearCoreMenuTimer();setCoreMenuPinned(false);setCoreMenuOpen(false);setView({ name: tab === 'panel' ? 'list' : tab })}
       const showRules = view.name === 'rules'
       // В детали показываем отдельную строку с названием: подпись вкладки
       // говорит, где мы, а «Задача», «Агент · имя» и «Проект · имя» — что именно открыто.
@@ -4445,8 +4447,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         style: { display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box', minHeight: 0, padding: '12px 14px', gap: 10, fontSize: 13, lineHeight: 1.45 },
       },
         h('style', { key: 'panel-css' }, PANEL_CSS),
-        h('div',{className:'ahp-navigation','data-open':coreMenuOpen?'yes':'no',onMouseEnter:()=>{clearCoreMenuTimer();if(activeTab==='coordination')setCoreMenuOpen(true)},onMouseLeave:e=>{clearCoreMenuTimer();if(activeTab==='coordination'&&!coreMenuPinned.current){const nav=e.currentTarget;coreMenuTimer.current=setTimeout(()=>{coreMenuTimer.current=null;if(!coreMenuPinned.current&&!nav.contains(document.activeElement))setCoreMenuOpen(false)},1000)}},onBlur:e=>{if(activeTab==='coordination'&&!coreMenuPinned.current&&!e.currentTarget.contains(e.relatedTarget)){clearCoreMenuTimer();setCoreMenuOpen(false)}},onKeyDown:e=>{if(activeTab==='coordination'&&e.key==='Escape'){e.preventDefault();clearCoreMenuTimer();coreMenuPinned.current=false;setCoreMenuOpen(false);coreMenuButton.current?.focus()}}},
-        activeTab==='coordination'&&h('button',{className:'ahp-core-menu-trigger',ref:coreMenuButton,type:'button','aria-label':'Меню навигации','aria-expanded':coreMenuOpen,'aria-controls':uidRef.current+'-core-nav',onClick:()=>{clearCoreMenuTimer();coreMenuPinned.current=!coreMenuPinned.current;setCoreMenuOpen(coreMenuPinned.current)}},'⌄'),
+        h('div',{className:'ahp-navigation','data-open':coreMenuOpen?'yes':'no',onMouseEnter:()=>{clearCoreMenuTimer();if(activeTab==='coordination')setCoreMenuOpen(true)},onMouseLeave:e=>{clearCoreMenuTimer();if(activeTab==='coordination'&&!coreMenuPinned.current){const nav=e.currentTarget;coreMenuTimer.current=setTimeout(()=>{coreMenuTimer.current=null;if(!coreMenuPinned.current&&!nav.contains(document.activeElement))setCoreMenuOpen(false)},1000)}},onBlur:e=>{if(activeTab==='coordination'&&!coreMenuPinned.current&&!e.currentTarget.contains(e.relatedTarget)){clearCoreMenuTimer();setCoreMenuOpen(false)}},onKeyDown:e=>{if(activeTab==='coordination'&&e.key==='Escape'){e.preventDefault();clearCoreMenuTimer();setCoreMenuPinned(false);setCoreMenuOpen(false);coreMenuButton.current?.focus()}}},
+        activeTab==='coordination'&&h('button',{className:'ahp-core-menu-trigger',ref:coreMenuButton,type:'button','aria-label':coreMenuPinnedUI?'Снять закрепление меню':'Закрепить меню навигации','aria-expanded':coreMenuOpen,'aria-pressed':coreMenuPinnedUI,'data-pinned':coreMenuPinnedUI?'yes':'no',title:coreMenuPinnedUI?'Снять закрепление меню':'Закрепить меню навигации','aria-controls':uidRef.current+'-core-nav',onClick:()=>{clearCoreMenuTimer();const pinned=!coreMenuPinned.current;setCoreMenuPinned(pinned);setCoreMenuOpen(pinned)}},coreMenuPinnedUI?'Закреплено ×':coreMenuOpen?'Закрепить':'⌄'),
         h('div', { className: 'ahp-topnav',id:uidRef.current+'-core-nav', style: { display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, minWidth: 0 } },
           h(PanelTabs, {
             value: activeTab,
