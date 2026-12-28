@@ -1,4 +1,4 @@
-# AI-Hub — обновление домашнего экземпляра.
+﻿# AI-Hub — обновление домашнего экземпляра.
 #
 # Порядок: копия → получение версии → профиль Harness и панель → проверки.
 # Использование:
@@ -105,7 +105,9 @@ if (-not $python) {
     if (-not $SkipDoctor) {
         Write-Host ""
         Write-Host "Самопроверка:"
-        & $python.Source @pythonArgs -B (Join-Path $hub 'tools\hub.py') doctor
+        $doctorArgs = @('doctor')
+        if (-not $InstallProfile) { $doctorArgs += '--core' }
+        & $python.Source @pythonArgs -B (Join-Path $hub 'tools\hub.py') @doctorArgs
         if ($LASTEXITCODE -ne 0) { Write-Bad "doctor вернул код $LASTEXITCODE" }
     }
     if (-not $SkipTests) {

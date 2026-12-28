@@ -254,6 +254,43 @@ class SyncTests(unittest.TestCase):
         rows = learn.load_ledger(self.ledger)
         self.assertNotIn("T-0004", {row["task"] for row in rows})
 
+    def test_sync_current_card_status_is_authoritative(self):
+        path = self.tasks / "T-0001-test.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("status: COMPLETED", "status: FAILED"), encoding="utf-8")
+        learn.sync(spend_path=self.spend, tasks_dir=self.tasks, ledger=self.ledger)
+        row = next(r for r in learn.load_ledger(self.ledger) if r["task"] == "T-0001")
+        self.assertFalse(row["accepted"])
+
+    def test_sync_reopen_reclose_retains_manual_and_run_evidence(self):
+        kwargs = dict(spend_path=self.spend, tasks_dir=self.tasks, ledger=self.ledger)
+        path = self.tasks / "T-0001-test.md"
+        closed = path.read_text(encoding="utf-8")
+        manual = learn.record("T-0001", "code-review", "standard", accepted=True, ledger=self.ledger)
+        run = learn.record("T-0001", "code-review", "fast", run_id="fixture-run", ledger=self.ledger)
+        learn.sync(**kwargs)
+        path.write_text(closed.replace("status: COMPLETED", "status: RUNNING"), encoding="utf-8")
+        learn.sync(**kwargs)  # Spend still claims COMPLETED.
+        rows = learn.load_ledger(self.ledger)
+        self.assertIn(manual, rows)
+        self.assertIn(run, rows)
+        self.assertFalse(any(r["task"] == "T-0001" and r.get("source") == "spend-sync" for r in rows))
+        path.write_text(closed, encoding="utf-8")
+        learn.sync(**kwargs)
+        rows = learn.load_ledger(self.ledger)
+        self.assertEqual([r["accepted"] for r in rows if r["task"] == "T-0001" and r.get("source") == "spend-sync"], [True])
+        learn.sync(**kwargs)
+        self.assertEqual(learn.load_ledger(self.ledger), rows)
+
+    def test_sync_missing_spend_or_card_invalidates_derived_verdict(self):
+        kwargs = dict(spend_path=self.spend, tasks_dir=self.tasks, ledger=self.ledger)
+        learn.sync(**kwargs)
+        report = json.loads(self.spend.read_text(encoding="utf-8"))
+        del report["tasks"]["T-0001"]
+        self.spend.write_text(json.dumps(report), encoding="utf-8")
+        (self.tasks / "T-0002-test.md").unlink()
+        learn.sync(**kwargs)
+        self.assertEqual(learn.load_ledger(self.ledger), [])
+
     def test_sync_is_idempotent(self):
         kwargs = dict(spend_path=self.spend, tasks_dir=self.tasks, ledger=self.ledger,
                       config={"min_samples": 3, "routes": []})

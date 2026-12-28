@@ -181,6 +181,47 @@ class ContextTests(DelegateFixture):
         with self.assertRaisesRegex(delegate.DelegateError,"waiting"):
             delegate.build_plan("T-0040",route_name="standard",task_type="code-change",continuation=True)
 
+    def test_unchanged_checkpoint_cannot_launch_twice_across_routes(self):
+        meta, body = self.make_checkpoint("Stage B", "stage-b")
+        hub.write_task(self.task, meta, body)
+        plan = delegate.build_plan("T-0040", route_name="standard", task_type="code-change",
+                                   part="Stage B", part_id="stage-b", continuation=True)
+        effect = self.root / "effect.txt"
+        plan["command"] = [sys.executable, "-c",
+                           "from pathlib import Path; p=Path(" + repr(str(effect)) + "); p.open('a').write('x')"]
+        with patch.object(delegate.Observation, "start"), patch.object(delegate.Observation, "stop"), patch.object(delegate.Observation, "emit"):
+            result = delegate.execute(plan, execute=True)
+            self.assertTrue(result["executed"])
+            marker = delegate._checkpoint_claim_path(plan)
+            self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["run_id"], result["run_id"])
+            with patch.object(delegate.subprocess, "Popen") as launch, patch.object(delegate.budget_tool, "reserve") as reserve:
+                with self.assertRaisesRegex(delegate.DelegateError, "already claimed"):
+                    delegate.execute({**plan, "route": "fast"}, execute=True)
+                launch.assert_not_called()
+                reserve.assert_not_called()
+            self.assertEqual(effect.read_text(), "x")
+            # A new curated handoff, after reconciling the original, is a distinct claim.
+            updated = body + body.splitlines()[-1].replace("Stage A", "Stage B reconciled") + "\n"
+            hub.write_task(self.task, meta, updated)
+            fresh = delegate.build_plan("T-0040", route_name="standard", task_type="code-change",
+                                        part="Stage B", part_id="stage-b", continuation=True)
+            self.assertNotEqual(fresh["checkpoint_id"], plan["checkpoint_id"])
+            self.assertFalse(delegate._checkpoint_claim_path(fresh).exists())
+
+    def test_claim_at_launch_boundary_survives_failed_spawn(self):
+        meta, body = self.make_checkpoint()
+        hub.write_task(self.task, meta, body)
+        plan = delegate.build_plan("T-0040", route_name="standard", task_type="code-change", continuation=True)
+        plan["_launch_validated"] = True
+        with patch.object(delegate.subprocess, "Popen", side_effect=OSError("fixture launch failure")):
+            result = delegate._execute(plan)
+        self.assertFalse(result["executed"])
+        self.assertTrue(delegate._checkpoint_claim_path(plan).exists())
+        with patch.object(delegate.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(delegate.DelegateError, "already claimed"):
+                delegate.execute(plan, execute=True)
+            launch.assert_not_called()
+
     def test_post_reserve_race_releases_definite_no_launch(self):
         # Offline budget mock and fake route plan, never actually launch.
         meta,body=self.make_checkpoint()

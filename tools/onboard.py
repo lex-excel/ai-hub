@@ -618,9 +618,12 @@ def render(report: dict) -> str:
     lines += [
         "",
         "Дальше:",
-        "  1. Впишите ключи в .env (нужен хотя бы один провайдер) — имена есть в .env.example.",
-        "  2. Установите панель: powershell -ExecutionPolicy Bypass -File scripts\\setup-home.ps1 -InstallProfile",
-        "  3. Проверка: python tools\\hub.py doctor --deep",
+        "  1. Core работает без API-ключей и без профиля Harness.",
+        "  2. Проверка: python tools\\hub.py doctor --core",
+        "  3. Панель: python -B integrations/web-panel/server.py --root . --port 8765",
+        "     Откройте http://127.0.0.1:8765/ (только локально).",
+        "     По желанию подключите один ИИ-клиент; ключи в .env нужны только для выбранного API.",
+        "     Harness-профиль только по явному выбору: setup-home.ps1 -InstallProfile (см. docs/INSTALL.md).",
         "  4. Задачи: python tools\\hub.py task new \"...\" --project "
         + (projects[0]["slug"] if projects else "general"),
     ]
