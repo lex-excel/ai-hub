@@ -243,9 +243,15 @@ def read_executions(root, allowed, now=None):
         return rows, 'unavailable'
     status = 'partial' if malformed else 'ok'
     links = {}
+    latest = {}
     for execution in identifiers:
         try:
             event = validate(parse(bounded(root, event_path(root, execution), 1024)), execution, allowed, now)
+            key=(event['role'],event['task_id'],event['plan_id'],event['client'])
+            rank=(event['started'],event['heartbeat'],event['phase'] in TERMINAL)
+            previous=latest.get(key)
+            if previous is None or rank>previous[0]:latest[key]=(rank,execution)
+            elif rank==previous[0]:latest[key]=(rank,None)
             if event['phase'] in TERMINAL and now-event['heartbeat'] >= TERMINAL_VIEW_MS:
                 continue  # Keep local history, not an indefinitely repeated terminal signal.
             link = (event['task_id'], event['plan_id'])
@@ -265,6 +271,13 @@ def read_executions(root, allowed, now=None):
         except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
             status = 'partial'
     for values in rows.values():
+        # Explicit work status and freshness are distinct. Keep the latest
+        # terminal decision even after its receipt has aged out of the projection.
+        for row in values:
+            key=(row['role'],row['task_id'],row['plan_id'],row['client'])
+            winner=latest.get(key,(None,None))[1]
+            row['reported_active']=bool(winner and row['phase'] in ACTIVE and
+                     row['execution_id']==hashlib.sha256(('role-execution:'+winner).encode('ascii')).hexdigest())
         values.sort(key=lambda r: (r['heartbeat'],r['execution_id']), reverse=True)
     return rows, status
 

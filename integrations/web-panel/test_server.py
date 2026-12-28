@@ -25,6 +25,8 @@ class Tests(unittest.TestCase):
   with self.assertRaises(HTTPError) as c:self.get(p,headers)
   self.assertEqual(c.exception.code,code)
  def test_health(self):self.assertTrue(json.load(self.get('/api/health'))['ready'])
+ def test_no_duplicate_listener(self):
+  with self.assertRaises(OSError):PanelServer(Path(self.tmp.name),self.server.server_port,public=Path(self.tmp.name)/'public',rules=[])
  def test_static(self):self.assertIn(b'AI-Hub',self.get('/').read())
  def test_safe_snapshot(self):
   v=json.loads(json.load(self.get(self.path('storage/tasks.json')))['text']);self.assertEqual(v['tasks']['items'][0],{'id':'T-0001','title':'Тест'})

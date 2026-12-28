@@ -8,6 +8,7 @@ import sys
 import time
 import hashlib
 import threading
+import socket
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit, parse_qs
@@ -138,6 +139,13 @@ class ObservationCache:
 
 class PanelServer(ThreadingHTTPServer):
     daemon_threads=True
+    def server_bind(self):
+        # On Windows SO_REUSEADDR permits multiple independent listeners on
+        # the same localhost port. Prevent an old dashboard serving stale code.
+        if os.name=='nt' and hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
+            self.allow_reuse_address=False
+            self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+        return super().server_bind()
     def __init__(self,root,port=DEFAULT_PORT,public=None,rules=None):
         self.root=Path(root).resolve(strict=True)
         self.public=Path(public or (BASE/'public')).resolve(strict=True)

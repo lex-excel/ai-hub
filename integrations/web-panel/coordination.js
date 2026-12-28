@@ -549,7 +549,12 @@ export function recentClientResults(data,tick){
 export function kernelActivity({roles,working,tasksFresh,sourceFresh,roleData,roleStatus,now,unconfirmedAt}){
   const names=new Set()
   if(roles.dot)names.add(roles.dot.savedStatus?'Dot (статус сохранён)':roles.dot.mixedStatus?'Dot (часть статусов сохранена)':'Dot')
-  for(const r of [...roles.core,...[...roles.byTask.values()].flat()])names.add(clientName(r.client)||r.label)
+  const roleNames=new Map()
+  for(const r of [...roles.core,...[...roles.byTask.values()].flat()]){
+    const name=clientName(r.client)||r.label,prev=roleNames.get(name)||{fresh:false,saved:false}
+    roleNames.set(name,{fresh:prev.fresh||!r.savedStatus,saved:prev.saved||!!r.savedStatus})
+  }
+  for(const [name,state] of roleNames)names.add(name+(state.saved?(state.fresh?' (часть статусов сохранена)':' (статус сохранён)'):''))
   for(const b of working)for(const r of b.agentRuns||[])names.add(agentLabel(r.event))
   const partial=roleStatus!=='ok'||!Array.isArray(roleData)||roleData.some(r=>r?.lost||r?.executions_status&&r.executions_status!=='ok'||r?.dot_status&&r.dot_status!=='ok')||nestedRoleExecutions(roleData,now).issues.size>0
   const unavailable=!tasksFresh||!sourceFresh||partial
@@ -578,6 +583,7 @@ export function nestedRoleExecutions(data,tick){
         !Number.isSafeInteger(e.started)||!Number.isSafeInteger(e.heartbeat)||
         e.started<=0||e.heartbeat<e.started||e.heartbeat>tick||
         e.phase==='heartbeat'&&e.heartbeat===e.started){issues.add(parent.role);continue}
+     if(e.reported_active!==undefined&&typeof e.reported_active!=='boolean'){issues.add(parent.role);continue}
      const active=['start','heartbeat'].includes(e.phase)&&e.evidence==='observed-running'&&['fresh','stale'].includes(e.freshness)
      const terminal=['done','error'].includes(e.phase)&&e.evidence==='callback'&&e.freshness==='terminal'
      if(!active&&!terminal){issues.add(parent.role);continue}
@@ -586,7 +592,7 @@ export function nestedRoleExecutions(data,tick){
        e.freshness==='fresh'&&tick-e.heartbeat<120000?'Работает':'Сигнал устарел'
      // Never display the opaque execution ID; store only as an internal React key.
      const row={role:parent.role,name:parent.name,source:e.source,task_id:e.task_id,plan_id:e.plan_id,
-       client:e.client,phase:e.phase,started:e.started,heartbeat:e.heartbeat,label,key:'execution:'+e.execution_id}
+       client:e.client,phase:e.phase,started:e.started,heartbeat:e.heartbeat,label,reportedActive:e.reported_active===true,key:'execution:'+e.execution_id}
      const previous=byId.get(e.execution_id)
      if(previous&&['role','task_id','plan_id','client','started'].some(key=>row[key]!==previous[key])){
        conflicts.add(e.execution_id);issues.add(parent.role);issues.add(previous.role);continue
@@ -629,8 +635,9 @@ export function RoleView({working=[],knownTasks=[],plans=[],knownPlans=[],fresh=
      const waiting=known&&!closed&&(eventWait(known)||ownerTask(known)||known.waiting?.on==='owner'||(r.task_id?known.status!=='RUNNING':known.status!=='ACTIVE'))
      const exactPlan=!r.task_id||!r.plan_id||branch?.activePlanIds?.includes(r.plan_id)
      const target=exactPlan?known:null
-     const state=closed?'stale':waiting?'wait':live?'active':stale?'stale':'error'
-     const label=closed?'Карточка закрыта':waiting?'Ожидает':stale?'Нет свежего сигнала':r.label
+     const saved=!!target&&target.status==='RUNNING'&&!waiting&&!closed&&r.reportedActive===true&&stale
+     const state=closed?'stale':waiting?'wait':live||saved?'active':stale?'stale':'error'
+     const label=closed?'Карточка закрыта':waiting?'Ожидает':saved?(clientName(r.client)?clientName(r.client)+' · статус сохранён':'Статус работы сохранён'):stale?'Нет свежего сигнала':r.label
      const id=r.task_id||r.plan_id
      const props=target?.path&&openCard?{type:'button',onClick:()=>openCard(target)}:{}
      return h(props.onClick?'button':'span',{...props,className:'roleStripItem',key:roleKey(r),'data-role':r.role,'data-agent-state':state,
@@ -662,12 +669,13 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
   const dotLinks=[]
   const cards=new Map([...working.map(b=>b.task),...knownTasks].map(t=>[t.id,t]))
   for(const row of [...valid.values()].filter(r=>r.role!=='dot-work').concat(nestedRoleExecutions(data,tick).rows,dotRows)){
-   const observed=row.source==='coordinator-execution-v1'?row.label==='Работает':roleState(row,tick)==='Работает'||row.role==='dot-work'&&row.reportedStatus===true
-   if(!['start','heartbeat'].includes(row.phase)||row.lost||!observed)continue
    const known=fresh&&cards.get(row.task_id)
    const inactiveCard=known&&(known.status!=='RUNNING'||eventWait(known))
    const linked=fresh&&row.task_id&&working.find(b=>b.taskId===row.task_id&&b.task?.path&&
      b.task.status==='RUNNING'&&!eventWait(b.task)&&(!row.plan_id||b.activePlanIds?.includes(row.plan_id)))
+   const savedRole=!!linked&&row.source==='coordinator-execution-v1'&&row.reportedActive===true&&row.label==='Сигнал устарел'
+   const observed=row.source==='coordinator-execution-v1'?row.label==='Работает'||savedRole:roleState(row,tick)==='Работает'||row.role==='dot-work'&&row.reportedStatus===true
+   if(!['start','heartbeat'].includes(row.phase)||row.lost||!observed)continue
    if(row.role==='dot-work'){
       // A fresh report may precede its card. Only a verified card receives a ray.
       if(inactiveCard&&(hasModern||allowUnlinkedDot)||hasModern&&row.task_id&&!linked&&!allowUnlinkedDot)continue
@@ -678,7 +686,7 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
       continue
    }
    if(inactiveCard)continue
-   const item={role:row.role,label:row.name||row.role,key:roleKey(row),placement:linked?'task':'core',target:linked?linked.task:null,planId:row.plan_id,taskId:row.task_id,client:row.source==='coordinator-execution-v1'?row.client:null}
+   const item={role:row.role,label:row.name||row.role,key:roleKey(row),placement:linked?'task':'core',target:linked?linked.task:null,planId:row.plan_id,taskId:row.task_id,client:row.source==='coordinator-execution-v1'?row.client:null,savedStatus:savedRole,lastSignal:row.heartbeat}
    if(linked){
      if(!byTask.has(linked.taskId))byTask.set(linked.taskId,[])
      byTask.get(linked.taskId).push(item)
@@ -919,15 +927,15 @@ export function DotCoordinatorNode({target,taskId,planId,links=[],streams,stream
      h('span',{className:'agentPlasma dotLivingSphere','aria-hidden':true},h(DotNeuralArt)),
      h('span',{className:'agentCaption'},h('strong',null,'Dot'),h('span',null,savedStatus?'В работе · статус сохранён':mixedStatus?'В работе · часть статусов сохранена':independent?'Работает · отдельно':linkageUnavailable?'Работает · без связи с карточками':partial?'Работает · связано '+linkedCount+' из '+count:count>1?'Работает · потоки: '+count:'Работает'))))
 }
-export function MapRoleNode({role,label,placement,target,taskId,planId,client,openCard}) {
+export function MapRoleNode({role,label,placement,target,taskId,planId,client,savedStatus=false,lastSignal=0,openCard}) {
  const linked=placement==='task'&&target
  const clickable=linked&&typeof openCard==='function'
  return h('div',{className:'mapRoleDock','data-placement':placement,'data-role-node':role,'data-role-target':linked?target.id:undefined},
    h(clickable?'button':'span',{className:'mapAgent mapRoleOrb',type:clickable?'button':undefined,
-     onClick:clickable?()=>openCard(target):undefined,title:[label,'Работает',taskId,planId,clientName(client)].filter(Boolean).join(' · '),'aria-label':clickable?label+' · Работает · открыть '+target.id:undefined,
+     onClick:clickable?()=>openCard(target):undefined,title:[label,savedStatus?'В работе · статус сохранён; последний сигнал '+clock(lastSignal):'Работает',taskId,planId,clientName(client)].filter(Boolean).join(' · '),'aria-label':clickable?label+(savedStatus?' · В работе, статус сохранён':' · Работает')+' · открыть '+target.id:undefined,
      style:{'--orb-tone':'#7cf1c9'}},
      h('span',{className:'agentPlasma','aria-hidden':true},h('i'),h('i'),h('i')),
-     h('span',{className:'agentCaption'},h('strong',null,label),h('span',null,clientName(client)?clientName(client)+' · работает':'Работает · '+(role==='dot-work'?'помощник':'агент')))))
+     h('span',{className:'agentCaption'},h('strong',null,label),h('span',null,clientName(client)?clientName(client)+(savedStatus?' · статус сохранён':' · работает'):savedStatus?'В работе · статус сохранён':'Работает · '+(role==='dot-work'?'помощник':'агент')))))
 }
 export function CoreRoleNodes({rows=[]}){
  return rows.length?h('div',{className:'mapCoreRoles','aria-label':'Подтверждённая работа у Координатора'},

@@ -22,6 +22,28 @@ class ExecutionFixture(unittest.TestCase):
             return re.attest(self.root,phase,evidence='callback' if phase in re.TERMINAL else 'observed-running',observed_at=self.now,**kwargs)
     def read(self):return re.read_executions(self.root,{'analyst','model-watch'},self.now)
     def start(self,role='analyst',task='T-0100',**kwargs):return self.emit('start',role=role,task=task,**kwargs)
+    def test_role_reported_state_survives_staleness_and_terminal_view(self):
+        first=self.start(client="codex")
+        self.now+=re.TTL_MS+1
+        rows,status=self.read();self.assertEqual(status,"ok")
+        self.assertEqual((rows["analyst"][0]["freshness"],rows["analyst"][0]["reported_active"]),("stale",True))
+        second=self.start(client="codex")
+        self.now+=1
+        self.emit("done",execution=first)
+        rows,status=self.read();self.assertEqual(sum(r["reported_active"] for r in rows["analyst"]),1)
+        self.assertTrue(any(r["phase"]=="start" and r["reported_active"] for r in rows["analyst"]))
+        self.now+=re.TTL_MS+1
+        third=self.start(client="codex")
+        self.now+=1;self.emit("done",execution=third)
+        self.now+=re.TERMINAL_VIEW_MS+1
+        rows,status=self.read();self.assertEqual(status,"ok")
+        self.assertFalse(any(r["reported_active"] for r in rows["analyst"]))
+    def test_role_reported_state_is_separate_per_provider_and_task(self):
+        self.start(client="codex");self.start(client="deepseek");self.start(task="T-0101",client="codex")
+        self.now+=re.TTL_MS+1
+        rows,status=self.read()
+        self.assertEqual(status,"ok");self.assertEqual(sum(r["reported_active"] for r in rows["analyst"]),3)
+
     def test_dot_reported_status_survives_freshness_and_terminal_history(self):
         def emit(phase, **kwargs):
             with patch.object(re,'clock',return_value=self.now):
