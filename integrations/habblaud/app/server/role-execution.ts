@@ -78,3 +78,34 @@ export function summarizeExecution(rows:Execution[],coverage:Coverage,scheduled:
   const key=shown.length?createHash('sha256').update(shown.map(r=>r.execution_id+':'+(r.freshness==='fresh'?'active':r.phase+':'+r.freshness)).sort().join('|')+'|'+scheduled+'|'+ref).digest('hex'):null;
   return {label,title,detail,key};
 }
+
+// Dot is a task attribution only, not role telemetry. Match the local Python
+// projection's latest-attempt precedence, including old terminal receipts.
+const DOT_FILE=/^dot-work-([a-f0-9]{32})\.json$/;
+const DOT_KEYS='execution,heartbeat,phase,plan_id,role,source,started,task_id';
+type DotEvent={execution:string;heartbeat:number;phase:'start'|'heartbeat'|'done'|'error';plan_id:string|null;role:'dot-work';source:'coordinator-report';started:number;task_id:string|null};
+export type DotAttribution='fresh'|'saved';
+const dotTerminal=(e:DotEvent)=>e.phase==='done'||e.phase==='error';
+function parseDot(raw:string,name:string,now:number):DotEvent{
+  if(raw.includes('\\'))throw Error('escaped fields');
+  const keys=[...raw.matchAll(/"([a-z_]+)"\s*:/g)].map(m=>m[1]);
+  if(keys.length!==8||new Set(keys).size!==8)throw Error('duplicate fields');
+  const e=JSON.parse(raw);
+  if(!e||typeof e!=='object'||Array.isArray(e)||Object.keys(e).sort().join(',')!==DOT_KEYS||typeof e.execution!=='string'||!/^[a-f0-9]{32}$/.test(e.execution)||(name!=='dot-work.json'&&DOT_FILE.exec(name)?.[1]!==e.execution)||e.role!=='dot-work'||e.source!=='coordinator-report'||!['start','heartbeat','done','error'].includes(e.phase)||!(e.task_id===null||typeof e.task_id==='string'&&TASK.test(e.task_id))||!(e.plan_id===null||typeof e.plan_id==='string'&&PLAN.test(e.plan_id))||!Number.isSafeInteger(e.started)||!Number.isSafeInteger(e.heartbeat)||e.started<=0||e.heartbeat<e.started||e.heartbeat>now||e.phase==='start'&&e.started!==e.heartbeat||e.phase==='heartbeat'&&e.started===e.heartbeat)throw Error('Dot schema');
+  return e;
+}
+export function dotAttributions(root:string,now=Date.now()):Map<string,DotAttribution>{
+  // Fail closed for any partial inventory: old receipts can suppress an active winner.
+  try{
+    const inventory=()=>{const all=scan(root,['storage','role-signals'],MAX_SCAN,true);const names=all.filter(n=>n==='dot-work.json'||DOT_FILE.test(n)).sort();if(names.length>MAX_FILES||all.some(n=>n.toLowerCase().startsWith('dot-work')&&n!=='dot-work.lock'&&n!=='dot-work.json'&&!DOT_FILE.test(n)))throw Error('Dot namespace');return names;};
+    const names=inventory(),seen=new Set<string>(),fresh=new Set<string>(),latest=new Map<string,{e:DotEvent;tie:boolean}>();
+    const key=(e:DotEvent)=>e.task_id??('standalone:'+(e.plan_id??''));
+    const compare=(a:DotEvent,b:DotEvent)=>a.started-b.started||a.heartbeat-b.heartbeat||Number(dotTerminal(a))-Number(dotTerminal(b));
+    for(const name of names){const e=parseDot(bounded(root,['storage','role-signals',name],1024),name,now);if(seen.has(e.execution))throw Error('duplicate Dot identity');seen.add(e.execution);const k=key(e),old=latest.get(k);
+      const rank=old?compare(e,old.e):1;if(rank>0)latest.set(k,{e,tie:false});else if(rank===0&&old)old.tie=true;
+      if(!dotTerminal(e)&&now-e.heartbeat<TTL){if(fresh.has(k))throw Error('duplicate active Dot task');fresh.add(k);if(e.task_id!==null)links(root,e.task_id,e.plan_id);else if(e.plan_id!==null)fields(root,'plans',e.plan_id);}
+    }
+    const result=new Map<string,DotAttribution>();for(const {e,tie} of latest.values())if(!tie&&e.task_id!==null&&!dotTerminal(e)){try{links(root,e.task_id,e.plan_id);}catch{if(now-e.heartbeat<TTL)throw Error('fresh Dot link');continue;}result.set(e.task_id,now-e.heartbeat<TTL?'fresh':'saved');}
+    if(JSON.stringify(names)!==JSON.stringify(inventory()))throw Error('Dot membership changed');return result;
+  }catch{return new Map();}
+}

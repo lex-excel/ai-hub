@@ -8,9 +8,10 @@ import type { Camera } from '../camera';
 import { BUILDING_H, COL_W, CORE_COLS, CORRIDOR_Y } from '../constants';
 import { layoutExterior, slotShell, type ExteriorLayout, type SlotShell } from '../layout/exterior';
 import { slotAt } from '../layout/geometry';
+import { OUTDOOR } from '../path/grid';
 import { HUB_PLANS_BOARD, HUB_WORK_EXTENSION, HUB_WORK_ROOM } from '../layout/room';
 import type { ExteriorProp } from '../layout/types';
-import { isLiveWorking, screenModeFor } from '../sim/behavior';
+import { isLiveWorking, hubWorkflowStyle, screenModeFor } from '../sim/behavior';
 import type { Character } from '../sim/character';
 import { isOrchestrator } from '../sim/orchestrator';
 import type { RoomState } from '../sim/room-state';
@@ -939,14 +940,19 @@ export class Renderer {
     const y = Math.round(ch.y + ch.offY);
     ctx.globalAlpha = ch.alpha;
     // anéis no chão (seleção, hover, alerta)
-    if (isLiveWorking(ch.info)) this.drawLiveRing(x, y, now, scale);
+    const workflow=hubWorkflowStyle(ch.info);
+    if(workflow) this.drawRing(x,y,workflow.color,now,false,scale,0.95);
+    else if (isLiveWorking(ch.info)) this.drawLiveRing(x, y, now, scale);
     if (orchestrator) this.drawRing(x, y, '#d2a94f', now, false, scale * 1.08, 0.9);
-    if (ch.mode === 'wait') this.drawAlertRing(x, y, now, scale);
+    if (ch.mode === 'wait' && !workflow) this.drawAlertRing(x, y, now, scale);
     if (sel.agent === ch.id) this.drawRing(x, y, '#7fe3ff', now, true, scale);
     else if (sel.hover === ch.id) this.drawRing(x, y, '#ffffff', now, false, scale);
     if (!ch.seated) {
       const sh = shadowSprite();
       ctx.drawImage(sh.canvas, x - sh.ax * scale, y - sh.ay * scale, sh.canvas.width * scale, sh.canvas.height * scale);
+    }
+    if(ch.mode==='deferred'&&this.season==='winter'&&this.sim.building.grid.get(ch.tx,ch.ty)===OUTDOOR&&ch.step?.t==='act'&&ch.step.pose==='use'&&!this.reducedMotion?.matches){
+      const t=(ch.stepT%1300)/1300;ctx.fillStyle='#effaff';ctx.beginPath();ctx.arc(x+(5+16*t)*scale,y-(12+Math.sin(t*Math.PI)*12)*scale,1.8*scale,0,Math.PI*2);ctx.fill();
     }
     let sprite: Sprite | null = null;
     const req: CharacterFrameRequest = this.req;

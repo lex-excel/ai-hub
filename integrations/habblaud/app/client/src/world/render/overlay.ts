@@ -16,7 +16,7 @@ import type { Camera } from '../camera';
 import { BRAND } from '../../ui/brand';
 import { COL_W, CORRIDOR_Y, SOUTH_Y } from '../constants';
 import type { Character } from '../sim/character';
-import { isLiveWorking } from '../sim/behavior';
+import { isLiveWorking, hubWorkflowStyle } from '../sim/behavior';
 import { shellAgeKey, shellBubbleAlpha, shellBubbleText, STORM_LIFT, unitHash } from '../sim/shell';
 import type { Sim } from '../sim/sim';
 import { buildAnim } from './anim';
@@ -379,7 +379,7 @@ export class Overlay {
       const staff = isPermanentStaff(ch.info);
       const live = isLiveWorking(ch.info);
       // quem trabalha de verdade tem sempre etiqueta: é nela que o selo LIVE aparece
-      const labeled = selected || hovered || ch.mode === 'wait' || showAll || visitor || officeCast || staff || live;
+      const labeled = !!hubWorkflowStyle(ch.info) || selected || hovered || ch.mode === 'wait' || showAll || visitor || officeCast || staff || live;
       const above = labeled && this.labelAbove(ch);
       const b = this.bubbleFor(ch, head, now, opts, selected, hovered);
       if (b) {
@@ -965,7 +965,8 @@ export class Overlay {
     const staff = isPermanentStaff(ch.info) && !(this.sim.executive?.cast.has(ch.id) ?? false);
     const live = isLiveWorking(ch.info);
     const font = staff ? STAFF_FONT : LABEL_FONT;
-    const nameW = this.measure(font, ch.info.name);
+    const workflow=hubWorkflowStyle(ch.info);
+    const nameW = this.measure(font, ch.info.name+(workflow?' · '+workflow.label:''));
     const staffMarkW = staff ? this.measure(STAFF_STAR_FONT, '★') + 3 : 0;
     const chipW = acc ? 13 : 0;
     const visitor = ch === this.sim.visitor;
@@ -1010,12 +1011,13 @@ export class Overlay {
     const { nameW, chipW, badgeW, markW, providerW, providerBadge, staff, staffMarkW, live, liveW, font } = this.labelWidth(l);
     const { x, y, w, h } = l;
     const selected = sel.agent === ch.id;
+    const workflow=hubWorkflowStyle(ch.info);
     ctx.fillStyle = selected ? 'rgba(18,96,140,0.95)' : ch.mode === 'wait' ? 'rgba(120,78,0,0.92)'
       : staff ? STAFF_BG : live ? 'rgba(9,40,24,0.9)' : 'rgba(22,26,38,0.82)';
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, 7.5);
     ctx.fill();
-    if (staff && !selected) {
+    if (workflow && !selected) { ctx.lineWidth=1;ctx.strokeStyle=workflow.color;ctx.stroke(); } else if (staff && !selected) {
       // золотая рамка: постоянный сотрудник виден сразу, без чтения имени
       ctx.lineWidth = 1;
       ctx.strokeStyle = STAFF_BORDER;
@@ -1076,7 +1078,8 @@ export class Overlay {
     }
     ctx.font = font;
     ctx.fillStyle = staff ? STAFF_NAME : '#f5f7fb';
-    ctx.fillText(ch.info.name, cx + 1, y + h / 2 + 0.5);
+    if(workflow)ctx.fillStyle=workflow.color;
+    ctx.fillText(ch.info.name+(workflow?' · '+workflow.label:''), cx + 1, y + h / 2 + 0.5);
     cx += nameW + 4;
     if (badgeW) {
       ctx.fillStyle = ch.appearance.lanyard ?? '#f2b33d';

@@ -4,6 +4,8 @@
 export const BLOCKED = 0;
 export const FREE = 1;
 export const SEAT = 2;
+// Landscaped ground: only used for paths with an exterior endpoint.
+export const OUTDOOR = 3;
 
 export class WalkGrid {
   readonly cells: Uint8Array;
@@ -15,6 +17,7 @@ export class WalkGrid {
     /** united: origem da grade em tiles do mundo (a курилка fica a oeste do prédio, em x negativo). */
     readonly ox = 0,
     readonly oy = 0,
+    readonly outdoorMaxY = Infinity,
   ) {
     this.cells = new Uint8Array(w * h);
   }
@@ -67,7 +70,7 @@ export class WalkGrid {
   }
 
   /** BFS: conjunto de índices alcançáveis a partir de (x, y). */
-  reachableFrom(x: number, y: number): Uint8Array {
+  reachableFrom(x: number, y: number, maxY = Infinity): Uint8Array {
     const seen = new Uint8Array(this.w * this.h);
     if (!this.walkable(x, y)) return seen;
     const queue = new Int32Array(this.w * this.h);
@@ -83,7 +86,7 @@ export class WalkGrid {
       for (let k = 0; k < 4; k++) {
         const nx = cx + (k === 0 ? 1 : k === 1 ? -1 : 0);
         const ny = cy + (k === 2 ? 1 : k === 3 ? -1 : 0);
-        if (!this.walkable(nx, ny)) continue;
+        if (ny > maxY || !this.walkable(nx, ny)) continue;
         const j = this.index(nx, ny);
         if (seen[j]) continue;
         seen[j] = 1;

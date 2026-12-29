@@ -128,6 +128,8 @@ export interface AgentStats {
   subagents: number;
 }
 
+export type HubTaskWorkflow = 'running' | 'owner' | 'waiting' | 'deferred' | 'terminal' | 'unknown';
+
 export interface AgentInfo {
   /**
    * Estável enquanto o agente existir. Claude Code: principal "<conta>:<pid>", sub "<sessionId>:<agentId>".
@@ -197,6 +199,8 @@ export interface AgentInfo {
   runMode?: 'api';
   /** Permanent AI-Hub profile, distinct from a session or task card. */
   hubProfile?: true;
+  /** Actual card workflow, not executor telemetry (task avatars only). */
+  hubWorkflow?: HubTaskWorkflow;
   /**
    * Permanent personal staff of the office (the owner's inner circle). Guests brought in for a
    * meeting and ordinary sessions do not have it: the overlay draws staff names in another style.

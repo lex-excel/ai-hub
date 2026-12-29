@@ -3,15 +3,15 @@
 import { partsKey } from '../../../../shared/appearance';
 import type { AgentInfo, OfficeSnapshot, Provider, RoomInfo } from '../../../../shared/types';
 import type { ArtModule, Dir, RoomTheme } from '../../art/api';
-import type { WorldOptions } from '../api';
-import { COL_W, COMPACT_DELAY_MS, DISMANTLE_DELAY_MS, FOOT_DX, FOOT_DY, MISSING_DEBOUNCE_MS, RUN_SPEED, TILE, WALK_SPEED } from '../constants';
-import { assembleBuilding, type BuildingLayout } from '../layout/building';
+import { seasonFor, type WorldOptions } from '../api';
+import { BUILDING_H, COL_W, COMPACT_DELAY_MS, DISMANTLE_DELAY_MS, FOOT_DX, FOOT_DY, MISSING_DEBOUNCE_MS, RUN_SPEED, TILE, WALK_SPEED } from '../constants';
+import { assembleBuilding, deferredGroundZone, type BuildingLayout } from '../layout/building';
 import { RECEPTION_ID } from '../layout/core';
 import { columnsFor, inRect } from '../layout/geometry';
 import { HUB_WORK_EXTENSION, HUB_WORK_ROOM, HUB_WORK_SLOT, layoutProjectRoom } from '../layout/room';
 import type { SpotDef, SpotKind } from '../layout/types';
 import { PathFinder } from '../path/astar';
-import { BLOCKED, FREE, SEAT } from '../path/grid';
+import { BLOCKED, FREE, SEAT, OUTDOOR } from '../path/grid';
 import { PROGRAM_SEED } from '../social/gathering';
 import { hasTrait, personaFor, soloWeights } from '../social/persona';
 import { Social } from '../social/social';
@@ -24,6 +24,7 @@ import {
   chooseSeat,
   idleSitMs,
   isHubTaskCharacter,
+  hubWorkflowMode,
   isLastInRoom,
   isLongIdle,
   isPermanentStaff,
@@ -317,6 +318,7 @@ export class Sim {
 
   private updateAgent(ch: Character, a: AgentInfo, now: number): void {
     const prevStatus = ch.info.status;
+    const prevWorkflow = ch.info.hubWorkflow;
     const hadShells = !!ch.info.shells?.length;
     const prevLook = lookSig(ch.info);
     ch.info = a;
@@ -355,7 +357,7 @@ export class Sim {
       this.reactShellDone(ch, !sd.error, now);
     }
     // shells mudam sem mudar o status (ex.: comando em primeiro plano começou/terminou)
-    if (prevStatus !== a.status || hadShells || !!a.shells?.length || ch.mode === 'shell' || this.forcedOffline.has(ch.id)) this.refreshMode(ch);
+    if (prevStatus !== a.status || prevWorkflow !== a.hubWorkflow || hadShells || !!a.shells?.length || ch.mode === 'shell' || this.forcedOffline.has(ch.id)) this.refreshMode(ch);
     this.refreshShell(ch, now);
   }
 
@@ -389,6 +391,8 @@ export class Sim {
     const offline = this.forcedOffline.has(ch.id);
     if (isOrchestrator(a) && !missing && !offline && a.status !== 'offline') return 'idle';
     if (a.kind === 'sub' && a.status === 'done' && !ch.delivered && !offline && !parentGone) return 'deliver';
+    const workflowMode=!missing&&!offline&&a.status!=='offline'?hubWorkflowMode(a):undefined;
+    if(workflowMode)return workflowMode;
     const m = modeFor(offline ? 'offline' : a.status, { kind: a.kind, missing, permanent: !offline && isPermanentStaff(a), parentGone, shells: a.shells, now: this.now });
     if (m === 'deliver' && ch.delivered) return 'leave';
     return m;
@@ -1394,11 +1398,59 @@ export class Sim {
     );
   }
 
+  // Workflow-only avatars do not perform staff/role scenes or signal work.
+  private planEventWalk(ch: Character): boolean {
+    ch.arriving=false;
+    const rooms = [...this.rooms.values()].filter(r=>r.present&&!r.ghost&&r.info.persistent);
+    const candidates=rooms.length?rooms:[this.rooms.get(ch.roomId)].filter((r):r is RoomState=>!!r&&r.present);
+    for(let i=0;i<candidates.length;i++){
+      const r=candidates[(Math.floor(ch.rng()*candidates.length)+i)%candidates.length]!;
+      const p=this.overflowTile(ch,r);
+      if(!p||!this.finder.find(ch.tx,ch.ty,p.x,p.y,[]))continue;
+      this.pushLeave(ch,ch.queue);ch.queue.push({t:'go',tx:p.x,ty:p.y,mustReach:true},{t:'act',pose:'stand',ms:between(ch.rng,3500,8000)});return true;
+    }
+    ch.queue.push({t:'act',pose:'stand',ms:2500});return true;
+  }
+
+  private planDeferredWalk(ch: Character, now: number): boolean {
+    ch.arriving=false;
+    // Choose among different landscaped sectors rather than a single road-side line.
+    // The layout precomputes reachable FREE cells; busy positions and new obstacles are checked again.
+    const grid=this.building.grid,busy=this.busyTiles(ch.id),width=this.building.cols*COL_W;
+    const zone=deferredGroundZone(ch.tx,ch.ty,width);
+    const sectors=this.building.deferredGrounds;
+    const order=[0,1,2,3].filter(i=>i!==zone-1);
+    const first=Math.floor(ch.rng()*order.length);
+    const local=zone&&grid.get(ch.tx,ch.ty)===OUTDOOR&&ch.rng()<0.4;
+    const others=[...order.slice(first),...order.slice(0,first)];
+    const choices=local?[zone-1,...others]:[...others,...(zone?[zone-1]:[])];
+    let target:{x:number;y:number}|undefined;
+    const route:number[]=[];
+    for(const i of choices){
+      const points=sectors[i]!.filter(p=>{const dist=Math.abs(p.x-ch.tx)+Math.abs(p.y-ch.ty);return grid.get(p.x,p.y)===OUTDOOR&&!busy.has(grid.index(p.x,p.y))&&dist>3&&(!local||i!==zone-1||dist<=10);});
+      const point=points[Math.floor(ch.rng()*points.length)];
+      if(point&&this.finder.find(ch.tx,ch.ty,point.x,point.y,route)){target=point;break;}
+    }
+    if(!target){ch.queue.push({t:'act',pose:'stand',ms:2000});return true;}
+    this.pushLeave(ch,ch.queue);
+    this.spots.releaseAll(ch.id);ch.homeSpot=null;ch.tempSpots.length=0;
+    const season=seasonFor(this.options().season,new Date(now));
+    const run=grid.get(ch.tx,ch.ty)===OUTDOOR&&route.length<=24&&route.every((v,i)=>i%2!==0||grid.get(v,route[i+1]!)===OUTDOOR)&&ch.rng()<0.55;
+    ch.queue.push({t:'go',tx:target.x,ty:target.y,mustReach:true,run});
+    const activity=ch.rng();
+    if(season==='winter'&&activity<0.7)ch.queue.push({t:'act',pose:'use',dir:'right',ms:2600},{t:'act',pose:'stand',ms:between(ch.rng,2500,6000)});
+    else if(season==='summer'||activity<0.35)ch.queue.push({t:'act',pose:'stretch',ms:between(ch.rng,2500,5000)});
+    else ch.queue.push({t:'act',pose:'stand',ms:between(ch.rng,3500,7500)});
+    return true;
+  }
+
   /** Decide o próximo plano. Retorna true se planejou algo. */
   private think(ch: Character, now: number): boolean {
     if (ch.gone) return false;
     if (ch.mode === 'leave') return this.planLeave(ch, now);
     if (ch.mode === 'deliver') return this.planDeliver(ch, now);
+    if (ch.mode === 'event') return this.planEventWalk(ch);
+    if (ch.mode === 'deferred') return this.planDeferredWalk(ch,now);
     const room = this.rooms.get(ch.roomId);
     if (!room || !room.present) return this.planLobby(ch, room);
     this.assignHome(ch);

@@ -124,6 +124,59 @@ class DocChecksTest(unittest.TestCase):
         self.assertEqual(hubdocs.documentation_problems(self.root), [])
 
 
+class CoreDoctorTest(unittest.TestCase):
+    def test_core_checks_required_files_but_not_unselected_client(self):
+        from argparse import Namespace
+        from contextlib import ExitStack, redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            (root / '.git').mkdir()
+            for name in ('.env', 'AGENTS.md', 'CLAUDE.md', 'config/models.yaml',
+                         'config/routing.yaml', 'security/DATA_CLASSIFICATION.md', 'docs/TEMPLATE.md',
+                         'integrations/web-panel/server.py', 'integrations/web-panel/public/app.js'):
+                p = root / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.touch()
+            patches = {
+                'HUB': root, 'route_registry_problems': mock.Mock(return_value=[]),
+                'client_instruction_problems': mock.Mock(return_value=['fixture: other hub']),
+                'card_format_problems': mock.Mock(return_value=[]),
+                'automation_path_problems': mock.Mock(return_value=[]),
+                'proxy_diagnostic': mock.Mock(return_value=(True, 'fixture proxy')),
+                'dsh_profile_checks': mock.Mock(side_effect=AssertionError('optional profile must not run')),
+                'log_action': mock.Mock(),
+            }
+            for name, replacement in patches.items():
+                stack.enter_context(mock.patch.object(hub, name, replacement))
+            stack.enter_context(mock.patch.object(hub.shutil, 'which', return_value='fixture-executable'))
+            console = StringIO()
+            with redirect_stdout(console):
+                hub.cmd_doctor(Namespace(core=True, deep=False))
+            self.assertIn('необязательная привязка клиента', console.getvalue())
+            self.assertIn('Итог: всё в порядке.', console.getvalue())
+            self.assertNotIn('!!', console.getvalue())
+            patches['client_instruction_problems'].return_value = ['tools/client_instructions.py не импортируется: fixture']
+            with redirect_stdout(StringIO()), self.assertRaises(SystemExit):
+                hub.cmd_doctor(Namespace(core=True, deep=False))
+            patches['client_instruction_problems'].return_value = ['fixture: other hub']
+            with mock.patch.object(hub.shutil, 'which', return_value=None):
+                with redirect_stdout(StringIO()), self.assertRaises(SystemExit) as failure:
+                    hub.cmd_doctor(Namespace(core=True, deep=False))
+                self.assertEqual(failure.exception.code, 1)
+            for file in ('integrations/web-panel/server.py', 'integrations/web-panel/public/app.js'):
+                path = root / file
+                path.unlink()
+                with redirect_stdout(StringIO()), self.assertRaises(SystemExit) as failure:
+                    hub.cmd_doctor(Namespace(core=True, deep=False))
+                self.assertEqual(failure.exception.code, 1)
+                path.touch()
+            (root / 'security/DATA_CLASSIFICATION.md').unlink()
+            with redirect_stdout(StringIO()), self.assertRaises(SystemExit) as failure:
+                hub.cmd_doctor(Namespace(core=True, deep=False))
+            self.assertEqual(failure.exception.code, 1)
+
+
 class DeepChecksTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

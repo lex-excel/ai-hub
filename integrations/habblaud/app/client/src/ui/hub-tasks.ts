@@ -6,6 +6,7 @@ interface Task {
   title?: string;
   project?: string;
   stage: string;
+  effectiveStage?: string;
   status: string;
   assignee: string;
   history: { at: string; label: string }[];
@@ -13,16 +14,19 @@ interface Task {
 }
 
 const groups = [
-  { label: 'Нужно решение', stages: ['WAITING_APPROVAL'], tone: 'action' },
-  { label: 'Ошибки и блокировки', stages: ['BLOCKED', 'FAILED'], tone: 'action' },
-  { label: 'В работе и на проверке', stages: ['RUNNING', 'REVIEW'], tone: 'active' },
-  { label: 'План и очередь', stages: ['PLANNING', 'QUEUED'], tone: 'neutral' },
-  { label: 'Отложены', stages: ['DEFERRED'], tone: 'muted' },
+  { label: 'Ждут меня', stages: ['WAITING_APPROVAL','REVIEW'], tone: 'action' },
+  { label: 'Ошибки', stages: ['FAILED'], tone: 'error' },
+  { label: 'В работе', stages: ['RUNNING'], tone: 'active' },
+  { label: 'В ожидании', stages: ['WAITING_EVENT','PLANNING','QUEUED','BLOCKED'], tone: 'waiting' },
+  { label: 'Отложенные', stages: ['DEFERRED'], tone: 'muted' },
   { label: 'Архив', stages: ['COMPLETED', 'CANCELLED'], tone: 'muted' },
   { label: 'Неизвестный статус', stages: ['UNKNOWN'], tone: 'neutral' },
 ] as const;
 
-interface Plan { id: string; stage: string; sourceAt: number }
+export function taskBoardStatus(task: Pick<Task,'stage'|'effectiveStage'|'status'>): string {
+  return (task.effectiveStage??task.stage)==='DEFERRED'?task.status.replace(/^Отложенные(?=\s*·|$)/,'Отложена'):task.status;
+}
+interface Plan { id: string; stage: string; status?: string; sourceAt: number }
 
 /** Сервер ответил не тем, что ждёт клиент: сборки клиента и сервера разошлись (см. доску задач). */
 class BoardShapeError extends Error {}
@@ -66,8 +70,8 @@ export function showHubTasks(taskId?: string, view: 'tasks' | 'plans' = 'tasks')
   const filters = h('div', { class: 'hub-pulse__filters', role: 'group', attrs: { 'aria-label': 'Фильтр задач' } });
   const recent = h('div', { class: 'hub-pulse__recent' });
   const buttons = new Map<PulseFilter, HTMLButtonElement>();
-  const tabs: [PulseFilter, string][] = [['all', 'Все'], ['decision', 'Нужно решение'],
-    ['issues', 'Проблемы'], ['active', 'В работе / на проверке'], ['queue', 'План / очередь']];
+  const tabs: [PulseFilter, string][] = [['all', 'Все'], ['decision', 'Ждут меня'],
+    ['issues', 'Проблемы'], ['active', 'В работе'], ['wait','В ожидании'], ['deferred', 'Отложенные']];
   for (const [key, label] of tabs) {
     const button = h('button', { class: 'ui-btn', type: 'button', text: label, on: { click: () => {
       filter = key; search.value = ''; render();
@@ -91,7 +95,7 @@ export function showHubTasks(taskId?: string, view: 'tasks' | 'plans' = 'tasks')
     recent.dataset.ids = summary.recent.map(t => [t.id, t.status, t.sourceAt]).join();
     recent.replaceChildren(h('small', { text: 'Недавно обновлялись' }));
     for (const task of summary.recent) {
-      recent.append(h('button', { class: 'ui-btn', type: 'button', text: task.id + ' · ' + task.status,
+      recent.append(h('button', { class: 'ui-btn', type: 'button', text: task.id + ' · ' + taskBoardStatus(task),
         title: task.title, on: { click: () => {
           filter = 'all'; search.value = task.id;
           expanded.set(task.id, true); render();
@@ -111,13 +115,13 @@ export function showHubTasks(taskId?: string, view: 'tasks' | 'plans' = 'tasks')
     if (isPlans) {
       for (const plan of plans) {
         if (!plan.id.toLowerCase().includes(query)) continue;
-        list.append(h('p', { text: [plan.id, plan.stage, formatSource(plan.sourceAt)].filter(Boolean).join(' · ') }));
+        list.append(h('p', { text: [plan.id, plan.status??plan.stage, formatSource(plan.sourceAt)].filter(Boolean).join(' · ') }));
       }
       return;
     }
     for (const group of groups) {
-      const items = tasks.filter(task => group.stages.some(stage => stage === task.stage) &&
-        boardPulse.matches(task.stage, filter) &&
+      const items = tasks.filter(task => group.stages.some(stage => stage === (task.effectiveStage??task.stage)) &&
+        boardPulse.matches(task.effectiveStage??task.stage, filter) &&
         [task.id, task.title, task.project].join(' ').toLocaleLowerCase('ru').includes(query));
       if (!items.length) continue;
       const section = h('details', { class: 'hub-tasks__group', attrs: {
@@ -125,7 +129,7 @@ export function showHubTasks(taskId?: string, view: 'tasks' | 'plans' = 'tasks')
       } }, h('summary', { text: group.label + ' · ' + items.length }));
       section.querySelector('summary')?.addEventListener('click', () => expandedGroups.set(group.label, !section.open));
       for (const task of items) {
-        const caption = [task.project, task.status, task.assignee, formatSource(task.sourceAt)].filter(Boolean).join(' · ');
+        const caption = [task.project, taskBoardStatus(task), task.assignee, formatSource(task.sourceAt)].filter(Boolean).join(' · ');
         const row = h('details', { class: 'hub-tasks__row', attrs: { open: expanded.get(task.id) ?? task.id === taskId, 'data-task': task.id } },
           h('summary', {}, h('strong', { text: [task.id, task.title].filter(Boolean).join(' · ') }),
             h('span', { text: caption })),

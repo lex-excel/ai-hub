@@ -65,7 +65,7 @@ DSH_EXCLUDE_GLOBS = (".env*", "auth.json", "*.log", "*.lock", "*.db", "*.sqlite"
 
 README_RESTORE = """# AI-Hub - личный архив экземпляра, не распространять
 
-AI-Hub - один продукт из четырёх частей (docs/PRODUCT.md):
+AI-Hub — локальный хаб с независимой панелью и необязательными компонентами (docs/PRODUCT_GOALS.md):
   1. хаб: правила, задачи, планы, знания, проекты, конфиги, навыки, tools/, tests/;
   2. настройки DeepSeek Harness: профиль desktop;
   3. плагины клиента Harness и общие скрипты снимков AI-Hub;
@@ -101,18 +101,18 @@ ChatGPT/Codex, Hermes и прочие сторонние клиенты в пр�
 
 1. Положить AI-Hub/ в любой каталог на диске и .env из локального архива.
 2. python tools\\hub.py doctor
-3. Настройки DSH: содержимое dsh/desktop -> %USERPROFILE%\\.dsh\\profiles\\desktop ,
+3. Настройки DSH (если выбран Harness): содержимое dsh/desktop -> %USERPROFILE%\\.dsh\\profiles\\desktop ,
    затем `pnpm install` в папке профиля. В package.json плагины @local/* подключены
    ссылками на <путь к хабу>\\plugins\\... - при другом пути поправить ссылки
    и повторить `pnpm install`.
 4. Снимки AI-Hub: scripts\\panel-schedule.ps1 (задания AI-Hub tasks и AI-Hub balances)
    или `start-home-assistant.ps1` для ручного запуска.
-5. ИИ-офис: integrations\\habblaud\\start.ps1 (dist уже собран; данные офиса - в
+5. ИИ-офис (по желанию): integrations\\habblaud\\start.ps1 (dist уже собран; данные офиса - в
    storage\\, их нет в архиве).
-6. ИИ-клиенты: python tools\\client_instructions.py --apply - записывает единое
-   правило AI-Hub в пользовательские файлы клиентов по реестру config/clients.json
-   (DSH, Codex, Claude Code, OpenCode, Cursor). Проверка - `--check`,
-   состояние печатает python tools\\hub.py doctor.
+6. ИИ-клиенты: python tools\\client_instructions.py --check - проверка без записи.
+   Для явно выбранного владельцем клиента: --apply --client <id>. Если он связан
+   с другим экземпляром, согласуйте перепривязку отдельно. Состояние - doctor.
+   Независимая локальная панель работает без Harness.
 7. Проверка: python tools\\hub.py doctor, python -m unittest discover -s tests,
    python -m unittest discover -s tests -p "test*panel*.py".
 """

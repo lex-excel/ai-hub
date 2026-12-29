@@ -1,15 +1,16 @@
 // Summarize only observed card stages; a running card is not a model invocation.
-export type PulseFilter = 'all' | 'decision' | 'issues' | 'active' | 'queue';
-type PulseTask = { id: string; stage: string; sourceAt: number };
+export type PulseFilter = 'all' | 'decision' | 'issues' | 'active' | 'wait' | 'deferred';
+type PulseTask = { id: string; stage: string; effectiveStage?: string; sourceAt: number };
 const stageFilters: Record<string, Exclude<PulseFilter, 'all'>> = {
-  WAITING_APPROVAL: 'decision', BLOCKED: 'issues', FAILED: 'issues',
-  RUNNING: 'active', REVIEW: 'active', QUEUED: 'queue', PLANNING: 'queue',
+  WAITING_APPROVAL: 'decision', BLOCKED: 'wait', FAILED: 'issues',
+  RUNNING: 'active', REVIEW: 'decision', WAITING_EVENT: 'wait', QUEUED: 'wait', PLANNING: 'wait', DEFERRED: 'deferred',
 };
 
 export function boardPulse<T extends PulseTask>(tasks: readonly T[], recentLimit = 5) {
-  const counts = { decision: 0, issues: 0, active: 0, queue: 0 };
+  const counts = { decision: 0, issues: 0, active: 0, wait: 0, deferred: 0 };
   for (const task of tasks) {
-    const key = Object.hasOwn(stageFilters, task.stage) ? stageFilters[task.stage] : undefined;
+    const stage=task.effectiveStage??task.stage;
+    const key = Object.hasOwn(stageFilters, stage) ? stageFilters[stage] : undefined;
     if (key) counts[key]++;
   }
   const recent = tasks.filter(t => Number.isFinite(t.sourceAt) && t.sourceAt > 0)

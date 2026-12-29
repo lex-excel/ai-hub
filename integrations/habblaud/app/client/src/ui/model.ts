@@ -1,7 +1,7 @@
 // Modelo de apresentação da UI: agrupamento salas -> agentes -> subagentes, filtros, contadores e rótulos.
 // Funções puras (sem DOM), testadas em ui/model.test.ts.
 import type { AccountInfo, Activity, AgentInfo, AgentStatus, OfficeSnapshot, RoomInfo, ShellJob, TaskItem } from '../../../shared/types';
-import { isPermanentStaff } from '../world/sim/behavior';
+import { isPermanentStaff, hubWorkflowStyle, isHubTaskCharacter, isLiveAgent } from '../world/sim/behavior';
 import { formatElapsed, normalizeSearch } from './format';
 import { tr } from '../../../shared/i18n';
 
@@ -17,13 +17,24 @@ export const STATUS_LABEL: Record<AgentStatus, string> = {
 /** Ordem de urgência (menor = mais urgente), usada para destacar quem precisa de atenção. */
 const STATUS_URGENCY: Record<AgentStatus, number> = { waiting: 0, shell: 1, working: 2, idle: 3, done: 4, offline: 5 };
 
-export function statusLabel(status: AgentStatus, agent?: Pick<AgentInfo, 'permanent' | 'hubProfile'>): string {
+type WorkflowAgent = Pick<AgentInfo,'permanent'|'hubProfile'> & Partial<Pick<AgentInfo,'id'|'hubWorkflow'|'title'|'status'>>;
+export function statusLabel(status: AgentStatus, agent?: WorkflowAgent): string {
+  const workflow=agent?.id?hubWorkflowStyle({id:agent.id,status,hubWorkflow:agent.hubWorkflow,title:agent.title}):undefined;
+  if(workflow)return workflow.label;
   if (status === 'offline' && agent && isPermanentStaff(agent)) return tr('Desconectado');
   return STATUS_LABEL[status];
 }
 
 /** Texto da linha de atividade quando o agente ainda não tem nenhuma (ex.: sessão recém-aberta, sem pedido). */
-export function activityFallback(agent: Pick<AgentInfo, 'status' | 'waitingFor' | 'permanent' | 'hubProfile'>): string {
+export function activityFallback(agent: Pick<AgentInfo,'status'|'waitingFor'> & WorkflowAgent): string {
+  const workflow=agent.id?hubWorkflowStyle({id:agent.id,status:agent.status,hubWorkflow:agent.hubWorkflow,title:agent.title}):undefined;
+  if(workflow&&agent.status!=='offline'){
+    if(agent.hubWorkflow==='owner')return 'Нужна приёмка или согласование';
+    if(agent.hubWorkflow==='waiting')return 'Ожидает события или срока';
+    if(agent.hubWorkflow==='deferred')return 'На паузе';
+    if(agent.hubWorkflow==='terminal'||agent.hubWorkflow==='unknown')return workflow.label;
+  }
+  if(workflow&&agent.status==='offline')return 'Связь с карточкой потеряна';
   switch (agent.status) {
     case 'working':
       return tr('Trabalhando…');
@@ -83,6 +94,32 @@ export function computeCounters(snap: Pick<OfficeSnapshot, 'rooms' | 'agents'> |
 }
 
 /** Agentes esperando o usuário, do que espera há mais tempo para o mais recente. */
+/** Task-card workflow is independent from actual role/client telemetry. */
+export type HubHeaderState = 'owner' | 'running' | 'waiting' | 'deferred';
+export type HubHeaderCounts = Record<HubHeaderState, number>;
+export function computeHubHeaderCounts(agents: ReadonlyArray<Pick<AgentInfo,'id'|'hubWorkflow'|'status'|'statusSince'|'lastEventAt'>>): HubHeaderCounts {
+  const counts: HubHeaderCounts = { owner: 0, running: 0, waiting: 0, deferred: 0 };
+  const unique=new Map<string,{state: string; at: number}>();
+  for(const a of agents){
+    const id=/^ai-hub-task-(T-[0-9]{4,12})$/.exec(a.id)?.[1];
+    if(!id)continue;
+    const state=a.status==='offline'?'unknown':a.hubWorkflow??'unknown';
+    const at=Math.max(Number.isFinite(a.statusSince)?a.statusSince:0,Number.isFinite(a.lastEventAt)?a.lastEventAt:0);
+    const old=unique.get(id);
+    if(!old||at>old.at)unique.set(id,{state,at});
+    else if(at===old.at&&old.state!==state)unique.set(id,{state:'unknown',at});
+  }
+  for(const {state} of unique.values())if(Object.hasOwn(counts,state))counts[state as HubHeaderState]++;
+  return counts;
+}
+/** Keep genuine permission/shell actions but never count task avatars or demo figures as real agents. */
+export function headerTelemetryAgents(agents: readonly AgentInfo[]): AgentInfo[] {
+  return agents.filter(a=>!isHubTaskCharacter(a.id)&&isLiveAgent(a));
+}
+export function computeHeaderTelemetry(snap: Pick<OfficeSnapshot,'rooms'|'agents'> | null, now=Date.now()): Counters {
+  return computeCounters(snap?{rooms:snap.rooms,agents:headerTelemetryAgents(snap.agents)}:null,now);
+}
+
 export function waitingAgents(agents: readonly AgentInfo[]): AgentInfo[] {
   return agents.filter((a) => a.status === 'waiting').sort((a, b) => a.statusSince - b.statusSince);
 }

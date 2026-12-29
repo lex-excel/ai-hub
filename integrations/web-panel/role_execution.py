@@ -360,7 +360,7 @@ def dot_events(root,now):
 
 
 def attest_dot(root,phase,attempt=None,task=None,plan=None):
-    root=Path(root); now=clock()
+    root=Path(root)
     if phase not in ACTIONS:raise ValueError('Dot phase')
     if phase=='start':
         if attempt is not None:raise ValueError('Dot start with handle')
@@ -371,6 +371,7 @@ def attest_dot(root,phase,attempt=None,task=None,plan=None):
         path=dot_path(root,attempt)
     # One writer lock shared with legacy Dot. No overwrite of another task.
     with pinned(root,path),exclusive(path.parent/'dot-work.lock'):
+        now=clock()
         events=dot_events(root,now)
         fresh=lambda e:e['phase'] in ACTIVE and now-e['heartbeat']<TTL_MS
         if phase=='start':

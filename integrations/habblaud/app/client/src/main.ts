@@ -5,6 +5,6 @@ import { loadOfficeCast } from './world/office-cast';
 const locale = getLocale();
 void Promise.all([
   import('../../shared/locales/ru').then((m) => registerDictionary(locale, m.RU)).catch(() => undefined),
-  loadOfficeCast(),
+  new URLSearchParams(location.search).get("display") === "1" ? Promise.resolve() : loadOfficeCast(),
 ]).then(() => import('./app'))
   .then((app) => app.start());

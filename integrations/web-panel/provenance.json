@@ -1,5 +1,5 @@
 {
   "source": "integrations/web-panel/panel.js",
-  "sha256": "0df16aa2b0f36ab4830b05596bd0c808005cebf5ae2832e1c1fd70e3057ec852",
+  "sha256": "57f29646fa1578b8ebe2041e9dcb3efd2fa97a59a79e8971f28c20f16fc8700f",
   "adaptation": "Canonical standalone React source; independent local read-only runtime"
 }

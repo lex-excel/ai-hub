@@ -1,10 +1,10 @@
 import { roleState } from './role-state';
-import { executionSnapshot, summarizeExecution } from './role-execution';
+import { executionSnapshot, summarizeExecution, dotAttributions, type DotAttribution } from './role-execution';
 import {bounded} from './signal-io';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { ActivityKind, AgentStatus } from '../shared/types';
+import type { ActivityKind, AgentStatus, HubTaskWorkflow } from '../shared/types';
 import type { Office } from './model/office';
 
 const assignees = {
@@ -33,7 +33,23 @@ const stages = {
 
 type Assignee = keyof typeof assignees;
 type Stage = keyof typeof stages;
-interface HubTask { id: string; assignee: Assignee; stage: Stage; title?: string }
+interface HubTask { id: string; assignee: Assignee; stage: Stage; title?: string; eventWait?: boolean; dot?: DotAttribution }
+
+// Workflow is not execution telemetry. Do not disclose a wait reason from a card.
+function dotLabel(task:HubTask):string|undefined {
+  return task.stage==='RUNNING'&&!task.eventWait&&task.dot ? (task.dot==='fresh'?'Dot':'Dot · статус сохранён') : undefined;
+}
+export function taskWorkflow(task: HubTask): {text:string; state:AgentStatus; workflow:HubTaskWorkflow} {
+  if(task.stage==='RUNNING') return task.eventWait ? {text:'В ожидании · событие',state:'idle',workflow:'waiting'} : {text:'В работе',state:'working',workflow:'running'};
+  if(task.stage==='WAITING_APPROVAL') return {text:'Ждут меня · согласование',state:'waiting',workflow:'owner'};
+  if(task.stage==='REVIEW') return {text:'Ждут меня · приёмка',state:'waiting',workflow:'owner'};
+  if(task.stage==='QUEUED') return {text:'В ожидании · очередь',state:'idle',workflow:'waiting'};
+  if(task.stage==='PLANNING') return {text:'В ожидании · планирование',state:'idle',workflow:'waiting'};
+  if(task.stage==='BLOCKED') return {text:'В ожидании · блокировка',state:'idle',workflow:'waiting'};
+  if(task.stage==='DEFERRED') return {text:'Отложенные',state:'idle',workflow:'deferred'};
+  return {...stages[task.stage],workflow:task.stage==='UNKNOWN'?'unknown':'terminal',state:'idle'};
+}
+
 /**
  * Ключи постоянных комнат хаба и их подписи. Подписи без бренда: имя бренда стоит на вывеске
  * офиса, а в рамке комнаты длинная строка «<бренд> · Управление» не помещается.
@@ -110,7 +126,7 @@ function card(data: string, id: string): HubTask {
   const level = field('level');
   const title = level === 'L0' || level === 'L1' ? field('title') : undefined;
   return { id, stage: knownStage, assignee: assignee && Object.hasOwn(assignees, assignee) ? assignee as Assignee : 'unassigned',
-    ...(title ? { title } : {}) };
+    ...(title ? { title } : {}), ...(knownStage==='RUNNING'&&field('wait_reason')?.trim()?{eventWait:true}:{}) };
 }
 
 const cardName = /^(T-\d{4,})(?:-.+)?\.md$/;
@@ -149,6 +165,7 @@ export async function readHubTasks(path: string) {
 }
 
 export async function readHubTaskBoard(path: string) {
+  const dots=dotAttributions(dirname(path));
   const rows = await readCards(path, async (name, id) => {
     const file = await open(name, 'r');
     const { data, mtimeMs } = await (async () => {
@@ -158,7 +175,7 @@ export async function readHubTaskBoard(path: string) {
         await file.close();
       }
     })();
-    const task = card(data, id);
+    const task = {...card(data, id),dot:dots.get(id)};
     const header = data.split(/^---\r?$/m)[1] ?? '';
     const publishTitle = /^level: L[01]\s*$/m.test(header);
     const title = publishTitle ? unquote(/^title: (.*)$/m.exec(header)?.[1]?.trim()) : undefined;
@@ -179,8 +196,8 @@ export async function readHubTaskBoard(path: string) {
         : action && Object.hasOwn(labels, action) ? labels[action] : undefined;
       if (label) history.push({ at, label });
     }
-    return { id, title, project, stage: task.stage, status: stages[task.stage].text,
-      assignee: assignees[task.assignee], sourceAt: mtimeMs, history: history.reverse() };
+    return { id, title, project, stage: task.stage, effectiveStage: task.eventWait?'WAITING_EVENT':task.stage, status: taskWorkflow(task).text,
+      assignee: dotLabel(task) ?? assignees[task.assignee], ...(dotLabel(task)?{plannedAssignee:assignees[task.assignee]}:{}), sourceAt: mtimeMs, history: history.reverse() };
   });
   return [...rows.values()].filter(row => row !== undefined)
     .sort((left, right) => right.id.localeCompare(left.id, undefined, { numeric: true }));
@@ -456,9 +473,19 @@ export function pinAiHubRooms(office: Office, root: string): Record<HubRoom, str
   };
 }
 
-interface PlanState { id: string; stage: string }
+interface PlanState { id: string; stage: string; status?: string }
+export function planWorkflow(stage:string,eventWait:boolean,hasRunning:boolean):string {
+  if(stage==='DRAFT')return 'Ждут вас · согласование';
+  if(stage==='PAUSED'||stage==='DEFERRED')return 'Отложено';
+  if(stage==='ACTIVE')return eventWait?'В ожидании · событие':hasRunning?'В работе':'В ожидании · следующий шаг';
+  if(stage==='DONE')return 'Завершён';
+  if(stage==='CANCELLED'||stage==='REJECTED')return 'Отменён';
+  return 'Неизвестный статус';
+}
 
-export async function readPlanStates(root: string) {
+export async function readPlanStates(root: string, taskRows?: ReadonlyMap<string,HubTask|undefined>) {
+  let linked=taskRows;
+  if(!linked)try{linked=await readHubTasks(join(root,'tasks'))}catch{linked=new Map()}
   const dir = join(root, 'plans');
   const names = (await readdir(dir)).filter(name => /^P-\d+.*\.md$/.test(name));
   const rows: (PlanState & { sourceAt: number })[] = [];
@@ -472,7 +499,12 @@ export async function readPlanStates(root: string) {
         const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(data)?.[1] ?? '';
         const id = unquote(/^id: *(.*?) *$/m.exec(header)?.[1]);
         const stage = unquote(/^status: *(.*?) *$/m.exec(header)?.[1]);
-        if (id && stage) rows.push({ id, stage, sourceAt: (await file.stat()).mtimeMs });
+        if (id && stage) {
+          const links=(unquote(/^tasks: *(.*?) *$/m.exec(header)?.[1])??'').split(',').map(x=>x.trim()).filter(x=>/^T-\d{4,}$/.test(x));
+          const eventWait=!!unquote(/^wait_reason: *(.*?) *$/m.exec(header)?.[1])?.trim();
+          const hasRunning=links.some(id=>{const t=linked?.get(id);return t?.stage==='RUNNING'&&!t.eventWait});
+          rows.push({ id, stage, status:planWorkflow(stage,eventWait,hasRunning), sourceAt: (await file.stat()).mtimeMs });
+        }
       } finally {
         await file.close();
       }
@@ -507,10 +539,6 @@ export type RoleState = {
   workKey?: string;
 };
 
-const planStageLabels: Record<string, string> = {
-  DRAFT: 'Черновик плана', ACTIVE: 'План в работе', PAUSED: 'Отложен', REJECTED: 'Отклонён',
-};
-
 const byTaskId = (left: HubTask, right: HubTask) =>
   right.id.localeCompare(left.id, undefined, { numeric: true });
 
@@ -525,7 +553,7 @@ function roleWork(role: string, status: AgentStatus, key: string, title: string,
 function taskWork(role: string, status: AgentStatus, task: HubTask,
                   kind: ActivityKind, icon: string): RoleState {
   return roleWork(role, status, `task:${task.id}:${task.stage}`,
-    `${task.id} · ${stages[task.stage].text}`,
+    `${task.id} · ${taskWorkflow(task).text}`,
     { ...(task.title ? { detail: task.title } : {}), kind, icon });
 }
 
@@ -533,7 +561,7 @@ function taskWork(role: string, status: AgentStatus, task: HubTask,
 export function roleStates(tasks: Iterable<HubTask>, plans: PlanState[],
                             backup: { stage: string; ageHours: number | null }): Map<string, RoleState> {
   const list = [...tasks];
-  const running = list.filter(task => task.stage === 'RUNNING').sort(byTaskId);
+  const running = list.filter(task => task.stage === 'RUNNING' && !task.eventWait).sort(byTaskId);
   const review = list.filter(task => task.stage === 'REVIEW').sort(byTaskId);
   const failed = list.filter(task => task.stage === 'FAILED').sort(byTaskId);
   const planning = list.filter(task => task.stage === 'PLANNING').sort(byTaskId);
@@ -559,7 +587,7 @@ export function roleStates(tasks: Iterable<HubTask>, plans: PlanState[],
     if (planning.length > 1) state.title += ` (+${planning.length - 1})`;
     result.set('analyst', state);
   } else if (plan) {
-    const label = planStageLabels[plan.stage] ?? plan.stage;
+    const label = plan.status ?? planWorkflow(plan.stage,false,false);
     result.set('analyst', { status: 'idle', title: `${plan.id} · ${label}` });
   } else {
     result.set('analyst', { status: 'idle' });
@@ -798,42 +826,44 @@ export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms
 
   function show(task: HubTask, override?: AgentStatus): void {
     const id = 'ai-hub-task-' + task.id;
-    const label = stages[task.stage];
+    const label = taskWorkflow(task);
     const state = override ?? label.state;
     const title = override === 'offline' ? 'Связь с карточкой потеряна'
-      : label.text + ' · ' + assignees[task.assignee];
+      : label.text + ' · ' + (dotLabel(task) ?? assignees[task.assignee]);
     if (!visible.has(task.id)) {
       office.addMain({ id, displayName: task.id, account: 'ai-hub', sessionId: id, cwd: root,
         roomId: rooms.work, role: 'Задача AI-Hub', startedAt: Date.now(), status: state });
     }
     visible.set(task.id, task);
+    office.setHubTaskWorkflow(id, override==='offline'?'unknown':label.workflow);
     office.setStatus(id, state, state === 'waiting' ? title : undefined);
     const agent = office.get(id);
-    const status = task.stage === 'COMPLETED' ? 'completed'
-      : task.stage === 'RUNNING' || task.stage === 'REVIEW' ? 'in_progress' : 'pending';
+    const status = override === 'offline' ? 'pending' : task.stage === 'COMPLETED' ? 'completed'
+      : task.stage === 'RUNNING' && !task.eventWait ? 'in_progress' : 'pending';
     if (agent) office.applyTranscript(id, {
       title, tasks: [{ id: task.id, title: task.id, status }], stats: agent.stats,
     });
   }
 
-  let failures = 0;
   async function refresh(): Promise<void> {
     try {
       const tasks = await readHubTasks(join(root, 'tasks'));
       if (stopped) return;
-      const plans = await readPlanStates(root).catch(() => []);
+      const plans = await readPlanStates(root,tasks).catch(() => []);
       const backup = await readBackupHealth(root);
       const visibleTasks = [...tasks.values()].filter(task => task !== undefined) as HubTask[];
       syncHubRoles(office, root, rooms, roleStates(visibleTasks, plans, backup), history);
       const now = Date.now();
-      for (const [id, task] of tasks) {
-        if (!task) continue; // Keep the last known state of this ID until it is readable again.
-        if (task.stage === 'DEFERRED' || (archivedStages.has(task.stage) && now - task.mtimeMs >= HUB_TASK_IDLE_MS)) {
+      const dots=dotAttributions(root,now);
+      for (const [id, original] of tasks) {
+        const task=original?{...original,dot:dots.get(id)}:undefined;
+        if (!task) { const last=visible.get(id); if(last && office.get('ai-hub-task-'+id)?.status!=='offline') show(last,'offline'); continue; }
+        if (archivedStages.has(task.stage) && now - task.mtimeMs >= HUB_TASK_IDLE_MS) {
           tasks.delete(id);
           continue;
         }
         const last = visible.get(id);
-        if (last?.stage !== task.stage || last.assignee !== task.assignee
+        if (last?.stage !== task.stage || last.assignee !== task.assignee || last.eventWait !== task.eventWait || last.dot !== task.dot
           || office.get('ai-hub-task-' + id)?.status === 'offline') show(task);
       }
       for (const id of visible.keys()) {
@@ -841,10 +871,9 @@ export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms
         visible.delete(id);
         office.closeMain('ai-hub-task-' + id);
       }
-      failures = 0;
     } catch {
       if(!stopped)try {syncHubRoles(office,root,rooms,new Map(),history)} catch { /* retry */ }
-      if (!stopped && ++failures === 3) for (const task of visible.values()) show(task, 'offline');
+      if (!stopped) for (const task of visible.values()) if(office.get('ai-hub-task-'+task.id)?.status!=='offline') show(task, 'offline');
     } finally {
       if (!stopped) timer = setTimeout(() => { void refresh(); }, pollMs).unref();
     }

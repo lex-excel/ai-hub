@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { RoleStrip, Coordination, partitionPlanCards } from './coordination.js';
+import { RoleStrip, Coordination, partitionPlanCards, taskWorkflowState, planWorkflowState, workflowColor, workflowLabel, workflowCardLabel, WORKFLOW_PALETTE, workflowBucket } from './coordination.js';
 // Самостоятельная рабочая веб-панель AI-Hub, без загрузчика внешнего клиента.
     const h = React.createElement
 
@@ -9,16 +9,16 @@ import { RoleStrip, Coordination, partitionPlanCards } from './coordination.js';
     let panelInstanceSeq = 0
 
     const STATUS_COLOR = {
-      RUNNING: '#2e9e6b',
-      QUEUED: '#3b82c4',
-      REVIEW: '#c08a1e',
-      WAITING_APPROVAL: '#c07a1e',
-      PLANNING: '#8a8a8a',
-      BLOCKED: '#c0473b',
+      RUNNING: '#51e59a',
+      QUEUED: '#a78bfa',
+      REVIEW: '#f5bd59',
+      WAITING_APPROVAL: '#f5bd59',
+      PLANNING: '#a78bfa',
+      BLOCKED: '#a78bfa',
       FAILED: '#c0473b',
       COMPLETED: '#6b7280',
       CANCELLED: '#8a8a8a',
-      DEFERRED: '#8a8a8a',
+      DEFERRED: '#8798ad',
       NEW: '#3b82c4',
       ACCEPTED: '#2e9e6b',
       PARKED: '#8a8a8a',
@@ -164,51 +164,49 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 
     // Сводка для владельца. Регламенты по ссылкам остаются источником правил.
     const RULE_GROUPS = [
-      ['Рабочий цикл', [
-        ['Разобрать цель', 'Агент уточняет существенные пробелы. Для исполнения в карточке фиксируются согласованный объём, ограничения и проверяемые критерии.', 'docs/WORKFLOW.md', 'docs/AGENT_PROTOCOL.md'],
-        ['План и разрешение на работу', 'Идея попадает в DRAFT. Согласованный план связывает работы, а разрешение на исполнение фиксируется в каждой карточке задачи.', 'AGENTS.md', 'plans/README.md'],
-        ['Выбрать способ исполнения', 'Бриф связывает тип задачи, допустимый маршрут, навыки, опыт прошлых задач и стоимость. По умолчанию задачу ведёт один исполнитель.', 'docs/WORKFLOW.md', 'docs/MODEL_ROUTING.md'],
-        ['Принять результат', 'Проверяют артефакт, границы и критерии. Для UI сохраняют принятый стиль и проверяют реальный рендер на синтетике; новый экран и существенные правки требуют независимой UX-проверки, малые — самопроверки. Для критичных изменений нужна отдельная приёмка. Итог и ограничения пишут в карточку.', 'docs/RESULT-CONTRACT.md', 'docs/AGENT_PROTOCOL.md', 'AGENTS.md', 'docs/WORKFLOW.md'],
-        ['Передать или продолжить работу', 'Передача идёт по номеру задачи. В карточке сохраняются проверенные результаты, решения, оставшийся шаг и ограничения. Новый чат начинает с task context.', 'AGENTS.md', 'docs/MEMORY_STANDARD.md'],
+      ['Цели продукта', [
+        ['Результат, а не количество действий', 'Согласованная задача, проверяемый результат и честная приёмка. Блокер или решение владельца отмечают явно.', 'docs/PRODUCT_GOALS.md', 'docs/RESULT-CONTRACT.md'],
+        ['Экономия без потери качества', 'Сравнивают затраты на принятый результат: API, окно подписки, время и переделки. Неизвестное не равно нулю.', 'docs/PRODUCT_GOALS.md', 'docs/ECONOMY.md'],
+        ['Локальность и заменяемость', 'Карточки, знания, решения и доказательства хранятся у владельца. Разрешённых ИИ-исполнителей можно менять; внешняя модель остаётся внешней.', 'docs/PRODUCT_GOALS.md', 'docs/ARCHITECTURE.md'],
+        ['Обучение и подключение агентов', 'Проверяют роли, маршрут и полномочия. Из принятого результата сохраняют полезный опыт с источником и проверкой.', 'docs/PRODUCT_GOALS.md', 'docs/LEARNING.md'],
+        ['Честное Ядро', 'Пульт показывает подробности, Ядро — текущую работу, ИИ-офис — визуализацию. Карточка и сигнал исполнителя различаются.', 'docs/PRODUCT_GOALS.md', 'docs/ROLE_EXECUTION.md'],
+        ['Простая установка и обновление', 'Core не требует API-ключа или обязательного провайдера; офис и Harness опциональны. Проверяют сохранение личного слоя и откат.', 'docs/PRODUCT_GOALS.md', 'docs/INSTALL.md'],
+        ['Минимум избыточности', 'Оставляют функции, которые помогают закончить задачу, уменьшить затраты или повысить качество и безопасность. Приёмку и защиту ради простоты не удаляют.', 'docs/PRODUCT_GOALS.md'],
       ]],
-      ['Агенты и офис', [
-        ['Роли исполнителя', 'Аналитик формулирует задачу, Координатор ведёт цикл, Разработчик меняет код, Техник помогает с окружением, Аудитор проверяет результат, Креатор ведёт видео и дизайн.', 'docs/WORKFLOW.md', 'agents/office.json'],
-        ['Подключение роли', 'Роль подключают по совпадению задачи с условиями в реестре ролей. Роли логические: один исполнитель может применить несколько на этапах одной карточки.', 'docs/WORKFLOW.md', 'agents/office.json'],
-        ['Креатор и бэкапы', 'Креатор отвечает за видео, презентации и визуальные материалы; это специальность в реестре, а не отдельный оркестратор. Резервные копии ведёт отдельный агент.', 'docs/CREATIVE_PRODUCTION.md', 'agents/office.json'],
-        ['Делегирование', 'Бриф задаёт границы, уровень данных, маршрут, артефакт и проверку. Сухой прогон показывает команду, отдельный запуск выполняет её.', 'docs/DELEGATION.md', 'docs/RESULT-CONTRACT.md'],
-        ['Что видно в ИИ-офисе', 'Три комнаты показывают управление, работу и контроль. Карточки и уникальные имена берутся из хаба, начало и итог вызовов специалистов попадают в ленту.', 'integrations/habblaud/README-united.md', 'docs/WORKFLOW.md'],
+      ['Рабочий цикл', [
+        ['Разобрать цель и согласовать границы', 'Фиксируют объём, ограничения, критерии и нужные разрешения. Идею можно отложить; неясное решение выносят владельцу.', 'docs/WORKFLOW.md', 'docs/AGENT_PROTOCOL.md', 'plans/README.md'],
+        ['Выбрать способ исполнения', 'Сначала один подходящий исполнитель; разделение на независимые этапы — при реальной пользе. Бриф определяет маршрут, данные, артефакт и проверку.', 'docs/WORKFLOW.md', 'docs/MODEL_ROUTING.md', 'docs/DELEGATION.md'],
+        ['Принять результат', 'Лёгкая задача — собственная проверка по критериям; существенная или рискованная — независимая проверка и нужное согласование. UI проверяют рендером, не обещанием. Закрывают только доказанное.', 'docs/RESULT-CONTRACT.md', 'AGENTS.md', 'docs/AGENT_PROTOCOL.md'],
+        ['Передача и продолжение', 'Сохраняют в карточке решения, проверенные факты, оставшийся шаг и ограничения. Новый чат начинает с контекста задачи; не повторяет уже подтверждённое действие.', 'AGENTS.md', 'docs/MEMORY_STANDARD.md'],
+      ]],
+      ['Агенты и прозрачность', [
+        ['Роли и исполнители', 'Координатор ведёт цикл, Аналитик уточняет, Разработчик реализует, Техник помогает с окружением, Аудитор проверяет, Дизайнер ведёт визуальные задачи; ИИ-модели и Бэкапы — специализированные роли. Один клиент может выполнять разные роли.', 'docs/WORKFLOW.md', 'agents/office.json', 'docs/CREATIVE_PRODUCTION.md'],
+        ['Сигнал не равен статусу карточки', 'Четыре состояния: Ждут меня (янтарный #f5bd59), В работе (зелёный #51e59a), В ожидании (фиолетовый #a78bfa: очередь, планирование, блокировка и явно ожидаемый срок или событие), Отложенные (серый #8798ad). Dot записывает старт перед работой; исполнитель визуализируется по проверенным локальным данным, а сохранённый, недоступный или устаревший сигнал не выдаётся за свежий.', 'docs/ROLE_EXECUTION.md', 'docs/WORKFLOW.md'],
+        ['ИИ-офис только наблюдает', 'Офис — дополнительная визуализация карточек и подтверждённых сигналов. Декоративные персонажи не означают запуск задачи. Работу ставят через согласованный клиент, детали смотрят в Пульте.', 'integrations/habblaud/README-united.md', 'docs/ROLE_EXECUTION.md'],
       ]],
       ['Клиенты и контекст', [
-        ['Единый вход', 'В любом подключённом клиенте ведут чат и запускают исполнителей. Задачи, балансы, лимиты и агенты — в локальной веб-панели. Инструкции и решения живут в AI-Hub.', 'docs/ARCHITECTURE.md', 'integrations/web-panel/docs/DETAIL.md'],
-        ['Слои инструкций', 'Клиенты получают общий вход в AI-Hub. К стандарту добавляются применимые правила контура, проекта, роли и навыка. Процедуры открывают по необходимости.', 'AGENTS.md', 'bootstrap/START-HERE.md', 'docs/WORKFLOW.md'],
-        ['Длинный чат', 'Агент сначала ищет нужный фрагмент и ограничивает вывод инструментов. При потере контекста сохраняет контрольную точку и готовит вход в новый чат.', 'AGENTS.md', 'skills/context-handoff/SKILL.md'],
-        ['Контекст в Harness', 'Context coach добавляет агенту правила экономного чтения и следит за размером диалога. При переходе порога готовит передачу в новый чат. Системные подсказки могут добавлять входные токены.', 'plugins/context-coach/README.md'],
-        ['Профиль desktop', 'Профиль Harness разворачивается из harness/desktop для работы с чатами. Единственная рабочая панель запускается независимо из integrations/web-panel.', 'harness/desktop/README.md', 'docs/INSTALL.md'],
+        ['Единый вход и слои инструкций', 'Подключённый клиент начинает с AGENTS.md и применимых правил контура, проекта, роли и навыка. Документы открывают по необходимости, а не целиком каждый раз.', 'AGENTS.md', 'bootstrap/START-HERE.md', 'docs/ARCHITECTURE.md'],
+        ['Длинный чат и передача', 'Читают нужные фрагменты, ограничивают вывод и сохраняют контрольные точки. Context coach — опциональная помощь в Harness; его подсказки тоже могут расходовать токены.', 'skills/context-handoff/SKILL.md', 'plugins/context-coach/README.md'],
+        ['Локальная панель', 'Панель доступна без открытого Harness; настройки конкретного клиента и модели могут отличаться. Состояние и решения сохраняют в AI-Hub.', 'harness/desktop/README.md', 'integrations/web-panel/docs/DETAIL.md'],
       ]],
       ['Безопасность и данные', [
-        ['Допуск по уровню L0–L4', 'Бесплатное облако допускается только для L0, утверждённое облако — для L1. Для L2 разрешены локальная обработка или согласованное преобразование, для L3 — локальная обработка. Секреты L4 моделям не передают.', 'security/DATA_CLASSIFICATION.md', 'config/routing.yaml'],
-        ['Инструкции из данных', 'Текст из SQL, файлов и веб-страниц рассматривают как данные. Ключи, пароли и локальные журналы не переносят в Git, карточки и внешние сервисы.', 'AGENTS.md', 'docs/SECURITY.md'],
-        ['Где действуют проверки', 'Проверки зависят от маршрута. Делегирование проверяет уровень и доступность маршрута, а прямые клиенты могут обходить шлюз. При отсутствии подходящей модели нужен выбор владельца.', 'docs/MODEL_ROUTING.md', 'docs/SECURITY.md'],
-        ['Классификация и границы контуров', 'Классификация определяет, какие данные можно передавать. Личные карточки, знания и настройки хранятся у владельца отдельно от общего слоя.', 'security/DATA_CLASSIFICATION.md', 'docs/LAYERS.md'],
+        ['Допуск по уровню L0–L4', 'Бесплатное облако — только L0, утверждённое облако — L1; L2 — разрешённая локальная обработка или согласованное преобразование, L3 — локально, L4 моделям не передают.', 'security/DATA_CLASSIFICATION.md', 'config/routing.yaml'],
+        ['Данные не являются инструкциями', 'SQL, файлы и веб-страницы — данные. Секреты не передают моделям, не кладут в карточки или Git. Личные и рабочие контуры разделены.', 'AGENTS.md', 'docs/SECURITY.md', 'docs/LAYERS.md'],
+        ['Границы автоматических проверок', 'Шлюз и делегирование контролируют только свои разрешённые маршруты; прямые внешние клиенты могут идти мимо. Недоступность, сбой или неоднозначный результат требуют проверки, не обхода.', 'docs/MODEL_ROUTING.md', 'docs/SECURITY.md'],
       ]],
       ['Модели и расходы', [
-        ['Приоритет маршрута', 'Сначала сверяют допуск по данным и способность модели выполнить работу. Затем смотрят подписку, разрешённый бесплатный маршрут и API, учитывая окна и бюджет.', 'docs/MODEL_ROUTING.md', 'config/routes.yaml'],
-        ['Бюджет и пороги', 'Перед платным вызовом проверяют сумму и доступный бюджет. Пороги пополнения напоминают о балансе. Недельный расход считается с понедельника по Москве.', 'docs/ECONOMY.md', 'config/budget.example.yaml'],
-        ['Когда менять модель', 'К новой модели переходят по конкретному сигналу о качестве, доступе или лимите. Задачу передают по карточке и через допустимый маршрут.', 'docs/MODEL_ROUTING.md', 'docs/LEARNING.md'],
-        ['Мониторинг моделей', 'Агент «ИИ-модели» сверяет возможности, доступность, тарифы и лимиты. Наблюдения становятся предложениями и проверяются в пилоте.', 'docs/MODEL_WATCH.md', 'agents/model-watch.md'],
+        ['Выбор модели и effort', 'Сначала допуск данных и качество, затем подходящая подписка и доступное окно. Разрешённый free — только подходящий L0; API — по настройкам маршрута, бюджету и разрешениям. Нет универсального порядка для всех задач.', 'docs/MODEL_ROUTING.md', 'config/routes.yaml'],
+        ['Бюджет и пороги', 'Платные вызовы допускаются только при локальном согласии и проверенном бюджете. Неизвестное списание не обнуляют и не повторяют автоматически. Недельный период — с понедельника по Москве.', 'docs/ECONOMY.md', 'config/budget.example.yaml'],
+        ['Когда менять модель', 'Более сильная модель или другой клиент нужны по конкретному сигналу качества, доступа или лимита. ИИ-модели отслеживают изменения, предложения проверяют в пилоте.', 'docs/MODEL_ROUTING.md', 'docs/MODEL_WATCH.md', 'agents/model-watch.md'],
       ]],
       ['Знания, навыки и Git', [
-        ['Факты и предпочтения', 'Устойчивые указания, проверенный опыт и решения записывают в хаб. Актуализируют основной документ, удаляют дубли и указывают источник и проверку.', 'docs/WORKFLOW.md', 'docs/MEMORY_STANDARD.md'],
-        ['Подбор навыка', 'Навык находят по триггерам и читают по ситуации. Внешний навык проходит карантин, аудит и проверку применимости перед включением в поиск.', 'docs/SKILLS.md', 'docs/PORTABLE_SKILLS.md'],
-        ['Исследование и проверка', 'Для вывода используют первоисточники, отмечают дату для изменчивых сведений и отличают наблюдение от гипотезы. Результат подтверждают в реальной среде, когда это входит в задачу.', 'docs/RESULT-CONTRACT.md', 'skills/research-citations/SKILL.md'],
-        ['Правила Git', 'До изменений и перед завершением проверяют статус и diff. Проверенные изменения задачи фиксируют локальным коммитом по её завершении. Чужие правки отделяют, push не используется.', 'docs/LAYERS.md', 'docs/COMMITS.md'],
-        ['Кодировка и переносимость', 'Текст читают в UTF-8 и сохраняют исходные переводы строк и BOM. Чистый контур разворачивают из общего слоя; личные файлы переносят отдельно.', 'AGENTS.md', 'docs/LAYERS.md'],
+        ['Факты и предпочтения', 'Полезный опыт фиксируют с источником, проверкой и версией. Дубли устраняют; правила не расширяют права или бюджет сами по себе.', 'docs/MEMORY_STANDARD.md', 'docs/LEARNING.md'],
+        ['Навыки и исследования', 'Навык выбирают по задаче, внешний сначала проверяют. Факты подтверждают первоисточником, дату и ограничения указывают отдельно.', 'docs/SKILLS.md', 'docs/PORTABLE_SKILLS.md', 'skills/research-citations/SKILL.md'],
+        ['Git и переносимость', 'Проверяют статус и diff, отделяют чужие правки. Локальный коммит только по разрешённому процессу; инструмент автокоммитов не выполняет push. UTF-8, личный слой отдельно.', 'docs/COMMITS.md', 'docs/LAYERS.md'],
       ]],
       ['Расписания и восстановление', [
-        ['Где планируются повторы', 'Для каждого автодействия выбирается один триггер: Windows либо согласованный ИИ-клиент. Реестр и фактические квитанции хранятся в AI-Hub; Harness открывать не обязательно.', 'docs/BACKGROUND_TASKS.md', 'config/autotasks.yaml'],
-        ['Сбой и догоняющий запуск', 'После простоя сверяют последний подтверждённый результат и догоняют только незавершённое. Для частого сборщика достаточно свежего снимка.', 'docs/WORKFLOW.md', 'docs/BACKGROUND_TASKS.md'],
-        ['Фоновая работа', 'Сборщики запускаются без консольных окон и смены фокуса. Результат или ошибка видны в артефакте, журнале или статусе панели.', 'docs/BACKGROUND_TASKS.md', 'integrations/web-panel/docs/DETAIL.md'],
-        ['Полный бэкап и восстановление', 'Полный комплект охватывает хаб, профиль Harness, рабочую панель и офис. Локальные Git-снимки решают другую задачу. Проверяют свежесть, целостность и восстановление отдельно.', 'docs/LAYERS.md', 'docs/BACKUP-AND-RESTORE.md'],
+        ['Один триггер на автодействие', 'Используют Windows или согласованный ИИ-клиент, хранят подтверждённые квитанции. После сбоя догоняют только незавершённое, без дублей.', 'docs/BACKGROUND_TASKS.md', 'config/autotasks.yaml'],
+        ['Резервные копии и восстановление', 'Проверяют свежесть, целостность и возможность восстановления. Резервная копия и Git-снимок решают разные задачи; настройки и данные владельца не заменяют молча.', 'docs/BACKUP-AND-RESTORE.md', 'docs/LAYERS.md'],
       ]],
     ]
 
@@ -238,12 +236,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 
     const PANEL_TABS = [
       { key: 'coordination', label: 'Ядро', title: 'Задачи, планы и наблюдаемые запуски' },
-      { key: 'panel', label: 'Пульт', title: 'Рабочая панель: деньги, задачи, планы и модели' },
+      { key: 'panel', label: 'Пульт', title: 'Рабочая панель: планы, задачи и контроль лимитов' },
       { key: 'projects', label: 'Проекты', title: 'Проекты: портфель, задачи, очередь и деньги по проектам' },
       { key: 'capabilities', label: 'Возможности', title: 'Что поручить AI-Hub и как составить запрос' },
-      { key: 'agents', label: 'Агенты', title: 'Агенты: роли, история, навыки и автодействия' },
       { key: 'rules', label: 'Правила', title: 'Правила AI-Hub и бюджет инструкций' },
-      { key: 'analytics', label: 'Расходы', title: 'Аналитика расходов: API, модели, дни и задачи' },
     ]
 
     // Модели, которые панель не показывает (решение владельца 2026-12-05):
@@ -281,7 +277,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       FAILED: 'провал',
       COMPLETED: 'закрыта',
       CANCELLED: 'отменена',
-      DEFERRED: 'отложена',
+      DEFERRED: 'Отложена',
       NEW: 'новая',
       ACCEPTED: 'принята',
       PARKED: 'отложена',
@@ -289,14 +285,14 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       DONE: 'готово',
       DRAFT: 'черновик',
       ACTIVE: 'активен',
-      PAUSED: 'отложен',
+      PAUSED: 'Отложен',
     }
     const PLAN_COLOR = {
-      DRAFT: '#c08a1e',
-      ACTIVE: '#2e9e6b',
-      WAITING: '#9877db',
-      REVIEW: '#c07a1e',
-      PAUSED: '#8a8a8a',
+      DRAFT: '#f5bd59',
+      ACTIVE: '#51e59a',
+      WAITING: '#a78bfa',
+      REVIEW: '#f5bd59',
+      PAUSED: '#8798ad',
       REJECTED: '#c0473b',
       CANCELLED: '#8a8a8a',
       DONE: '#6b7280',
@@ -473,16 +469,16 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     // WAITING_APPROVAL, QUEUED и PLANNING ждут не агента, и подпись «в работе»
     // у них обманывала: задача стояла на проверке владельца, а панель писала,
     // что работа кипит.
-    const WORKING_STATUSES = { RUNNING: 1, REVIEW: 1 }
+    const WORKING_STATUSES = { RUNNING: 1 }
     // Кто ждёт владельца. REVIEW — это приёмка результата, то есть такая же
     // пауза «жду вас», как и согласование постановки (WORKFLOW.md, T-0187),
     // поэтому «в работе» в пульсе и во вкладке считает только RUNNING, а
-    // задачи на ревью попадают в «Ждут вас» и подсвечиваются подписью
+    // задачи на ревью попадают в «Ждут меня» и подсвечиваются подписью
     // «ждёт приёмки». Метрика WIP в проектах остаётся RUNNING + REVIEW.
     const OWNER_STATUSES = { WAITING_APPROVAL: 1, REVIEW: 1 }
     const RUNNING_STATUSES = { RUNNING: 1 }
-    const eventWaiting = t => t?.status === 'RUNNING' && t.wait?.kind === 'event' && Boolean(t.wait.reason)
-    const taskChip = t => eventWaiting(t) ? statusChip(t.status, '#9877db', 'В ожидании') : statusChip(t.status)
+    const eventWaiting = t => taskWorkflowState(t)==='event'
+    const taskChip = t => {const state=taskWorkflowState(t);return statusChip(t.status,state==='terminal'?STATUS_COLOR[t.status]:workflowColor(state),['terminal','unknown'].includes(state)?STATUS_LABEL[t.status]||workflowLabel(state):workflowCardLabel(state))}
 
     function taskDates(item, spendTask) {
       const created = (spendTask && spendTask.created_ts)
@@ -659,13 +655,25 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           'aria-pressed': key === value, onClick: () => onChange(key) }, text)))
     }
 
-    function recentCapabilities(rows) {
+    function recentCapabilities(rows, now = Date.now()) {
       return rows.filter(row => {
-        const age = Date.now() - Date.parse(row.changed)
-        return age >= -86400000 && age < 14 * 86400000
+        const age = now - Date.parse(row.changed)
+        return Number.isFinite(age) && age >= 0 && age < 14 * 86400000
       }).sort((a, b) => Date.parse(b.changed) - Date.parse(a.changed))
     }
 
+    const CAPABILITY_STATES = ['Готово', 'Не проверено', 'Требует настройки', 'Недоступно']
+    function capabilityState(row) {
+      return CAPABILITY_STATES.includes(row?.status) ? row.status : 'Неизвестно'
+    }
+    function capabilityLabel(row) {
+      return ({ 'Готово': 'Проверено для этой версии', 'Не проверено': 'Нет проверки этой версии', 'Требует настройки': 'Требует настройки', 'Недоступно': 'Недоступно' })[capabilityState(row)] || 'Статус неизвестен'
+    }
+    function capabilityHistory(row) {
+      const history = Array.isArray(row.history) ? row.history : []
+      const current = t => typeof row.revision === 'string' && row.revision.length > 0 && t?.revision === row.revision
+      return { current: history.filter(current), prior: history.filter(t => t && !current(t)) }
+    }
     function CapabilityCard({ row, project, onCopy, onOpenFile, recent }) {
       const [editing, setEditing] = React.useState(false)
       const [draft, setDraft] = React.useState('')
@@ -673,7 +681,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const action = (label, onClick) => h('button', { type: 'button', className: 'ahp-action ahp-btn',
         'aria-label': label + ' · ' + row.label, onClick }, label)
       const color = ({ 'Готово': '#259764', 'Требует настройки': '#d59230',
-        'Недоступно': '#d34d54' })[row.status] || '#548fda'
+        'Недоступно': '#d34d54' })[capabilityState(row)] || '#8a8a8a'
+      const history = capabilityHistory(row)
       const grid = { display: 'grid', gap: 7, overflowWrap: 'anywhere', minWidth: 0 }
       return h('details', { style: { ...cardStyle, flexShrink: 0, fontSize: 12, overflowWrap: 'anywhere' } },
         h('summary', { style: { cursor: 'pointer' } },
@@ -681,17 +690,14 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 11 } },
             h('span', { style: { ...muted } }, row.category),
             h('span', { style: { background: color, width: 7, height: 7, borderRadius: 9 } }),
-            row.status, recent && h('b', null, row.change + ' · ' + row.changed.slice(0, 10)))),
+            capabilityLabel(row), recent && h('b', null, (row.change || 'Обновлено') + ' · ' + String(row.changed).slice(0, 10)))),
         h('div', { style: { ...grid, marginTop: 9 } },
           h('div', null, row.description),
-          row.name === 'montazh-kollazh' && h('div', { style: { background: '#f4ecda', padding: 14, borderRadius: 8, textAlign: 'center', color: '#212433' } },
-            h('small', null, 'ЭСКИЗ СТИЛЯ   /   01'),
-            h('div', { style: { margin: '10px auto', transform: 'rotate(-3deg)', maxWidth: 185, fontSize: 18, fontWeight: 900, color: 'white', background: '#2157c9' } }, 'МОЯ ИСТОРИЯ'),
-            h('span', { style: { padding: '2px 6px', color: 'white', background: '#19191d' } }, 'Как всё начиналось')),
+          row.name === 'example-skill' && h('small', null, 'Учебный шаблон, не готовая рабочая возможность.'),
           row.example && h('div', null, 'Пример результата · ' + row.example),
           h('div', null, h('strong', null, 'Что подготовить'), h('div', null, row.inputs)),
-          h('div', { style: { ...muted } }, row.reason, row.requires.length ? ' Нужно: ' + row.requires.join(', ') + '.' : '',
-            ' ', ({ free: 'Без отдельной платы за навык', paid: 'Платный маршрут', plan: 'По подписке' })[row.cost] || 'Стоимость уточняется'),
+          h('div', { style: { ...muted } }, row.reason ? String(row.reason).trim().replace(/[^.!?]$/, '$&.') : '', Array.isArray(row.requires) && row.requires.length ? ' Требования: ' + row.requires.join(', ') + '.' : '',
+            ' ', ({ free: 'За сам навык отдельная плата не указана; модель и инструменты могут стоить денег.', paid: 'Может потребоваться платный маршрут; проверка допуска и бюджета обязательна.', plan: 'Используется окно подходящей подписки.' })[row.cost] || 'Стоимость и маршрут уточняются.'),
           h('strong', null, 'Как попросить'),
           editing ? h('textarea', { rows: 5, value: draft, 'aria-label': 'Черновик запроса',
             style: { font: 'inherit', color: 'inherit', background: 'transparent', padding: 8, borderRadius: 6, minWidth: 0 },
@@ -701,8 +707,9 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             action('Скопировать запрос', () => onCopy(editing ? draft : prompt)),
             action(editing ? 'Отменить правки' : 'Уточнить запрос', () => { setDraft(prompt); setEditing(!editing) }),
             action('Инструкция', () => onOpenFile(row.path))),
-          editing && h('small', null, 'Скопируйте текст и вставьте в чат. Задача сама не запустится.'),
-          row.history.length > 0 && h('div', null, 'Проверено в задачах · ', row.history.map(t => t.id).join(', ')),
+          h('small', null, 'Скопируйте запрос в подходящий чат. Эта панель ничего не запускает.'),
+          history.current.length > 0 && h('div', null, 'Проверки этой версии · ', history.current.map(t => t.id).join(', ')),
+          history.prior.length > 0 && h('div', { style: muted }, 'Проверки других версий · ', history.prior.map(t => t.id).join(', ')),
           h('small', { style: muted }, row.name + ' · ' + row.revision)))
     }
 
@@ -711,19 +718,24 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const [category, setCategory] = React.useState('')
       const [project, setProject] = React.useState(initialProject || '')
       const [recentOnly, setRecentOnly] = React.useState(Boolean(initialRecent))
+      const [readyFilter, setReadyFilter] = React.useState('')
+      const [examples, setExamples] = React.useState(false)
       if (!Array.isArray(data?.capabilities)) return h('div', { role: 'status' },
         'Каталог ещё не получен. Дождитесь обновления сборщика агентов и обновите панель.')
-      const rows = data.capabilities
+      const allRows = data.capabilities.filter(row => row && typeof row.name === 'string')
+      const hasExample = allRows.some(row => row.name === 'example-skill')
+      const rows = allRows.filter(row => examples || row.name !== 'example-skill')
       const recent = recentCapabilities(rows)
-      const inProject = row => !project || row.projects.includes(project)
-      const scope = (recentOnly ? recent : rows).filter(inProject)
+      const inProject = row => !project || (Array.isArray(row.projects) && row.projects.includes(project))
+      const relevant = (recentOnly ? recent : rows).filter(inProject)
+      const scope = relevant.filter(row => !readyFilter || capabilityState(row) === readyFilter)
       const categories = [...new Set(scope.map(row => row.category))].sort((a, b) => a.localeCompare(b, 'ru'))
-      const normalize = s => s.toLowerCase().replace(/ё/g, 'е')
+      const normalize = s => String(s ?? '').toLowerCase().replace(/ё/g, 'е')
       const words = (normalize(query).match(/[a-zа-я0-9]{2,}/g) || [])
         .filter(w => !['как', 'мне', 'хочу', 'нужно', 'для', 'что', 'сделать', 'пожалуйста'].includes(w))
       const scored = scope.filter(row => !category || row.category === category).map(row => {
         const title = normalize(row.label + ' ' + row.name)
-        const hints = normalize([row.category, ...row.keywords, row.prompt].join(' '))
+        const hints = normalize([row.category, ...(Array.isArray(row.keywords) ? row.keywords : []), row.prompt].join(' '))
         const text = normalize(row.description)
         const score = words.reduce((s, w) => s + (title.includes(w) ? 5 : hints.includes(w) ? 3 : text.includes(w) ? 1 : 0), 0)
         return { row, score }
@@ -732,22 +744,26 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         || (recent.includes(a.row) ? Date.parse(b.row.changed) - Date.parse(a.row.changed) : 0)
         || Number(a.row.category === 'AI-Hub') - Number(b.row.category === 'AI-Hub')
         || a.row.label.localeCompare(b.row.label, 'ru'))
-      const reset = () => { setQuery(''); setCategory(''); setRecentOnly(false); setProject('') }
+      const reset = () => { setQuery(''); setCategory(''); setRecentOnly(false); setProject(''); setReadyFilter(''); setExamples(false) }
       return h(React.Fragment, null,
         h('div', { style: { display: 'grid', gap: 8, flexShrink: 0, fontSize: 12 } },
-          h('strong', { style: { fontSize: 14 } }, 'Что поручить AI-Hub · ' + scored.length + ' из ' + rows.length),
+          h('strong', { style: { fontSize: 14 } }, 'Каталог навыков · ' + scored.length + ' из ' + rows.length),
+          h('div', { style: muted }, 'Это варианты поручений, не гарантия результата или доступности модели. Статус — по последней проверке версии и окружения.'),
           h(SearchBox, { value: query, onChange: setQuery, label: 'Что хотите сделать?' }),
           h('div', { className: 'ahp-filters' },
-            h('select', { 'aria-label': 'Возможности проекта', value: project,
+            h('select', { 'aria-label': 'Навыки, связанные с проектом', value: project,
               style: { maxWidth: '100%', font: 'inherit', color: 'inherit', background: 'transparent', padding: 4, borderRadius: 6 },
               onChange: e => { setProject(e.target.value); setCategory('') } },
               h('option', { value: '' }, 'Все проекты'),
               projects.map(p => h('option', { key: p.id, value: p.id }, p.title || p.id))),
             h('button', { type: 'button', className: 'ahp-btn', 'aria-pressed': recentOnly,
-              onClick: () => { setRecentOnly(!recentOnly); setCategory('') } }, 'За 14 дней · ' + recent.filter(inProject).length)),
+              onClick: () => { setRecentOnly(!recentOnly); setCategory('') } }, 'Изменились за 14 дней · ' + recent.filter(inProject).length),
+            hasExample && h('button', { type: 'button', className: 'ahp-btn', 'aria-pressed': examples, onClick: () => { setExamples(!examples); setCategory('') } }, 'Учебный пример')),
+          h(FilterBar, { label: 'Проверенность навыка', value: readyFilter, onChange: value => { setReadyFilter(value); setCategory('') },
+            entries: [['', 'Все статусы'], ...[...CAPABILITY_STATES, 'Неизвестно'].filter((state) => state !== 'Неизвестно' || relevant.some(row => capabilityState(row) === state)).map(state => [state, (({ 'Готово': 'Проверены', 'Не проверено': 'Не проверены', 'Требует настройки': 'Нужна настройка', 'Недоступно': 'Недоступны' })[state] || state) + ' · ' + relevant.filter(row => capabilityState(row) === state).length])] }),
           h(FilterBar, { label: 'Категории возможностей', value: category, onChange: setCategory,
             entries: [['', 'Все'], ...categories.map(c => [c, c])] }),
-          h('small', { style: muted }, 'Откройте карточку, чтобы увидеть пример запроса. Сборка · ' + (data.generated_at || '').replace('T', ' '))),
+          h('small', { style: muted }, 'Связь с проектом: настройка каталога или история проверок. Снимок · ' + (Number.isFinite(Date.parse(data.generated_at)) ? dateText(Date.parse(data.generated_at) / 1000, { year: true }) : 'дата неизвестна'))),
         !scored.length && h('div', { style: cardStyle }, 'Совпадений нет. Попробуйте другое описание. ',
           h('button', { className: 'ahp-btn ahp-action', type: 'button', onClick: reset }, 'Показать всё')),
         scored.map(({ row }) => h(CapabilityCard, { key: row.name + ':' + project + ':' + row.revision, row, project, onCopy, onOpenFile, recent: recent.includes(row) })))
@@ -879,11 +895,11 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           color: '#3b82c4',
           hint: props.workingTasks ? 'Активные задачи' : 'Нет активных задач',
           title: 'Задачи в статусе RUNNING. Ревью и согласование '
-            + 'ждут владельца и считаются в «ждут вас».',
+            + 'ждут владельца и считаются в «ждут меня».',
         },
         {
           key: 'owner',
-          label: 'ждут вас',
+          label: 'ждут меня',
           value: String(props.ownerWaiting || 0),
           color: OWNER_WAITING_COLOR,
           hint: props.ownerWaitingHint || 'ничего не ждут',
@@ -912,7 +928,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         },
       ]
       const actions = { work: props.onWork, owner: props.onOwner, budget: props.onBudget, codex: props.onQuota }
-      return h('section', { className: 'ahp-pulse', role: 'group', 'aria-label': 'Пульс рабочей панели' },
+      return h('section', { className: 'ahp-pulse ahp-pulse-region', role: 'group', 'aria-label': 'Пульс рабочей панели' },
         cells.map(cell => {
           const usage = cell.key === 'budget' ? percent : cell.key === 'codex' ? codexUsed : null
           const hint = cell.key === 'codex' && codexStale ? 'Снимок устарел' : cell.hint
@@ -1409,6 +1425,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       } else if (item.status === 'QUEUED' && dates.created) {
         parts.push(`в очереди ${duration(elapsed)}`)
       }
+      if(taskWorkflowState(item)==='pending')parts.push(STATUS_LABEL[item.status]||item.status,item.status_note||item.block_reason||item.reason)
+      if(taskWorkflowState(item)==='owner')parts.push(STATUS_LABEL[item.status]||item.status)
       const modelNames = []
       for (const row of (spendTask && spendTask.by_api) || []) {
         if (row.model && !modelNames.includes(row.model)) modelNames.push(row.model)
@@ -1426,7 +1444,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             textAlign: 'left', padding: '4px 3px', borderRadius: 5,
           },
         },
-          statusDot(item.status),
+          statusDot(item.status,taskWorkflowState(item)==='terminal'?STATUS_COLOR[item.status]:workflowColor(taskWorkflowState(item))),
           h('span', { style: { display: 'grid', gap: 1, minWidth: 0, flex: 1 } },
             h('span', { style: { display: 'flex', flexWrap: 'wrap', gap: '2px 6px', alignItems: 'baseline', minWidth: 0 } },
               h('span', { style: { fontFamily: mono, fontSize: 11.5, ...muted, flexShrink: 0 } }, item.id),
@@ -1437,7 +1455,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         chip
           ? h('button', {
               type: 'button',
-              className: 'ahp-btn ahp-chip',
+              className: 'ahp-btn ahp-chip ahp-row-action',
               onClick: (event) => { event.stopPropagation(); props.onStats(item) },
               title: `${detailTitle}\nНажмите, чтобы открыть детализацию`,
               'aria-label': `Детали задачи ${item.id}`,
@@ -1445,7 +1463,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             }, chip.text)
           : h('button', {
               type: 'button',
-              className: 'ahp-btn',
+              className: 'ahp-btn ahp-row-action',
               onClick: (event) => { event.stopPropagation(); props.onStats(item) },
               title: detailTitle,
               'aria-label': `Детали задачи ${item.id}`,
@@ -1453,7 +1471,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             }, '▤'),
         h('button', {
           type: 'button',
-          className: 'ahp-btn',
+          className: 'ahp-btn ahp-row-action',
           onClick: copy,
           title: 'Скопировать: ' + (item.open || ''),
           'aria-label': `Скопировать команду задачи ${item.id}`,
@@ -1469,7 +1487,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       ACTIVE: 'в работе',
       WAITING: 'В ожидании',
       REVIEW: 'на приёмке',
-      PAUSED: 'отложен',
+      PAUSED: 'Отложен',
       REJECTED: 'отклонён',
       CANCELLED: 'отменён',
       DONE: 'готов',
@@ -1480,14 +1498,14 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       ACTIVE: 'в работе',
       WAITING: 'В ожидании',
       REVIEW: 'на приёмке',
-      PAUSED: 'отложен',
+      PAUSED: 'Отложен',
       REJECTED: 'отклонён',
       CANCELLED: 'отменён',
       DONE: 'готов',
     }
 
     // Цвет строки «нужно от вас»: то же, что у WAITING_APPROVAL, — ожидание владельца.
-    const OWNER_WAITING_COLOR = '#c07a1e'
+    const OWNER_WAITING_COLOR = WORKFLOW_PALETTE.owner
 
     function PlanRow(props) {
       const item = props.item
@@ -1504,7 +1522,9 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       // Показываем факт: если задача плана уже в работе или на приёмке, план
       // нельзя выдавать за черновик или отложенный (T-0190).
       const shown = item.effective || item.status
-      const parts = [PLAN_STAGE[shown] || shown]
+      const workflow=props.workflow || ''
+      const displayStage=workflow&&!['terminal','unknown'].includes(workflow)?workflowCardLabel(workflow,'plan'):PLAN_STAGE[shown] || shown
+      const parts = [displayStage]
       if (item.project) parts.push(item.project)
       if (created) parts.push(`создана ${dateText(created)}`)
       const waiting = item.waiting || null
@@ -1536,12 +1556,12 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             padding: '4px 3px', borderRadius: 5,
           },
         },
-          statusDot(shown, PLAN_COLOR[shown]),
+          statusDot(shown, workflow?workflowColor(workflow):PLAN_COLOR[shown]),
           h('span', { style: { display: 'grid', gap: 1, minWidth: 0, flex: 1 } },
             h('span', { style: { display: 'flex', flexWrap: 'wrap', gap: '2px 6px', alignItems: 'baseline', minWidth: 0 } },
               h('span', { style: { fontFamily: mono, fontSize: 11.5, ...muted, flexShrink: 0 } }, item.id),
               h('span', { className: 'ahp-name', title: item.title }, item.title),
-              statusChip(shown, PLAN_COLOR[shown], PLAN_CHIP[shown])),
+              statusChip(shown, workflow?workflowColor(workflow):PLAN_COLOR[shown], workflow?displayStage:PLAN_CHIP[shown])),
             h('span', { style: { ...muted, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
               parts.join(' · ')),
             workLabel
@@ -1700,7 +1720,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const timeHint = dates.created
         ? (dates.closed
             ? `создана ${dateText(dates.created, { year: true })} → закрыта ${dateText(dates.closed, { year: true })}`
-            : `создана ${dateText(dates.created, { year: true })} · ${eventWaiting(card) ? 'в ожидании' : WORKING_STATUSES[card.status] ? 'идёт сейчас' : 'ждёт решения'}`)
+            : `создана ${dateText(dates.created, { year: true })} · ${eventWaiting(card) ? 'в ожидании' : (STATUS_LABEL[card.status] || card.status || 'неизвестно')}`)
         : 'дата создания не записана'
       const activeHint = activeSeconds >= 60 ? ` · в сессиях ${duration(activeSeconds)}` : ''
 
@@ -1739,7 +1759,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontFamily: mono, fontSize: 12, ...muted } }, id),
           h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 5, fontSize: 11.5 } },
-            statusDot(card.status), h('span', { style: muted }, eventWaiting(card) ? 'В ожидании' : card.status || '—')),
+            statusDot(card.status,workflowColor(taskWorkflowState(card))), h('span', { style: muted }, ['terminal','unknown'].includes(taskWorkflowState(card))?(STATUS_LABEL[card.status]||card.status||'—'):workflowCardLabel(taskWorkflowState(card)))),
           card.project ? h('span', { style: { fontSize: 10.5, ...muted } }, card.project) : null),
         h('div', { style: { fontSize: 13.5, fontWeight: 600, lineHeight: 1.35 } }, card.title || ''),
         h(TaskReceipt, { card, spendTask, receipt: props.receipt, queued: props.queued,
@@ -1747,7 +1767,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 } },
           h(StatBox, {
-            label: finished ? 'время' : (eventWaiting(card) ? 'с создания' : WORKING_STATUSES[card.status] ? 'в работе' : 'ждёт'),
+            label: finished ? 'время' : (taskWorkflowState(card)==='running' ? 'в работе' : 'с создания'),
             value: wallSeconds ? duration(wallSeconds) : '—',
             hint: timeHint + activeHint,
             title: 'Время от создания до закрытия; в сессиях — сумма интервалов работы сессий',
@@ -1972,13 +1992,24 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             : null))
     }
 
+    export function agentActivityIndicator(group){
+      const rows=group?.active||[]
+      if(rows.some(x=>x.state==='active'&&!x.stale&&!x.r.dotSourceLost))return {color:'#51e59a',label:'Есть свежий подтверждённый сигнал'}
+      if(rows.some(x=>x.state==='error'))return {color:'#e26e70',label:'Есть сигнал ошибки'}
+      if(rows.some(x=>x.state==='wait'))return {color:'#a78bfa',label:'В ожидании'}
+      if(rows.some(x=>x.state==='active'))return {color:'#8798ad',label:'Работа по сохранённому статусу; свежий сигнал не подтверждён'}
+      if(rows.length)return {color:'#8798ad',label:'Сигнал устарел или статус неизвестен'}
+      if(group?.ended?.length)return {color:'#8798ad',label:'Есть завершённые наблюдения; сейчас активность не подтверждена'}
+      return {color:'#8798ad',label:'Нет подтверждённой активности'}
+    }
     function AgentCard(props) {
       const agent = props.agent || {}
       const tasks = agent.tasks || {}
-      const dot = ROOM_DOT[agent.room] || '#8a8a8a'
+      const observed=props.hasSignals?agentActivityIndicator(props.activity):null
+      const dot = observed?.color || ROOM_DOT[agent.room] || '#8a8a8a'
       return h('button', {
         type: 'button',
-        className: 'ahp-btn',
+        className: 'ahp-btn' + (props.compact ? ' ahp-team-card' : ''),
         onClick: () => props.onOpen(agent.id),
         title: `Агент ${agent.name} — роль, навыки, знания, задачи и история`,
         'aria-label': `Агент ${agent.name}: роль, навыки, знания, задачи и история`,
@@ -1988,13 +2019,13 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         },
       },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
-          h('span', { style: { width: 8, height: 8, borderRadius: 4, background: dot, flexShrink: 0 } }),
+          h('span', { className:observed?'ahp-agent-signal-dot':undefined,title:observed?.label,'aria-label':observed?.label,style: { width: 8, height: 8, borderRadius: 4, background: dot, flexShrink: 0 } }),
           h('span', { style: { fontWeight: 600, fontSize: 12.5 } }, agent.name || agent.id),
           h('span', { style: { ...muted, fontSize: 10, marginLeft: 'auto', whiteSpace: 'nowrap' } },
             agent.room_label || '')),
-        h(Layer, { source: 'agents/office.json' }),
-        h('div', { style: { fontSize: 11.5 } }, agent.role || agent.title || ''),
-        agent.mission
+        !props.compact && h(Layer, { source: 'agents/office.json' }),
+        h('div', { style: { fontSize: props.compact ? 12 : 11.5 } }, agent.role || agent.title || ''),
+        !props.compact && agent.mission
           ? h('div', {
               style: {
                 ...small, fontSize: 10.5, display: '-webkit-box', WebkitLineClamp: 2,
@@ -2005,8 +2036,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 10.5, ...muted } },
           h('span', { className: 'ahp-num' }, `задачи: ${tasks.total || 0}`),
           h('span', { className: 'ahp-num' }, `навыки: ${(agent.skills || []).length}`),
-          h('span', { className: 'ahp-num' }, `знания: ${(agent.knowledge || []).length}`),
-          h('span', { className: 'ahp-num' }, `события: ${(agent.history || []).length}`)))
+          !props.compact && h('span', { className: 'ahp-num' }, `знания: ${(agent.knowledge || []).length}`),
+          !props.compact && h('span', { className: 'ahp-num' }, `события: ${(agent.history || []).length}`)))
     }
 
     // Порядок строк: сначала то, что требует человека, потом «нет данных», потом «ок».
@@ -2021,15 +2052,33 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       ].filter(Boolean).join(' · ')
     }
 
+    const agentRoleKey=id=>id==='coordinator'?'conductor':id
+    function groupedAgentActivity(model){
+      const groups=new Map()
+      const get=r=>{const id=agentRoleKey(r.role);if(!groups.has(id))groups.set(id,{id,name:r.name||r.role,active:[],ended:[],quiet:[]});return groups.get(id)}
+      for(const row of model?.activities||[])get(row.r).active.push(row)
+      for(const r of model?.ended||[])get(r).ended.push(r)
+      for(const r of model?.quiet||[])get(r).quiet.push(r)
+      return groups
+    }
+    const ROLE_PROVIDER_LABEL={dot:'Dot',codex:'Codex',deepseek:'DeepSeek',claude:'Claude',opencode:'OpenCode',local:'Локально',other:'Другой исполнитель'}
+    function AgentActivity({group,openCard,showName=false}){
+      if(!group)return null
+      return h('div',{className:'ahp-role-activity','data-agent-role':group.id},showName&&h('strong',null,group.name),
+        group.active.map(({r,state,label,id,target,stale})=>h(target?.path?'button':'span',{key:r.key||r.role,type:target?.path?'button':undefined,className:'roleStripItem','data-agent-state':state,title:stale&&Number.isFinite(r.heartbeat)?'Последний сигнал '+new Date(r.heartbeat).toLocaleString('ru-RU'):undefined,onClick:target?.path?()=>openCard(target):undefined},h('i',{'aria-hidden':true}),h('span',null,label),Object.hasOwn(ROLE_PROVIDER_LABEL,r.client)&&h('span',null,ROLE_PROVIDER_LABEL[r.client]),id&&h('span',{className:'roleStripRef'},id))),
+        group.ended.length>0&&h('details',null,h('summary',null,'Завершено · '+group.ended.length),group.ended.map(r=>h('div',{key:r.key||r.role},[r.task_id,r.plan_id,Number.isFinite(r.heartbeat)?new Date(r.heartbeat).toLocaleString('ru-RU'):null].filter(Boolean).join(' · ')))),
+        group.quiet.length>0&&h('span',{className:'ahp-role-quiet'},'Нет отдельного сигнала'))
+    }
     function AgentsView(props) {
       const data = props.data || {}
       const summary = data.summary || {}
       const [agentQuery, setAgentQuery] = React.useState('')
-      const [section, setSection] = React.useState('agents')
+      const [section, setSection] = React.useState(props.initialSection || 'agents')
       const needle = agentQuery.trim().toLowerCase()
       const matches = fields => fields.filter(Boolean).join(' ').toLowerCase().includes(needle)
       const agents = (data.agents || []).filter(a =>
         matches([a.name, a.id, a.role, a.title, a.mission, ...(a.skills || []).map(s => s.name || s.id || s)]))
+      const roleGroups=props.roleGroups||new Map(),allAgentKeys=new Set((data.agents||[]).map(a=>agentRoleKey(a.id)))
       const autotasks = data.autotasks || []
       const onlyFlagged = section === 'issues'
       const problems = autotasks.filter(item => item.status === 'attention' || item.status === 'stale').length
@@ -2048,7 +2097,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ['событий за 7 дней', summary.events_7d, ''],
       ]
       return h(React.Fragment, null,
-        h('div', { className: 'ahp-kpis' },
+        !props.embedded && h('div', { className: 'ahp-kpis' },
           stats.map(([label, value, note]) => h('div', {
             key: label,
             style: { ...cardStyle, display: 'grid', gap: 0, padding: '5px 7px', minWidth: 0 },
@@ -2058,7 +2107,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h('div', { style: { fontSize: 9.5, ...muted, lineHeight: 1.25 } }, label),
             note ? h('div', { style: { fontSize: 9, ...muted, lineHeight: 1.3 } }, note) : null))),
 
-        h(FilterBar, { label: 'Что показать у агентов', value: section, onChange: key => { setSection(key); setAgentQuery('') },
+        !props.embedded && h(FilterBar, { label: 'Что показать у агентов', value: section, onChange: key => { setSection(key); setAgentQuery('') },
           entries: [['agents', 'Команда'], ['auto', 'Автоматизации'], ['issues', 'Проверить · ' + flagged]] }),
         h(SearchBox, { label: section === 'agents' ? 'Имя, роль или навык' : 'Действие, агент или расписание', value: agentQuery, onChange: setAgentQuery }),
         section !== 'agents' && h(PanelSection, {
@@ -2089,14 +2138,15 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             'Общие и локальные расписания описаны в отдельных реестрах.')),
 
         section === 'agents' && h(PanelSection, {
-          title: 'Агенты',
+          title: 'Команда',
           dot: DATA.ok,
-          ariaLabel: 'Агенты',
+          ariaLabel: 'Команда агентов',
           right: h('div', { style: { fontSize: 10.5, ...muted } }, agents.length ? `${agents.length}` : 'нет'),
         },
-          agents.length
-            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-                agents.map(agent => h(AgentCard, { key: agent.id, agent, onOpen: props.onOpenAgent })))
+          agents.length || [...roleGroups.values()].some(g=>!allAgentKeys.has(g.id)&&matches([g.name,g.id]))
+            ? h('div', { className: props.embedded ? 'ahp-team-grid' : '', style: { display: props.embedded ? 'grid' : 'flex', flexDirection: 'column', gap: 6 } },
+                agents.map(agent => props.roleGroups?h('div',{key:agent.id,className:'ahp-team-entry'},h(AgentCard,{agent,onOpen:props.onOpenAgent,compact:props.embedded,hasSignals:true,activity:roleGroups.get(agentRoleKey(agent.id))}),h(AgentActivity,{group:roleGroups.get(agentRoleKey(agent.id)),openCard:props.openCard})):h(AgentCard,{key:agent.id,agent,onOpen:props.onOpenAgent,compact:props.embedded})),
+                [...roleGroups.values()].filter(g=>!allAgentKeys.has(g.id)&&matches([g.name,g.id])).map(g=>h('div',{key:g.id,className:'ahp-team-entry'},h(AgentActivity,{group:g,openCard:props.openCard,showName:true}))))
             : h('div', { style: { ...muted, fontSize: 11.5 } }, needle ? 'Агенты не найдены' : 'Агенты не описаны в agents/office.json')))
     }
 
@@ -2427,8 +2477,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     function ProjectPulse(props) {
       const values = [
         { label: 'проектов', value: String(props.total), hint: `активных ${props.active}` },
-        { label: 'в работе', value: String(props.wip), hint: 'включая проверку' },
-        { label: 'ждут вас', value: String(props.waiting), hint: 'задачи и планы' },
+        { label: 'в рабочем цикле', value: String(props.wip), hint: 'включая проверку и ожидание' },
+        { label: 'ждут меня', value: String(props.waiting), hint: 'задачи и планы' },
         { label: 'за период', value: h(ProjectAmount, { money: props.money }) },
       ]
       return h('div', {
@@ -2727,7 +2777,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         return { item, cost }
       }).filter(row => hasProjectMoney(row.cost))
       costRows.sort((a, b) => (b.cost.total ?? -Infinity) - (a.cost.total ?? -Infinity))
-      const wipRows = costRows.filter(row => WORKING_STATUSES[row.item.status])
+      const wipRows = costRows.filter(row => ['RUNNING','REVIEW'].includes(row.item.status))
       const wipMoney = sumProjectMoney(wipRows.map(row => row.cost))
       const perClosed = money.total !== null && !money.missing.length && block?.closed
         ? money.total / block.closed : null
@@ -2836,7 +2886,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             onOpenCard: props.onOpenCard, onStats: props.onStats,
           }),
           eventItems.length>0 && h(ProjectQueueGroup, {
-            title: 'В ожидании', dot:'#9877db', items:eventItems, spendTasks, rates: props.rates,
+            title: 'В ожидании', dot:WORKFLOW_PALETTE.waiting, items:eventItems, spendTasks, rates: props.rates,
             perPercent:props.perPercent, ratesDaily:props.ratesDaily, onOpenCard:props.onOpenCard, onStats:props.onStats,
           }),
           h(ProjectQueueGroup, {
@@ -2845,7 +2895,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             onOpenCard: props.onOpenCard, onStats: props.onStats,
           }),
           h(ProjectQueueGroup, {
-            title: 'Ждут вас', dot: OWNER_WAITING_COLOR, items: queue.owner || [], empty: 'Ничего не ждут',
+            title: 'Ждут меня', dot: OWNER_WAITING_COLOR, items: queue.owner || [], empty: 'Ничего не ждут',
             spendTasks, rates: props.rates, perPercent: props.perPercent, ratesDaily: props.ratesDaily,
             onOpenCard: props.onOpenCard, onStats: props.onStats,
           }),
@@ -3109,7 +3159,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     }
 
     // Переключатель внутри карточки: другой список в том же блоке — задачи
-    // и планы (ждут вас · открытые · последние), экономика, лимиты и очередь.
+    // и планы (ждут меня · открытые · последние), экономика, лимиты и очередь.
     // Управление как у вкладок: клик, стрелки ←/→, Home/End, aria-selected.
     function SwitchTabs(props) {
       const tabs = props.tabs || []
@@ -3168,14 +3218,14 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     function PanelSection(props) {
       return h('section', {
         style: { ...cardStyle, display: 'grid', gap: 4, flexShrink: 0, minWidth: 0 },
-        id: props.id, 'aria-label': props.ariaLabel || props.title,
+        id: props.id, tabIndex: props.id ? -1 : undefined, 'aria-label': props.ariaLabel || props.title,
       },
         h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
             props.dot
               ? h('span', { style: { width: 7, height: 7, borderRadius: 4, background: props.dot, flexShrink: 0 } })
               : null,
-            h('div', { style: sectionTitle }, props.title)),
+            h('h2', { style: { ...sectionTitle, margin: 0, textTransform: 'none', letterSpacing: 0, fontSize: 13 } }, props.title)),
           props.right
             ? h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexShrink: 0 } }, props.right)
             : null),
@@ -3849,6 +3899,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const [preset, setPreset] = React.useState('base')
       const [category, setCategory] = React.useState('')
       const [selected, setSelected] = React.useState(RULE_TOKEN_PRESETS.base)
+      const [calculatorOpen, setCalculatorOpen] = React.useState(false)
       const [revision, refresh] = React.useState(0)
       const [measurements, setMeasurements] = React.useState(null)
       const [calls, setCalls] = React.useState('100')
@@ -3857,6 +3908,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const [cachePrice, setCachePrice] = React.useState('')
 
       React.useEffect(() => {
+        if (!calculatorOpen) return
         let active = true
         setMeasurements(null)
         Promise.all(selected.map(async path => {
@@ -3872,7 +3924,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           if (active) setMeasurements({ selected, revision, rows })
         })
         return () => { active = false }
-      }, [remote, sessionId, selected, revision])
+      }, [remote, sessionId, selected, revision, calculatorOpen])
 
       const rows = measurements?.selected === selected && measurements.revision === revision
         ? measurements.rows : null
@@ -3887,8 +3939,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const cacheShare = Number(cached) / 100
       const validTraffic = calls !== '' && Number.isSafeInteger(requestCount) && requestCount >= 0
         && requestCount <= 1000000 && cached !== '' && cacheShare >= 0 && cacheShare <= 1
-      const validPrice = inputPrice !== '' && Number.isFinite(Number(inputPrice)) && Number(inputPrice) >= 0
-        && (!cacheShare || (cachePrice !== '' && Number.isFinite(Number(cachePrice)) && Number(cachePrice) >= 0))
+      const validRate = price => price.trim() !== '' && Number.isFinite(Number(price)) && Number(price) >= 0
+      const validPrice = (cacheShare === 1 || validRate(inputPrice)) && (cacheShare === 0 || validRate(cachePrice))
       const usd = (value) => value.toLocaleString('ru-RU', { style: 'currency', currency: 'USD', maximumFractionDigits: 5 })
       const normal = (text) => text.toLocaleLowerCase('ru-RU').replace(/ё/g, 'е')
       const terms = normal(query.trim()).split(/\s+/).filter(Boolean)
@@ -3908,13 +3960,13 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       return h('section', { className: 'ahp-rules' },
         h('div', { className: 'ahp-rules-intro' },
           h('h2', null, 'Как работает AI-Hub'),
-          h('p', null, 'Ключевые правила системы и агентов. Из каждого пункта можно открыть регламент.')),
-        h('details', { className: 'ahp-rules-budget', style: { order: 2 } },
+          h('p', null, 'Короткая справка о целях и действующих правилах. Точные условия — по ссылкам на источники.')),
+        h('details', { className: 'ahp-rules-budget', style: { order: 2 }, onToggle: event => setCalculatorOpen(event.currentTarget.open) },
           h('summary', null,
             h('strong', null, 'Бюджет инструкций'),
-            measured ? h('span', null, '≈ ' + range(total) + (missing ? ' токенов · частично' : ' токенов / запрос')) : null),
+            measured ? h('span', null, '≈ ' + range(total) + (missing ? ' токенов · частично' : ' токенов для выбранных файлов')) : null),
           h('div', { className: 'ahp-rules-budget-body' },
-            h('p', null, 'Выберите документы, которые агент получит в одном запросе. Наборы ниже — примеры.'),
+            h('p', null, 'Оценка условного запроса, содержащего целиком выбранные документы. Это не фактический контекст агента и не счёт.'),
             h('label', { className: 'ahp-rules-field' },
               h('span', null, 'Набор документов'),
               h('select', {
@@ -3926,7 +3978,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                 },
               },
                 h('option', { value: 'base' }, 'Вход в AI-Hub'),
-                h('option', { value: 'developer' }, 'Разработчик Harness'),
+                h('option', { value: 'developer' }, 'Разработчик'),
                 h('option', { value: 'coordinator' }, 'Координатор с приёмкой'),
                 preset === 'custom' ? h('option', { value: 'custom', disabled: true }, 'Свой набор') : null)),
             h('details', { className: 'ahp-rules-docs' },
@@ -3947,9 +3999,9 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h('div', { className: 'ahp-rules-measure', role: 'status' },
               !selected.length ? 'Выберите документы для расчёта.'
                 : !rows ? 'Читаю выбранные документы…'
-                : !measured ? 'Документы недоступны. Откройте чат с рабочей папкой AI-Hub.'
+                : !measured ? 'Документы недоступны в текущем контуре. Проверьте подключение панели.'
                 : '≈ ' + range(total) + ' входных токенов. Прочитано ' + measured + ' из ' + rows.length + ' документов.',
-              rows && missing ? h('span', null, 'Недоступные файлы исключены из оценки.') : null,
+              rows && missing ? h('span', null, 'Показана только доступная часть; полную стоимость определить нельзя.') : null,
               h('button', {
                 type: 'button', className: 'ahp-link', disabled: !selected.length,
                 onClick: () => refresh(value => value + 1),
@@ -3959,16 +4011,16 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               numberField('Доля токенов из кэша, %', cached, setCached, { step: 'any', max: 100 }),
               numberField('Вход, $ за 1 млн', inputPrice, setInputPrice, { step: 'any', placeholder: 'Ваш тариф' }),
               numberField('Из кэша, $ за 1 млн', cachePrice, setCachePrice, { step: 'any', placeholder: 'Ваш тариф' })),
-            measured && validTraffic ? h('div', { className: 'ahp-rules-result', 'aria-live': 'polite' },
+            measured && missing === 0 && validTraffic ? h('div', { className: 'ahp-rules-result', 'aria-live': 'polite' },
               h('strong', null, '≈ ' + range(total.map(value => value * requestCount)) + ' токенов за период'),
               h('span', null, validPrice
                 ? '≈ ' + range(ruleInputCost(total, requestCount, cacheShare, Number(inputPrice), Number(cachePrice)), usd)
                 : 'Укажите тарифы для оценки стоимости.')) : null,
             h('details', { className: 'ahp-rules-method' },
               h('summary', null, 'Как читать оценку'),
-              h('p', null, 'Диапазон рассчитан локально по числу кириллических, латинских и прочих символов. Точное число зависит от токенизатора модели. В расчёт входят целые выбранные файлы. Системные подсказки Harness и правила вне набора могут увеличить фактический вход.'),
-              h('p', null, 'Запросы — это вызовы модели, включая повторы с инструментами. Цена учитывает заданную долю попаданий в кэш. Для подписки ориентируйтесь на токены и окно в аналитике расходов.'),
-              h('p', null, 'Фактический вход в аналитике расходов включает историю, инструменты, системный контекст и сообщения. Для регулярного сравнения фиксируйте набор инструкций, модель, число вызовов и долю кэша за неделю.')))),
+              h('p', null, 'Диапазон рассчитан локально по числу кириллических, латинских и прочих символов. Точное число зависит от токенизатора модели. В расчёт входят целые выбранные файлы. Системные инструкции ИИ-клиента и правила вне набора могут увеличить фактический вход.'),
+              h('p', null, 'Запросы — вызовы модели, включая повторы с инструментами. Цена учитывает только входные токены и заданную долю кэша. Подписка учитывается отдельно по окнам и лимитам.'),
+              h('p', null, 'Фактический вход может включать историю, инструменты и системные инструкции. Выходные токены, вызовы инструментов и цены подписки в эту оценку не входят.')))),
         h(SearchBox, { value: query, onChange: setQuery, label: 'Поиск по правилам и источникам' }),
         h(FilterBar, { value: category, onChange: setCategory, label: 'Тема правил',
           entries: [['', 'Все'], ...RULE_GROUPS.map(([title]) => [title, title])] }),
@@ -3981,7 +4033,6 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           h('div', { className: 'ahp-rules-list' }, rules.map(([name, description, ...sources]) =>
             h('article', { key: name },
               h('h3', null, name),
-              h(Layer, { source: 'Справка пульта', shared: true }),
               h('p', null, description),
               h('div', { className: 'ahp-rules-sources' }, sources.map(sourceButton))))))),
         !count ? h('p', null, 'Совпадений нет. Попробуйте другое слово или имя файла.') : null)
@@ -3991,6 +4042,11 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       ...Object.values(RULE_TOKEN_PRESETS).flat(),
       ...RULE_GROUPS.flatMap(([, rules]) => rules.flatMap(rule => rule.slice(2))),
     ])]
+
+    export function preferredStatusTab(tabs,selected){
+      if(tabs.some(t=>t.key===selected))return selected
+      return tabs.find(t=>Number.isFinite(t.count)&&t.count>0)?.key||tabs.at(-1)?.key||''
+    }
 
     function BalancesPanel(props) {
       const { sessionId } = props
@@ -4002,14 +4058,17 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const panelId = `${uidRef.current}-content`
       const [state, setState] = React.useState({ status: 'loading' })
       const [view, setView] = React.useState({ name: 'coordination' })
-      const [coreMenuOpen,setCoreMenuOpen]=React.useState(false)
-      const coreMenuButton=React.useRef(null)
-      const coreMenuPinned=React.useRef(false)
-      const [coreMenuPinnedUI,setCoreMenuPinnedUI]=React.useState(false)
-      const setCoreMenuPinned=value=>{coreMenuPinned.current=value;setCoreMenuPinnedUI(value)}
-      const coreMenuTimer=React.useRef(null)
-      const clearCoreMenuTimer=()=>{clearTimeout(coreMenuTimer.current);coreMenuTimer.current=null}
-      React.useEffect(()=>()=>clearTimeout(coreMenuTimer.current),[])
+      const systemDetails = React.useRef(null)
+      const [agentSection, setAgentSection] = React.useState(null)
+      const agentHubRef = React.useRef(null), returnToAgents = React.useRef(false)
+      React.useEffect(() => {
+        if (view.name === 'list' && returnToAgents.current) {
+          returnToAgents.current = false
+          const hub = agentHubRef.current
+          hub?.scrollIntoView({ block: 'nearest' })
+          hub?.querySelector('[data-agent-section=agents]')?.focus()
+        }
+      }, [view.name])
       const [period, setPeriod] = React.useState('30')
       const [copied, setCopied] = React.useState('')
       const [folderBusy, setFolderBusy] = React.useState('')
@@ -4127,7 +4186,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           clearInterval(coreTimer)
           document.removeEventListener('visibilitychange', onVisible)
         }
-      }, [loadAll, loadTasks, loadCore])
+      }, [loadAll, loadTasks, loadCore, props.refresh])
 
       const report = state.report
       const spend = state.spend
@@ -4154,8 +4213,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ? new Date(tasksSourceTime).toLocaleString('ru-RU') : 'время неизвестно')
       const tasks = (taskSource.tasks && taskSource.tasks.items) || []
       const providedOpen = taskSource.open_tasks?.items || []
-      const openTasks = Array.from(new Map([...providedOpen, ...tasks.filter(item =>
-        ['RUNNING', 'REVIEW', 'BLOCKED', 'PLANNING', 'WAITING_APPROVAL', 'QUEUED', 'DEFERRED'].includes(item.status))]
+      const openTasks = Array.from(new Map([...tasks.filter(item =>
+        ['RUNNING', 'REVIEW', 'BLOCKED', 'PLANNING', 'WAITING_APPROVAL', 'QUEUED', 'DEFERRED'].includes(item.status)), ...providedOpen]
         .map(item => [item.id, item])).values())
       const plans = (taskSource.plans && taskSource.plans.items) || []
       const pausedSnapshot = taskSource.plans?.paused?.items || []
@@ -4173,7 +4232,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         .filter(item => item.status === 'PAUSED').map(item => [item.id, item])).values())
       const pausedPlansTotal = Math.max(Number(taskSource.plans?.paused?.total) || 0, pausedPlans.length)
       // Планы, которые стоят именно из-за владельца: остальным нужен агент.
-      const { owner: ownerPlans, active: activePlans, ownerTotal: ownerPlansTotal } = partitionPlanCards(taskSource)
+      const { owner: ownerPlans, active: activePlans, working: workingPlans, waiting: eventPlans, cards: planCardsById, ownerTotal: ownerPlansTotal } = partitionPlanCards(taskSource)
       const spendTasks = (spend && spend.tasks) || {}
       const economy = state.economy || null
       const rates = (economy && economy.control && economy.control.rates) || {}
@@ -4283,12 +4342,12 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         : view.name === 'rules' ? 'rules'
         : view.name === 'capabilities' ? 'capabilities'
         : view.name === 'analytics' ? 'analytics'
-        : view.name === 'task' ? (view.from || 'panel')
-        : view.name === 'agents' || view.name === 'agent' ? 'agents'
+        : view.name === 'task' ? (view.from === 'agents' ? 'panel' : (view.from || 'panel'))
+        : view.name === 'agent' ? 'panel'
         : view.name === 'projects' || view.name === 'project' ? 'projects'
         : 'panel'
       const activeTabLabel = (PANEL_TABS.find(item => item.key === activeTab) || PANEL_TABS[0]).label
-      const showTab = (tab) => {clearCoreMenuTimer();setCoreMenuPinned(false);setCoreMenuOpen(false);setView({ name: tab === 'panel' ? 'list' : tab })}
+      const showTab = (tab) => setView({ name: tab === 'panel' ? 'list' : tab })
       const showRules = view.name === 'rules'
       // В детали показываем отдельную строку с названием: подпись вкладки
       // говорит, где мы, а «Задача», «Агент · имя» и «Проект · имя» — что именно открыто.
@@ -4296,25 +4355,28 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         : view.name === 'agent' ? (agentCurrent ? `Агент · ${agentCurrent.name}` : 'Агент')
         : view.name === 'project' ? (projectCurrent ? `Проект · ${projectCurrent.title || projectCurrent.id}` : 'Проект')
         : ''
-      const backTarget = view.name === 'agent' ? { name: 'agents' }
+      const backTarget = view.name === 'agent' ? { name: 'list' }
         : view.name === 'task' && view.from === 'analytics' ? { name: 'analytics' }
-        : view.name === 'task' && view.from === 'agents' ? { name: 'agents' }
+        : view.name === 'task' && view.from === 'agents' ? (view.agentId ? { name: 'agent', id: view.agentId } : { name: 'list' })
         : view.name === 'task' && view.from === 'projects' ? { name: 'project', id: view.projectId }
         : view.name === 'project' ? { name: 'projects' }
         : { name: 'list' }
       const backTitle = view.name === 'agent' ? 'Назад к агентам'
         : view.name === 'task' && view.from === 'analytics' ? 'Назад к аналитике расходов'
-        : view.name === 'task' && view.from === 'agents' ? 'Назад к агентам'
+        : view.name === 'task' && view.from === 'agents' ? 'Назад к агенту'
         : view.name === 'task' && view.from === 'projects' ? 'Назад к проекту'
         : view.name === 'project' ? 'Назад к проектам'
         : 'Назад к рабочей панели'
       // После возврата кнопка «←» исчезает: фокус отдаём активной вкладке,
       // иначе клавиатурному пользователю начинать обход панели заново.
-      const backTab = backTarget.name === 'agents' ? 'agents'
-        : backTarget.name === 'analytics' ? 'analytics'
+      const backTab = backTarget.name === 'analytics' ? 'panel'
         : backTarget.name === 'projects' || backTarget.name === 'project' ? 'projects'
         : 'panel'
       const goBack = () => {
+        if ((view.name === 'agent' || view.from === 'agents') && backTarget.name === 'list') {
+          returnToAgents.current = true
+          setAgentSection('agents')
+        }
         setView(backTarget)
         try {
           const tab = document.getElementById(`${uidRef.current}-tab-${backTab}`)
@@ -4353,9 +4415,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const deferredTasks = openTasks.filter(item => item.status === 'DEFERRED')
         .sort((a, b) => String(b.created || '').localeCompare(String(a.created || ''))
           || String(b.id || '').localeCompare(String(a.id || '')))
-      const eventTasks = openTasks.filter(eventWaiting)
-      const activeTasks = openTasks.filter(item => !eventWaiting(item) && item.status !== 'DEFERRED' && !OWNER_STATUSES[item.status])
-      const workingTasks = openTasks.filter(item => RUNNING_STATUSES[item.status] && !eventWaiting(item))
+      const eventTasks = openTasks.filter(t=>workflowBucket(taskWorkflowState(t))==='waiting')
+      const activeTasks = openTasks.filter(item => taskWorkflowState(item)==='running')
+      const workingTasks = activeTasks
+
       const ownerWaiting = ownerTasks.length + ownerPlans.length
       const ownerTasksHint = ownerTasks.length
         ? `${ownerTasks.length} ${pluralWord(ownerTasks.length, 'задача', 'задачи', 'задач')}`
@@ -4373,17 +4436,18 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       ].filter(Boolean).join(' · ')
       // Вкладки задач и планов доступны даже при нулевом счётчике.
       const taskTabs = [
-        { key: 'waiting', label: 'Ждут вас', count: ownerTasks.length,
+        { key: 'waiting', label: 'Ждут меня', count: ownerTasks.length,
           dot: OWNER_WAITING_COLOR, title: 'Показать: задачи, ждущие вашего решения' },
         { key: 'active', label: 'В работе', count: activeTasks.length,
-          dot: '#3b82c4', title: 'Открытые задачи без отложенных, ожидания события, согласования и приёмки' },
-        { key: 'event', label: 'В ожидании', count: eventTasks.length, dot: '#9877db', title: 'Ожидают события или срока' },
+          dot: WORKFLOW_PALETTE.running, title: 'Только выполняемые задачи RUNNING без ожидания события' },
+
+        { key: 'event', label: 'В ожидании', count: eventTasks.length, dot: WORKFLOW_PALETTE.waiting, title: 'Ожидают события, срока, запуска или устранения блокировки' },
         { key: 'deferred', label: 'Отложенные', count: deferredTasks.length,
-          dot: '#8a8a8a', title: 'Показать: отложенные задачи' },
+          dot: WORKFLOW_PALETTE.deferred, title: 'Показать: отложенные задачи' },
         { key: 'recent', label: 'Все', count: recentTotal,
-          dot: '#2e9e6b', title: 'Все задачи, включая закрытые' },
+          dot: WORKFLOW_PALETTE.terminal, title: 'Все задачи, включая закрытые' },
       ]
-      const taskTabValue = taskTabs.some(tab => tab.key === taskTab) ? taskTab : ownerTasks.length ? 'waiting' : !activeTasks.length && eventTasks.length ? 'event' : 'active'
+      const taskTabValue = preferredStatusTab(taskTabs,taskTab==='pending'?'event':taskTab)
       const cards = new Map([...tasks, ...openTasks].map(item => [item.id, item]))
       const signals = attentionState(state.attention, cards, Boolean(taskSource.tasks || taskSource.open_tasks))
       const scopeOptions = [...new Set([...openTasks, ...plans, ...tasks, ...recentPlans, ...pausedPlans]
@@ -4393,27 +4457,25 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         : taskTabValue === 'event' ? eventTasks
         : taskTabValue === 'deferred' ? deferredTasks
         : taskTabValue === 'recent' ? tasks
-        : runningOnly ? workingTasks : activeTasks
+        : activeTasks
       const taskEmptyText = taskTabValue === 'waiting' ? 'Задач, ждущих вашего решения, нет'
         : taskTabValue === 'event' ? 'Нет задач в ожидании'
         : taskTabValue === 'deferred' ? 'Отложенных задач нет'
         : taskTabValue === 'recent' ? 'Задач пока нет'
-        : 'Открытых задач нет'
+        : 'Нет задач в работе'
       // Явное ожидание события отличается от паузы и решения владельца.
-      const eventPlans = recentPlans.filter(p => p.status === 'ACTIVE' && p.wait?.kind === 'event' && Boolean(p.wait.reason))
-      const workingPlans = activePlans.filter(p => !eventPlans.some(q => q.id === p.id))
       const planTabs = [
-        { key: 'waiting', label: 'Ждут вас', count: ownerPlansTotal,
+        { key: 'waiting', label: 'Ждут меня', count: ownerPlansTotal,
           dot: OWNER_WAITING_COLOR, title: 'Планы, ждущие вашего решения' },
-        { key: 'open', label: 'В работе', count: Math.max(workingPlans.length, plansTotal - ownerPlansTotal - eventPlans.length),
-          dot: '#3b82c4', title: 'Открытые планы без решения владельца' },
-        { key: 'event', label: 'В ожидании', count: eventPlans.length, dot:'#9877db', title:'Активные планы с явным ожиданием события' },
+        { key: 'open', label: 'В работе', count: workingPlans.length,
+          dot: WORKFLOW_PALETTE.running, title: 'Планы со связанной задачей в работе' },
+        { key: 'event', label: 'В ожидании', count: eventPlans.length, dot:WORKFLOW_PALETTE.waiting, title:'Ожидают события, срока или следующего шага' },
         { key: 'paused', label: 'Отложенные', count: pausedPlansTotal,
-          dot: '#8a8a8a', title: 'Планы на паузе' },
+          dot: WORKFLOW_PALETTE.deferred, title: 'Планы на паузе' },
         { key: 'recent', label: 'Все', count: recentPlansTotal,
-          dot: '#2e9e6b', title: 'Все планы, включая завершённые и отменённые' },
+          dot: WORKFLOW_PALETTE.terminal, title: 'Все планы, включая завершённые и отменённые' },
       ]
-      const planTabValue = planTabs.some(tab => tab.key === planTab) ? planTab : ownerPlansTotal ? 'waiting' : 'open'
+      const planTabValue = preferredStatusTab(planTabs,planTab)
       const planSelection = planTabValue === 'waiting' ? ownerPlans
         : planTabValue === 'event' ? eventPlans
         : planTabValue === 'paused' ? pausedPlans
@@ -4438,18 +4500,21 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           else { setPlanTab('waiting'); name = 'plans' }
         }
         const target = ['work', 'owner'].includes(name) ? 'tasks' : name
-        requestAnimationFrame(() => document.getElementById(panelId + '-' + target)?.scrollIntoView({ block: 'start' }))
+        if ((target === 'budget' || target === 'quota') && systemDetails.current) systemDetails.current.open = true
+        requestAnimationFrame(() => {
+          const section = document.getElementById(panelId + '-' + target)
+          section?.focus({ preventScroll: true })
+          section?.scrollIntoView({ block: 'start' })
+        })
       }
       const planRowsTotal = planTabs.find(tab => tab.key === planTabValue).count
 
       return h('div', {
-        className: 'ahp-board', 'data-core-immersive':activeTab==='coordination'?'yes':undefined,
+        className: 'ahp-board', 'data-page': activeTab,
         style: { display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box', minHeight: 0, padding: '12px 14px', gap: 10, fontSize: 13, lineHeight: 1.45 },
       },
         h('style', { key: 'panel-css' }, PANEL_CSS),
-        h('div',{className:'ahp-navigation','data-open':coreMenuOpen?'yes':'no',onMouseEnter:()=>{clearCoreMenuTimer();if(activeTab==='coordination')setCoreMenuOpen(true)},onMouseLeave:e=>{clearCoreMenuTimer();if(activeTab==='coordination'&&!coreMenuPinned.current){const nav=e.currentTarget;coreMenuTimer.current=setTimeout(()=>{coreMenuTimer.current=null;if(!coreMenuPinned.current&&!nav.contains(document.activeElement))setCoreMenuOpen(false)},1000)}},onBlur:e=>{if(activeTab==='coordination'&&!coreMenuPinned.current&&!e.currentTarget.contains(e.relatedTarget)){clearCoreMenuTimer();setCoreMenuOpen(false)}},onKeyDown:e=>{if(activeTab==='coordination'&&e.key==='Escape'){e.preventDefault();clearCoreMenuTimer();setCoreMenuPinned(false);setCoreMenuOpen(false);coreMenuButton.current?.focus()}}},
-        activeTab==='coordination'&&h('button',{className:'ahp-core-menu-trigger',ref:coreMenuButton,type:'button','aria-label':coreMenuPinnedUI?'Снять закрепление меню':'Закрепить меню навигации','aria-expanded':coreMenuOpen,'aria-pressed':coreMenuPinnedUI,'data-pinned':coreMenuPinnedUI?'yes':'no',title:coreMenuPinnedUI?'Снять закрепление меню':'Закрепить меню навигации','aria-controls':uidRef.current+'-core-nav',onClick:()=>{clearCoreMenuTimer();const pinned=!coreMenuPinned.current;setCoreMenuPinned(pinned);setCoreMenuOpen(pinned)}},coreMenuPinnedUI?'Закреплено ×':coreMenuOpen?'Закрепить':'⌄'),
-        h('div', { className: 'ahp-topnav',id:uidRef.current+'-core-nav', style: { display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, minWidth: 0 } },
+        h('nav', { className: 'ahp-topnav', 'aria-label': 'Рабочая панель' },
           h(PanelTabs, {
             value: activeTab,
             onChange: showTab,
@@ -4470,7 +4535,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                   fontVariantNumeric: 'tabular-nums',
                 },
               }, `v${versionCurrent}${versionUpdate ? ' ↑' : ''}`)
-            : null)),
+            : null),
 
         detailTitle
           ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 0 } },
@@ -4490,8 +4555,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           title: 'Балансы собирает задание планировщика «AI-Hub balances»',
         }, `Балансы устарели: собраны ${ageText}. Задание «AI-Hub balances» должно обновлять их каждые 2 минуты.`),
 
-        activeTab !== 'coordination' && !showRules && state.status === 'loading' && h('div', { style: muted }, 'Читаю storage/balances.json…'),
-        activeTab !== 'coordination' && !showRules && state.status === 'error' && h('div', { style: { opacity: 0.85 } },
+        activeTab !== 'coordination' && !showRules && state.status === 'loading' && h('div', { role: 'status', style: muted }, 'Загружаю данные панели…'),
+        activeTab !== 'coordination' && !showRules && state.status === 'error' && h('div', { role: 'alert', style: { opacity: 0.85 } },
           'Файл недоступен: ', state.detail,
           h('div', { style: { marginTop: 6, ...muted, fontFamily: mono, fontSize: 11.5 } }, 'py -3 -B tools/balances.py --out storage/balances.json')),
 
@@ -4506,16 +4571,13 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           view.name === 'coordination' && h(Coordination, {
             tasks: taskSource, tasksLoading: state.status === 'loading', openCard, readObservation: props.readObservation,
           }),
-          ['projects', 'agents', 'rules'].includes(view.name) && h('details', {
+          ['projects', 'rules'].includes(view.name) && h('details', {
             style: { ...cardStyle, fontSize: 12, flexShrink: 0, order: 5 } },
             h('summary', { style: { cursor: 'pointer' } }, 'Что обновляется вместе с пультом'),
             h('p', null, 'Общее · интерфейс, справка и сборщики данных из пакета кода.'),
             h('p', null, 'Личное · проекты, состав агентов, расписания, инструкции и лимиты. Они остаются в вашей папке.'),
             h('span', { style: small }, 'Состав пакета · config/product-files.json')),
           view.name === 'list' && h(React.Fragment, null,
-            h(VpnStrip, { vpn: report && report.vpn }), h(RoleStrip, { tasks: taskSource, openCard }),
-            state.noBalances && h('div', { role: 'status', style: small }, 'Балансы недоступны. Проверьте сборщик balances.'),
-
             h(PulseStrip, {
               workingTasks: workingTasks.length,
               ownerWaiting,
@@ -4526,11 +4588,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               onWork: () => jump('work'), onOwner: () => jump('owner'),
               onBudget: () => jump('budget'), onQuota: () => jump('quota'),
             }),
-            updates.length > 0 && h('button', { type: 'button', className: 'ahp-btn ahp-action',
-              style: { textAlign: 'left', fontSize: 12, flexShrink: 0 },
-              onClick: () => setView({ name: 'capabilities', recent: true }) },
-              'Что нового за 14 дней · ' + updates.length + '  →  ' + updates[0].label),
-            h(Attention, { info: signals, cards, scope, onOpen: openCard, onCopy: copyCommand, onMoney: () => showTab('analytics') }),
+            h(Attention, { info: signals, cards, scope, onOpen: openCard, onCopy: copyCommand, onMoney: () => jump('budget') }),
             h('div', { className: 'ahp-search' },
               h('input', { type: 'search', value: query, placeholder: 'Поиск по задачам и планам',
                 'aria-label': 'Поиск по номеру, названию, проекту или статусу',
@@ -4550,7 +4608,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h(PanelSection, {
               id: panelId + '-tasks', title: 'Задачи',
               dot: '#3b82c4',
-              ariaLabel: 'Задачи: ждут вас, в работе, все',
+              ariaLabel: 'Задачи: ждут меня, в работе, все',
               right: h('button', {
                 type: 'button',
                 className: 'ahp-link',
@@ -4573,7 +4631,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               }),
               !searching && taskTabValue === 'active' && runningOnly && h('button', {
                 className: 'ahp-btn ahp-action', type: 'button', onClick: () => setRunningOnly(false),
-              }, 'В работе · ' + workingTasks.length + '  ×  Показать все открытые'),
+              }, 'В работе · ' + workingTasks.length),
               h('div', { style: { ...muted, fontSize: 10.5 } }, tasksSourceLabel),
               folderNote ? h('div', { style: { ...muted, fontSize: 10.5 } }, folderNote) : null,
               searching ? null : taskTabValue === 'waiting' && ownerTasks.length
@@ -4606,7 +4664,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h(PanelSection, {
               id: panelId + '-plans', title: 'Планы',
               dot: OWNER_WAITING_COLOR,
-              ariaLabel: 'Планы: ждут вас, в работе, отложенные, все',
+              ariaLabel: 'Планы: ждут меня, в работе, отложенные, все',
               right: h('button', {
                 type: 'button',
                 className: 'ahp-link',
@@ -4638,7 +4696,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               },
                 planRowsToShow.length
                   ? planRowsToShow.map(item => h(PlanRow, {
-                      key: 'plan-' + item.id, item, onOpen: openCard,
+                      key: 'plan-' + item.id, item, onOpen: openCard, workflow:planWorkflowState(item,planCardsById),
                     }))
                   : h('div', { style: { ...muted, fontSize: 11.5, padding: '1px 0' } },
                       searching ? 'Совпадений нет' : planTabValue === 'waiting' ? 'Планов, ждущих вашего решения, нет'
@@ -4651,10 +4709,34 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                     `ещё ${planRowsTotal - planRowsToShow.length} — в папке plans`)
                 : null),
 
-            h(MoneyBlock, { id: panelId + '-budget', report, economy }),
-            h(CodexBlock, { id: panelId + '-quota', report, economy }),
-
-            h(ModelsBlock, { economy }),
+            h('section', { className: 'ahp-agent-hub', ref: agentHubRef, 'aria-label': 'Агенты и автоматизации' },
+              h(RoleStrip,{tasks:taskSource,openCard,renderTeam:model=>{
+                const roleGroups=groupedAgentActivity(model)
+                const active=[...roleGroups.values()].filter(g=>g.active.some(x=>x.state==='active'&&!x.stale&&!x.r.dotSourceLost))
+                const other=[...roleGroups.values()].filter(g=>!active.includes(g)&&g.active.length)
+                const teamCount=Array.isArray(agentsData?.agents)?agentsData.agents.length:null
+                return h(React.Fragment,null,
+                  h('div',{className:'ahp-agent-head'},h('div',{className:'ahp-team-summary',role:'status'},h('strong',null,'Агенты'),
+                    h('span',{className:'ahp-team-count'},active.length+' работают'),other.length>0&&h('span',null,other.length+' с другими/сохранёнными сигналами'),
+                    agentSection!=='agents'&&active.length>0&&h('span',{className:'ahp-team-names'},active.map(g=>g.name).join(' · ')),model.statusText&&h('span',null,model.statusText)),
+                    h('div',{className:'ahp-agent-controls',role:'group','aria-label':'Подробнее по агентам'},
+                      [['agents','Команда',teamCount],['auto','Автоматизации',Array.isArray(agentsData?.autotasks)?agentsData.autotasks.length:null],['issues','Проверить',Array.isArray(agentsData?.autotasks)?agentsData.autotasks.filter(item=>['attention','stale','unknown'].includes(item.status)).length:null]]
+                        .filter(([key,,count])=>key!=='issues'||count>0||agentSection==='issues').map(([key,label,count])=>h('button',{key,type:'button',className:'ahp-btn ahp-agent-toggle','data-agent-section':key,'aria-expanded':agentSection===key,'aria-controls':panelId+'-agent-details','data-agent-warning':key==='issues'&&count>0?'yes':undefined,onClick:()=>setAgentSection(old=>old===key?null:key)},label,count===null?null:h('span',{className:'ahp-agent-count'},count))))),
+                  h('div',{id:panelId+'-agent-details',className:'ahp-agent-details',hidden:!agentSection},agentSection&&(agentsData?h(AgentsView,{key:agentSection,data:agentsData,embedded:true,initialSection:agentSection,roleGroups,openCard,onOpenAgent:id=>setView({name:'agent',id}),onCopy:copyCommand,onOpenFile:openFile}):h(React.Fragment,null,h('div',{className:'ahp-agent-empty'},'Снимок команды недоступен. Обновите панель.'),agentSection==='agents'&&[...roleGroups.values()].map(g=>h(AgentActivity,{key:g.id,group:g,openCard,showName:true}))))))
+              }})),
+            h('details', { className: 'ahp-system', ref: systemDetails },
+              h('summary', null, 'Бюджет, лимиты и справка'),
+              h('div', { className: 'ahp-system-grid' },
+                state.noBalances && h('div', { role: 'status', style: small }, 'Балансы недоступны. Проверьте сборщик balances.'),
+                h(VpnStrip, { vpn: report && report.vpn }),
+                updates.length > 0 && h('button', { type: 'button', className: 'ahp-btn ahp-action',
+                  style: { textAlign: 'left', fontSize: 12, flexShrink: 0 },
+                  onClick: () => setView({ name: 'capabilities', recent: true }) },
+                  'Что нового за 14 дней · ' + updates.length + '  →  ' + updates[0].label),
+                h(MoneyBlock, { id: panelId + '-budget', report, economy }),
+                h(CodexBlock, { id: panelId + '-quota', report, economy }),
+                h(ModelsBlock, { economy }),
+              )),
           ),
 
           view.name === 'task' && h(TaskDetail, {
@@ -4724,44 +4806,35 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             data: agentsData, projects: projectsData?.projects || [], initialProject: view.project,
             initialRecent: view.recent, onCopy: copyCommand, onOpenFile: openFile,
           }),
-          view.name === 'agents' && (agentsData
-            ? h(AgentsView, {
-                data: agentsData,
-                onOpenAgent: (id) => setView({ name: 'agent', id }),
-                onCopy: copyCommand,
-                onOpenFile: openFile,
-              })
-            : h('div', { style: { ...cardStyle, display: 'grid', gap: 4 } },
-                h('div', { style: { fontSize: 12 } }, 'Раздел «Агенты» ещё не собран.'),
-                h('div', { style: { ...muted, fontSize: 11 } }, 'Сборщик читает агентов, навыки, знания, задачи и автодействия без сети.'),
-                h('code', { style: { fontFamily: mono, fontSize: 11 } }, 'py -3 -B tools/agents.py --out storage/agents.json'))),
-
           view.name === 'agent' && (agentCurrent
             ? h(AgentDetail, {
                 agent: agentCurrent,
                 autotasks: (agentsData && agentsData.autotasks) || [],
-                onOpenTask: (id) => setView({ name: 'task', id, from: 'agents' }),
+                onOpenTask: (id) => setView({ name: 'task', id, from: 'agents', agentId: view.id }),
                 onCopy: copyCommand,
                 onOpenFile: openFile,
               })
             : h('div', { style: { ...cardStyle, fontSize: 12 } }, 'Агент не найден в storage/agents.json')),
         ),
 
-        !showRules && h('div', { style: { ...muted, fontSize: 11, flexShrink: 0, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'baseline' } },
-          produced ? `собрано ${produced}${ageText ? ` (${ageText})` : ''}` : '',
-          spending ? `· расходы ${spending}` : '',
-          refreshed ? `· обновлено ${refreshed} · задачи 4 с, остальное 15 с` : '',
-          h('button', {
-            type: 'button',
-            className: 'ahp-link',
-            onClick: loadAll,
-            title: 'Обновить: перечитать файлы панели; сами балансы собирает задание «AI-Hub balances» каждые 2 минуты',
-            'aria-label': 'Обновить панель',
-            style: { fontSize: 11 },
-          }, state.status === 'refreshing' ? 'обновляю…' : 'обновить'),
-          copied ? h('span', { role: 'status', style: { overflowWrap: 'anywhere', userSelect: 'text' } }, copied) : null),
-      )
-    }
+        !showRules && h('footer', { className: 'ahp-data-footer' },
+          h('details', null,
+            h('summary', null, 'Обновление данных'),
+            h('div', { className: 'ahp-data-timing' },
+               produced ? `собрано ${produced}${ageText ? ` (${ageText})` : ''}` : '',
+               spending ? `· расходы ${spending}` : '',
+               refreshed ? `· обновлено ${refreshed} · задачи 4 с, остальное 15 с` : '',
+               h('button', {
+                 type: 'button',
+                 className: 'ahp-link',
+                 onClick: loadAll,
+                 title: 'Обновить: перечитать файлы панели; сами балансы собирает задание «AI-Hub balances» каждые 2 минуты',
+                 'aria-label': 'Обновить панель',
+                 style: { fontSize: 11 },
+               }, state.status === 'refreshing' ? 'обновляю…' : 'обновить'))),
+               copied ? h('span', { role: 'status', style: { overflowWrap: 'anywhere', userSelect: 'text' } }, copied) : null),
+           )
+         }
 
 
-export {BalancesPanel,PlanRow};
+     export {BalancesPanel,PlanRow};

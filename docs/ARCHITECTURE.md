@@ -3,7 +3,7 @@
 ## Текущий контур (работает сейчас)
 
 ```text
-  Вы ──фраза/цель──►  Conductor (DSH, agents/conductor.md)
+  Вы ──фраза/цель──►  Координатор (выбранный клиент, agents/conductor.md)
                          │  intake → brief → approve → delegate → verify → close
                          ▼
                tools/dispatch.py  ── бриф: уровень, маршрут, навыки, экономика
@@ -20,8 +20,8 @@
         ┌────────────────┼──────────────────────────┐
         ▼                ▼                          ▼
   tools/economy.py   tools/watch.py          tools/backup.py
-  balances/spend     model-watch (DSH)       10 проектов → E:\Backups
-        │            Пн 09:00 MSK            retention 10
+  balances/spend     model-watch (агент)     локальный каталог копий
+        │            Пн 09:00 MSK            retention по настройке
         ▼
   storage/*.json ──► локальная веб-панель (integrations/web-panel)
                  └─► офис Habblaud (127.0.0.1:4949, integrations/habblaud)

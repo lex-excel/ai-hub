@@ -1,7 +1,7 @@
 // A* em 4 direções sobre a WalkGrid. Buffers reaproveitados entre buscas (sem alocação por chamada,
 // exceto o array de saída fornecido pelo chamador). Penaliza curvas para gerar trajetos naturais
 // em "L" em vez de escadinhas.
-import { BLOCKED, SEAT, type WalkGrid } from './grid';
+import { BLOCKED, SEAT, OUTDOOR, type WalkGrid } from './grid';
 
 const SEAT_COST = 6;
 const TURN_COST = 0.35;
@@ -51,6 +51,9 @@ export class PathFinder {
     const grid = this.grid;
     if (!grid.inside(sx, sy) || !grid.walkable(gx, gy)) return false;
     if (sx === gx && sy === gy) return true;
+    const allowOutdoor=grid.get(sx,sy)===OUTDOOR||grid.get(gx,gy)===OUTDOOR;
+    // Only scenic routes are restricted; legacy sidewalks remain valid ordinary routes.
+    const outdoorMaxY=allowOutdoor?Math.max(grid.outdoorMaxY,sy,gy):Infinity;
     // united: coordenadas internas (a grade pode começar a oeste de x = 0)
     sx -= grid.ox;
     gx -= grid.ox;
@@ -89,10 +92,10 @@ export class PathFinder {
       for (let k = 0; k < 4; k++) {
         const nx = cx + DX[k];
         const ny = cy + DY[k];
-        if (nx < 0 || ny < 0 || nx >= w || ny >= grid.h) continue;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= grid.h || ny+grid.oy>outdoorMaxY) continue;
         const ni = ny * w + nx;
         const cell = cells[ni];
-        if (cell === BLOCKED) continue;
+        if (cell === BLOCKED || (cell===OUTDOOR&&!allowOutdoor)) continue;
         if (this.closed[ni] === gen) continue;
         let cost = cell === SEAT && ni !== goal ? SEAT_COST : 1;
         if (dIn >= 0 && dIn !== k) cost += TURN_COST;

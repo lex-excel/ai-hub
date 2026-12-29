@@ -2032,9 +2032,17 @@ def cmd_doctor(a):
         problems += ok(False, f"маршруты: {issue}")
     if not route_issues:
         problems += ok(True, "маршруты: routes.yaml согласован с типами задач")
+    core_only = getattr(a, "core", False)
+    if core_only:
+        problems += ok(shutil.which("git") is not None, "Git CLI (PATH)")
+        for f in ("integrations/web-panel/server.py", "integrations/web-panel/public/app.js"):
+            problems += ok((HUB / f).is_file(), f"Core: {f}")
     client_issues = client_instruction_problems()
     for issue in client_issues:
-        problems += ok(False, f"инструкции клиентов: {issue}")
+        if core_only and not issue.startswith("tools/client_instructions.py не импортируется:"):
+            info(f"необязательная привязка клиента: {issue}; проверяйте выбранный клиент отдельно")
+        else:
+            problems += ok(False, f"инструкции клиентов: {issue}")
     if not client_issues:
         problems += ok(True, "инструкции клиентов: блок AI-Hub совпадает у всех установленных клиентов")
     format_issues = card_format_problems()
@@ -2049,13 +2057,16 @@ def cmd_doctor(a):
         problems += ok(True, "автоматизации: скрипты в разрешённых каталогах")
     proxy_ok, proxy_msg = proxy_diagnostic()
     problems += ok(proxy_ok, proxy_msg)
-    profile_checked, profile_problems, profile_infos = dsh_profile_checks()
-    for issue in profile_problems:
-        problems += ok(False, issue)
-    if profile_checked and not profile_problems:
-        problems += ok(True, "профиль DSH: зависимости и бандлы совпадают с эталоном harness/desktop")
-    for line in profile_infos:
-        info(line)
+    if core_only:
+        info("Core: профиль Harness не нужен, его готовность не проверяется")
+    else:
+        profile_checked, profile_problems, profile_infos = dsh_profile_checks()
+        for issue in profile_problems:
+            problems += ok(False, issue)
+        if profile_checked and not profile_problems:
+            problems += ok(True, "профиль DSH: зависимости и бандлы совпадают с эталоном harness/desktop")
+        for line in profile_infos:
+            info(line)
     if getattr(a, "deep", False):
         deep_issues = deep_checks()
         for issue in deep_issues:
@@ -2070,12 +2081,12 @@ def cmd_doctor(a):
         else:
             found = shutil.which(cli) is not None
         mark = "есть" if found else "нет"
-        note = "" if cli in ("git", "python", "node") else " (опционально)"
+        note = "" if cli in ("git", "python") or (cli == "node" and not core_only) else " (опционально)"
         print(f"  CLI {cli:<10}: {mark}{note}")
     print()
     if problems:
         print(f"Итог: {problems} замечание(й) — см. пометки '!!' выше.")
-        if getattr(a, "deep", False):
+        if getattr(a, "deep", False) or core_only:
             log_action("doctor")
             sys.exit(1)
     else:
@@ -2362,8 +2373,11 @@ def main():
     av.set_defaults(func=cmd_available)
 
     d = sub.add_parser("doctor", help="проверка окружения")
-    d.add_argument("--deep", action="store_true",
-                   help="самопроверка хаба: карточки, проекты, ссылки, модули, журнал")
+    doctor_modes = d.add_mutually_exclusive_group()
+    doctor_modes.add_argument("--deep", action="store_true",
+                              help="самопроверка хаба: карточки, проекты, ссылки, модули, журнал")
+    doctor_modes.add_argument("--core", action="store_true",
+                              help="строгая проверка локального Core без обязательного клиентского профиля")
     d.set_defaults(func=cmd_doctor)
 
     tp = sub.add_parser("template", help="шаблон репозитория (D-014)")

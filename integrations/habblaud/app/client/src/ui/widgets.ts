@@ -6,6 +6,7 @@ import { brandWordmarkSvg } from './brand-art';
 import { DEEPSEEK_ICON_URL } from '../art/provider-icons';
 import { shellDoneKind, shellLine, shellStage, statusLabel, type ShellWait } from './model';
 import { accountChipLabel, accountProvider, fallbackShort, showsProviderTag } from './provider';
+import { hubWorkflowStyle } from '../world/sim/behavior';
 import { BRAND } from './brand';
 import { tr } from '../../../shared/i18n';
 
@@ -44,9 +45,11 @@ export function createStatusDot(): HTMLElement {
   return h('span', { class: 'ui-status-dot', role: 'img' });
 }
 
-export function updateStatusDot(dot: HTMLElement, status: AgentStatus): void {
+export function updateStatusDot(dot: HTMLElement, status: AgentStatus, agent?: AgentInfo): void {
   setVariant(dot, 'is-', status);
-  const label = statusLabel(status);
+  const workflow=agent?hubWorkflowStyle(agent):undefined;
+  if(workflow) dot.style.setProperty('--st',workflow.color); else dot.style.removeProperty('--st');
+  const label = statusLabel(status,agent);
   setAttr(dot, 'aria-label', label);
   setTitle(dot, label);
 }

@@ -1,3 +1,4 @@
+import { hubTaskDisplayTitle } from '../world/sim/behavior';
 import { showRoleHistory } from './role-history';
 import { showWorkHistory } from './work-history';
 import { HubAgentPanel } from './hub-agent';
@@ -512,7 +513,7 @@ class AgentView {
       schedule && 'По расписанию'].filter(Boolean).join(' · '));
     setTitle(this.role, schedule ?? '');
     setVariant(this.role, 'ui-role--', a.kind);
-    const title = [a.title, schedule && '◷ ' + schedule].filter(Boolean).join(' · ');
+    const title = [hubTaskDisplayTitle(a), schedule && '◷ ' + schedule].filter(Boolean).join(' · ');
     setText(this.title, title);
     setHidden(this.title, !title);
     setTitle(this.title, title);
@@ -531,7 +532,7 @@ class AgentView {
     // Status (quem está parado num comando longo aparece como "Esperando o shell", como no escritório).
     const wait = live ? shellWaitIn(a, this.ctx.store.snapshot?.agents ?? [], now) : null;
     const status = wait ? 'shell' : a.status;
-    updateStatusDot(this.dot, status);
+    updateStatusDot(this.dot, status, a);
     setText(this.statusText, a.runMode === 'api' && a.activity?.kind === 'error' ? 'Ошибка' : statusLabel(status, a));
     // Parado num comando longo: o "desde" é o início do comando (o status do servidor continua 'working').
     const since = wait?.foreground ? wait.since : a.statusSince;

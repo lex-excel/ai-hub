@@ -1,3 +1,4 @@
+import { hubTaskDisplayTitle } from '../world/sim/behavior';
 // Dica flutuante do personagem sob o cursor: acompanha o personagem quadro a quadro.
 import type { UiComponent, UiContext } from './context';
 import { h, setHidden, setText, setVariant } from './dom';
@@ -100,7 +101,7 @@ export class HoverTip implements UiComponent {
     setText(this.status, a.status === 'waiting' && a.waitingFor ? `${statusLabel(a.status)}: ${a.waitingFor}` : `${statusLabel(status, a)}${a.kind === 'sub' ? ` · ${a.role}` : ''}`);
     setVariant(this.el, 'is-', status);
     // Do que se trata a sessão (título) e há quanto tempo está nesse estado (ex.: ociosa há 12 min).
-    const title = a.title?.trim();
+    const title = hubTaskDisplayTitle(a)?.trim();
     setHidden(this.task, !title);
     if (title) setText(this.task, title);
     const inStatus = now - a.statusSince;

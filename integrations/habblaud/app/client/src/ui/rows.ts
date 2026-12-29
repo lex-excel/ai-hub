@@ -4,7 +4,7 @@ import { createAvatar, updateAvatar, type AvatarSize } from './avatar';
 import { h, setAttr, setHidden, setStyleVar, setText, setTitle, setVariant } from './dom';
 import { formatDuration } from './format';
 import { activityFallback, shellLine, shellWaitIn, statusLabel } from './model';
-import { isLiveWorking } from '../world/sim/behavior';
+import { isLiveWorking, hubWorkflowStyle, hubTaskDisplayTitle } from '../world/sim/behavior';
 import {
   createAccountChip,
   createActivityLine,
@@ -91,12 +91,13 @@ export function updateAgentRow(
   setHidden(r.chip, agent.provider === 'deepseek');
   updateAccountChip(r.chip, account, agent.account, agent.provider);
   updateRoleBadge(r.role, agent);
-  const title = agent.title?.trim() ?? '';
+  const title = hubTaskDisplayTitle(agent)?.trim() ?? '';
   setText(r.task, title);
   setTitle(r.task, title);
   setHidden(r.task, !title);
   // Agente principal ocioso há 1 min ou mais: o tempo aparece no lugar do "Principal".
-  const idleFor = agent.kind === 'main' && agent.status === 'idle' && agent.statusSince ? now - agent.statusSince : 0;
+  const workflow=hubWorkflowStyle(agent);
+  const idleFor = !workflow && agent.kind === 'main' && agent.status === 'idle' && agent.statusSince ? now - agent.statusSince : 0;
   const showIdle = idleFor >= 60_000;
   setText(r.since, showIdle ? tr('ocioso {0}', [formatDuration(idleFor)]) : '');
   setTitle(r.since, showIdle ? tr('Ocioso há {0}', [formatDuration(idleFor)]) : '');
@@ -105,9 +106,11 @@ export function updateAgentRow(
   // Esperando um shell (ou parado num comando longo): ampulheta no ponto e o cronômetro na linha de atividade.
   const wait = shellWaitIn(agent, agents, now);
   const status = wait ? 'shell' : agent.status;
-  updateStatusDot(r.dot, status);
+  updateStatusDot(r.dot, status, agent);
   if (wait) updateShellActivityLine(r.activity, wait, now);
   else updateActivityLine(r.activity, agent.activity, activityFallback(agent));
+  // The task title already carries the precise workflow and reason category.
+  setHidden(r.activity, !!workflow && agent.hubWorkflow!=='running' && !!title && !agent.activity);
   setVariant(row, 'is-', status);
   row.classList.toggle('is-selected', selected);
   setAttr(row, 'aria-current', selected ? 'true' : null);

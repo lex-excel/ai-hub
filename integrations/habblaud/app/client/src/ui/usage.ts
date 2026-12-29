@@ -292,18 +292,18 @@ export class UsageCards {
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.fit()).observe(ctx.root);
   }
 
-  render(): void {
+  render(layoutKey = ''): void {
     // ZCode больше не карточка лимитов: его место заняли балансы API (1.6.0-united). Сессии ZCode остаются в офисе.
     const accounts = (this.ctx.store.snapshot?.accounts ?? []).filter((a) => a.provider !== 'zcode');
     this.list.sync(accounts);
     this.el.classList.toggle('is-empty', accounts.length === 0);
-    const balances = this.ctx.store.snapshot?.apiBalances ?? [];
+    const balances = (this.ctx.store.snapshot?.apiBalances ?? []).filter(b => b.provider !== 'zai');
     this.balances.sync(balances);
     this.balancesEl.hidden = balances.length === 0;
     setStyleVar(this.el, '--count', String(accounts.length));
     // Medir força o layout da página, e o render roda a cada quadro no replay: só quando as contas mudam (a largura da
     // janela fica com o ResizeObserver do construtor).
-    const key = accounts.map((a) => a.id).join('|') + '#' + balances.length;
+    const key = accounts.map((a) => a.id).join('|') + '#' + balances.length + '#' + layoutKey;
     if (key !== this.fitKey) {
       this.fitKey = key;
       this.fit();
@@ -339,7 +339,7 @@ export class UsageCards {
       cardGap: px(getComputedStyle(this.el).columnGap),
       cards: [this.accountsEl, this.balancesEl]
         .flatMap((host) => (host.hidden ? [] : [...host.children]))
-        .map((c) => px(getComputedStyle(c as HTMLElement).minWidth)),
+        .map((c) => {const st=getComputedStyle(c as HTMLElement);return Math.max(px(st.minWidth),px(st.width));}),
     });
     this.ctx.root.classList.toggle('has-usage-row', !fits);
   }

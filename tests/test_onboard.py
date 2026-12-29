@@ -236,6 +236,18 @@ class ApplyTests(unittest.TestCase):
             (hub / "knowledge/facts/owner-profile.md").unlink()
             self.assertEqual(onboard.run(["--check"], hub=hub), 1)
 
+    def test_core_next_steps_are_optional_provider_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = make_hub(Path(tmp))
+            report = onboard.apply(hub=hub, answers=onboard.normalize_answers({"roots": []}))
+            text = onboard.render(report)
+            self.assertIn("Core работает без API-ключей", text)
+            self.assertIn("doctor --core", text)
+            self.assertIn("server.py --root . --port 8765", text)
+            self.assertIn("Harness-профиль только по явному выбору", text)
+            self.assertNotIn("ExecutionPolicy Bypass", text)
+            self.assertNotIn("нужен хотя бы один провайдер", text)
+
 
 if __name__ == "__main__":
     unittest.main()

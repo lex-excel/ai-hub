@@ -455,6 +455,12 @@ export class Office {
     this.markDirty();
   }
 
+  setHubTaskWorkflow(id: string, workflow: import('../../shared/types').HubTaskWorkflow): void {
+    const rec=this.agents.get(id);
+    if (!rec || !/^ai-hub-task-T-\d{4,}$/.test(id) || rec.info.hubWorkflow===workflow) return;
+    rec.info.hubWorkflow=workflow; this.markDirty();
+  }
+
   setStatus(id: string, status: AgentStatus, waitingFor?: string): void {
     const rec = this.agents.get(id);
     if (!rec) return;

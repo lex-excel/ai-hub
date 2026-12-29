@@ -13,7 +13,7 @@ STATE = "artifacts/product-installed.json"
 INDEX = "product-manifest.json"
 # Explicit portable standalone panel paths only. Do not broaden to all integrations,
 # runtime caches, user data or snapshots; existing DLP and symlink checks still apply.
-PRODUCT_DOC_FILES = frozenset({"docs/ROLE_EXECUTION.md"})
+PRODUCT_DOC_FILES = frozenset({"docs/ROLE_EXECUTION.md", "docs/PRODUCT_GOALS.md"})
 WEB_PANEL_PRODUCT_FILES = frozenset("integrations/web-panel/" + name for name in (
     "panel.js", "coordination.js", "entry.jsx", "build.mjs", "package.json", "server.py",
     "coordination_reader.py", "role-state.ts", "role_signal.py", "role_execution.py", "specialists.py", "backup_run.py", "signal_io.py",

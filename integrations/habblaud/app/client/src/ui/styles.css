@@ -11422,9 +11422,11 @@ html.is-replay #world {
 .hub-tasks summary { cursor: pointer; overflow-wrap: anywhere; }
 .hub-tasks__group { padding: .65rem 0; border-bottom: 1px solid #384158; }
 .hub-tasks__group > summary { font-weight: 650; }
-.hub-tasks__group[data-tone="action"] > summary { color: #ffd586; }
-.hub-tasks__group[data-tone="active"] > summary { color: #a7e6d8; }
-.hub-tasks__group[data-tone="muted"] > summary { color: #aeb7cd; }
+.hub-tasks__group[data-tone="action"] > summary { color: #f5bd59; }
+.hub-tasks__group[data-tone="active"] > summary { color: #51e59a; }
+.hub-tasks__group[data-tone="muted"] > summary { color: #8798ad; }
+.hub-tasks__group[data-tone="waiting"] > summary { color: #a78bfa; }
+.hub-tasks__group[data-tone="error"] > summary { color: #f87171; }
 .hub-tasks__row { padding: .55rem .8rem .15rem; }
 .hub-tasks__row span { display: block; padding-inline-start: 1rem; color: #b8c4da; }
 .hub-tasks__row ol { margin-block: .55rem; padding-inline-start: 2rem; }
@@ -11710,4 +11712,45 @@ html.is-replay #world {
 @media (max-width: 1300px) {
   .ui-usage-card { width: 200px; min-width: 170px; }
   .ui-balance { width: 104px; min-width: 92px; }
+}
+
+
+/* AI-Hub task workflow and real-agent telemetry are intentionally distinct. */
+.ui-workflow-counters{display:flex;align-items:stretch;flex:none;padding:3px;border:1px solid #314760;border-radius:10px;background:#172439;min-width:0}
+.ui-workflow__item{display:grid;align-content:center;justify-items:start;gap:2px;min-width:0;padding:3px 8px;border-radius:7px;box-shadow:inset 1px 0 0 #ffffff16}
+.ui-workflow__item:first-child{box-shadow:none}
+.ui-workflow__value{font:750 18px/1 var(--font-ui);font-variant-numeric:tabular-nums;color:var(--workflow-tone)}
+.ui-workflow__label{font-size:10.5px;line-height:1.25;color:var(--workflow-tone);white-space:nowrap}
+.ui-topbar .ui-counters{gap:0}
+.ui-topbar:has(.ui-workflow-counters) .ui-counter--working:not([hidden]){display:flex;flex-direction:row;align-items:center;gap:5px}
+.ui-topbar .ui-counter--working .ui-counter__label{font-size:11px;display:block;white-space:nowrap}
+.ui-topbar .ui-counter--working .ui-counter__value{font-size:15px}
+.ui-topbar .ui-counters[hidden],.ui-topbar .ui-counters .ui-counter[hidden]{display:none!important}
+.ui-topbar .ui-counter--waiting:not([hidden]){flex-direction:row;align-items:center;gap:5px}
+.ui-topbar .ui-counter--waiting:not([hidden]) .ui-counter__icon{display:block}
+@media(min-width:1081px){.ui-topbar .ui-counter--waiting .ui-counter__label{display:block;font-size:10px}}
+.ui-topbar:has(.ui-workflow-counters) .ui-counter--shells:not([hidden]){display:flex}
+@media(min-width:1081px){.ui-topbar .ui-counter--shells .ui-counter__label{display:block}}
+@media(max-width:1380px){.ui-workflow__item{padding-inline:6px}}
+@media(max-width:1080px){
+  .ui-root,.ui-root.has-usage-row{--top-h:166px}
+  .ui-topbar,.ui-root.has-usage-row .ui-topbar{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);grid-template-rows:34px 38px 32px 42px;gap:4px 8px;align-items:center;align-content:center;padding:6px 8px}
+  .ui-topbar__left{grid-column:1;grid-row:1;min-width:0}
+  .ui-topbar__right,.ui-root.has-usage-row .ui-topbar__right{grid-column:2;grid-row:1;min-width:0;max-width:100%;margin-left:auto;overflow-x:auto;scrollbar-width:none;justify-self:end}
+  .ui-workflow-counters{grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%;padding:2px;justify-self:stretch}
+  .ui-workflow__item{justify-items:center;gap:1px;padding:2px 3px}
+  .ui-workflow__value{font-size:16px}.ui-workflow__label{font-size:10px}
+  .ui-topbar .ui-counters{grid-column:1/-1;grid-row:3;justify-self:start;margin-left:0;padding:2px;max-width:100%;background:var(--ui-bg-soft);border:1px solid var(--ui-line);overflow-x:auto;scrollbar-width:none;min-width:0}
+  .ui-topbar .ui-counters .ui-counter{flex-direction:row;align-items:center;gap:5px;min-width:0;padding:3px 7px}
+  .ui-topbar .ui-counters .ui-counter__value{font-size:14px}
+  .ui-topbar .ui-counters .ui-counter__label{font-size:10px}
+  .ui-topbar .ui-usage,.ui-root.has-usage-row .ui-usage{grid-column:1/-1;grid-row:4;width:100%;min-width:0;margin-left:0;padding:0;overflow-x:auto;scrollbar-width:none}
+}
+@media(max-width:340px){.ui-workflow__label{font-size:9px}.ui-workflow__item{padding-inline:1px}}
+
+/* The optional telemetry row consumes no space when there is no genuine activity. */
+@media(max-width:1080px){
+  .ui-root:has(.ui-topbar .ui-counters[hidden]),.ui-root.has-usage-row:has(.ui-topbar .ui-counters[hidden]){--top-h:130px}
+  .ui-topbar:has(.ui-counters[hidden]),.ui-root.has-usage-row .ui-topbar:has(.ui-counters[hidden]){grid-template-rows:34px 38px 42px}
+  .ui-topbar:has(.ui-counters[hidden]) .ui-usage,.ui-root.has-usage-row .ui-topbar:has(.ui-counters[hidden]) .ui-usage{grid-row:3}
 }

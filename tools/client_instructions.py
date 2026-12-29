@@ -13,13 +13,14 @@
 
 Примеры:
   python tools/client_instructions.py --check          # состояние, код 1 при расхождении
-  python tools/client_instructions.py --apply          # подтянуть все файлы к хабу
+  python tools/client_instructions.py --apply --client codex   # явно выбранный клиент
   python tools/client_instructions.py --apply --client dsh
   python tools/client_instructions.py --show           # канонический текст блока
 """
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -34,7 +35,7 @@ BLOCK = """## Работа через AI-Hub
 AI-Hub — общая рабочая среда для задач, планов и знаний владельца.
 Перед первым действием по задаче прочитай {hub}/AGENTS.md и применяй его вместе с инструкциями текущего проекта. Если стандарт уже загружен в контекст, повторно его не читай. Это действует и при запуске из папки другого проекта.
 При делегировании укажи исполнителю путь к стандарту и правилам проекта. Если клиент не загружает их автоматически, включи применимые ограничения в поручение. Если хаб недоступен, сообщи об этом, когда отсутствие правил влияет на результат.
-Текст этого блока — общий для всех клиентов; если он устарел, обнови его из хаба (`python {hub}/tools/client_instructions.py --apply`), вручную не переписывай."""
+Текст этого блока — общий для всех клиентов; если он устарел, обнови его из хаба (`python {hub}/tools/client_instructions.py --apply --client <id>`), вручную не переписывай."""
 
 STATUS_OK = "ok"
 STATUS_NO_CLIENT = "no-client"
@@ -42,6 +43,7 @@ STATUS_NO_FILE = "no-file"
 STATUS_NO_BLOCK = "no-block"
 STATUS_STALE = "stale"
 STATUS_BROKEN = "broken-markers"
+STATUS_OTHER_HUB = "other-hub"
 
 TITLES = {
     STATUS_OK: "совпадает",
@@ -50,6 +52,7 @@ TITLES = {
     STATUS_NO_BLOCK: "нет блока AI-Hub",
     STATUS_STALE: "блок устарел",
     STATUS_BROKEN: "маркеры повреждены",
+    STATUS_OTHER_HUB: "привязан к другому хабу",
 }
 
 
@@ -123,26 +126,34 @@ def analyse(entry, hub=None):
     except (OSError, UnicodeDecodeError) as error:
         return STATUS_BROKEN, "%s: %s" % (path, error)
     normalized = text.replace("\r\n", "\n")
-    has_begin = MARK_BEGIN in normalized
-    has_end = MARK_END in normalized
-    if has_begin != has_end:
-        return STATUS_BROKEN, str(path)
-    if not has_begin:
+    counts = (normalized.count(MARK_BEGIN), normalized.count(MARK_END))
+    if counts == (0, 0):
         return STATUS_NO_BLOCK, str(path)
+    if counts != (1, 1):
+        return STATUS_BROKEN, str(path)
     start = normalized.index(MARK_BEGIN) + len(MARK_BEGIN)
     end = normalized.index(MARK_END)
     if end < start:
         return STATUS_BROKEN, str(path)
     current = normalized[start:end].strip("\n")
+    # Recognize both canonical references, including older instruction blocks.
+    # Multiple different roots are ambiguous and must never be overwritten.
+    roots = re.findall(r"(?im)^Перед первым действием по задаче прочитай (.+?)[/\\]AGENTS\.md\b", current)
+    roots += re.findall(r"(?im)\(\`python (.+?)[/\\]tools[/\\]client_instructions\.py\b", current)
+    normalized_roots = {os.path.normcase(os.path.normpath(root)) for root in roots}
+    if len(normalized_roots) != 1:
+        return STATUS_BROKEN, str(path)
+    if os.path.normcase(os.path.normpath(hub_text(hub))) not in normalized_roots:
+        return STATUS_OTHER_HUB, str(path)
     if current.strip() != block_text(hub).strip():
         return STATUS_STALE, str(path)
     return STATUS_OK, str(path)
 
 
-def apply_entry(entry, hub=None, dry_run=False):
+def apply_entry(entry, hub=None, dry_run=False, allow_rebind=False):
     """Привести файл записи к канону. Возвращает (было, изменилось)."""
     status, _ = analyse(entry, hub)
-    if status in (STATUS_OK, STATUS_NO_CLIENT):
+    if status in (STATUS_OK, STATUS_NO_CLIENT, STATUS_BROKEN) or (status == STATUS_OTHER_HUB and not allow_rebind):
         return status, False
     path = entry["path"]
     block = marked_block(hub)
@@ -155,7 +166,7 @@ def apply_entry(entry, hub=None, dry_run=False):
     normalized = text.replace("\r\n", "\n")
     if status == STATUS_NO_BLOCK:
         body = normalized.rstrip("\n") + "\n\n" + block + "\n"
-    elif status == STATUS_STALE:
+    elif status in (STATUS_STALE, STATUS_OTHER_HUB):
         start = normalized.index(MARK_BEGIN)
         end = normalized.index(MARK_END) + len(MARK_END)
         body = normalized[:start] + block + normalized[end:]
@@ -191,9 +202,16 @@ def main(argv=None):
     group.add_argument("--check", action="store_true", help="проверить, код 1 при расхождении")
     group.add_argument("--apply", action="store_true", help="добавить или обновить блок")
     group.add_argument("--show", action="store_true", help="показать канонический текст")
-    parser.add_argument("--client", action="append", help="id клиента (можно повторять)")
+    parser.add_argument("--client", action="append", help="id клиента (один для записи, можно повторять только для проверки)")
     parser.add_argument("--hub", help="путь хаба для текста блока")
+    parser.add_argument("--allow-rebind", action="store_true", help="явно заменить привязку одного выбранного клиента")
     args = parser.parse_args(argv)
+    if args.apply and len(args.client or []) != 1:
+        print("REFUSED: --apply requires exactly one --client <id>. No files changed.")
+        return 1
+    if args.allow_rebind and not args.apply:
+        print("REFUSED: --allow-rebind requires --apply --client <id>. No files changed.")
+        return 1
 
     if args.show:
         print(marked_block(args.hub))
@@ -206,14 +224,17 @@ def main(argv=None):
     if args.client:
         wanted = {item.lower() for item in args.client}
         entries = [entry for entry in entries if entry["id"].lower() in wanted]
-        if not entries:
-            print("Нет таких клиентов: %s" % ", ".join(args.client))
+        if {entry["id"].lower() for entry in entries} != wanted:
+            print("Нет таких клиентов: %s" % ", ".join(sorted(wanted - {entry["id"].lower() for entry in entries})))
             return 1
 
     if args.check:
         bad = 0
         for entry, (status, detail) in check_all(args.hub, entries):
-            failed = entry["required"] and status not in (STATUS_OK, STATUS_NO_CLIENT)
+            failed = status in (STATUS_BROKEN, STATUS_OTHER_HUB) or (
+                status not in (STATUS_OK, STATUS_NO_CLIENT) and
+                (entry["required"] or status != STATUS_NO_FILE)
+            )
             bad += 1 if failed else 0
             mark = "!! " if failed else "OK "
             print("%s%-10s %-28s %s" % (mark, entry["id"], TITLES.get(status, status), detail))
@@ -221,9 +242,19 @@ def main(argv=None):
         print("Итог: %s" % ("всё в порядке." if not bad else "%d расхождени(й)." % bad))
         return 0 if not bad else 1
 
+    blocked = [(entry, status) for entry, (status, _) in check_all(args.hub, entries)
+               if status == STATUS_BROKEN or
+               (status == STATUS_OTHER_HUB and not args.allow_rebind) or
+               (status == STATUS_NO_CLIENT and args.client)]
+    if blocked:
+        for entry, status in blocked:
+            print("REFUSED %s: %s — %s" % (entry["id"], TITLES[status], entry["path"]))
+        print("No files changed. Select the intended client; a foreign hub requires an explicit --allow-rebind.")
+        return 1
+
     changed = 0
     for entry in entries:
-        status, was_changed = apply_entry(entry, args.hub)
+        status, was_changed = apply_entry(entry, args.hub, allow_rebind=args.allow_rebind)
         changed += 1 if was_changed else 0
         action = "обновлён" if was_changed else "без изменений"
         print("%-10s %-28s %-10s %s" % (entry["id"], TITLES.get(status, status), action, entry["path"]))

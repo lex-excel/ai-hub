@@ -9,10 +9,35 @@ import { foregroundWaiting } from './shell';
  * Modo de alto nível do personagem (deriva do status do agente).
  * 'shell' = esperando um shell terminar: fica na mesa (sem passear) com a gag da espera (sim/shell.ts).
  */
-export type Mode = 'work' | 'wait' | 'idle' | 'standby' | 'shell' | 'deliver' | 'leave';
+export type Mode = 'work' | 'wait' | 'idle' | 'event' | 'deferred' | 'standby' | 'shell' | 'deliver' | 'leave';
 
 export function isHubTaskCharacter(id: string): boolean {
   return id.startsWith('ai-hub-task-');
+}
+
+/** Card-only presentation; genuine role/client telemetry remains separate. */
+export const HUB_WORKFLOW_STYLE = {
+  running: {color:'#51e59a', label:'В работе'},
+  owner: {color:'#f5bd59', label:'Ждут меня'},
+  waiting: {color:'#a78bfa', label:'В ожидании'},
+  deferred: {color:'#8798ad', label:'Отложенные'},
+  terminal: {color:'#8798ad', label:'Архив'},
+  unknown: {color:'#8798ad', label:'Неизвестно'},
+} as const;
+export function hubWorkflowStyle(info: Pick<AgentInfo,'id'|'hubWorkflow'|'status'|'title'>) {
+  if (!isHubTaskCharacter(info.id) || !info.hubWorkflow) return undefined;
+  const style=HUB_WORKFLOW_STYLE[info.status==='offline'?'unknown':info.hubWorkflow];
+  if(info.hubWorkflow==='deferred'&&info.status!=='offline')return {...style,label:'Отложена'};
+  const terminal=info.hubWorkflow==='terminal'&&info.status!=='offline'?info.title?.split(' · ')[0]:undefined;
+  return terminal&&['Завершена','Ошибка','Отменена'].includes(terminal)?{...style,label:terminal}:style;
+}
+/** Individual card status is singular; the grouped workflow label stays plural. */
+export function hubTaskDisplayTitle(info: Pick<AgentInfo,'id'|'hubWorkflow'|'title'>): string | undefined {
+  return isHubTaskCharacter(info.id)&&info.hubWorkflow==='deferred'?info.title?.replace(/^Отложенные(?=\s*·|$)/,'Отложена'):info.title;
+}
+export function hubWorkflowMode(info: Pick<AgentInfo,'id'|'hubWorkflow'>): Mode | undefined {
+  if(!isHubTaskCharacter(info.id))return undefined;
+  return info.hubWorkflow==='waiting'?'event':info.hubWorkflow==='deferred'?'deferred':undefined;
 }
 
 /**
@@ -34,7 +59,7 @@ export function isLiveAgent(info: Pick<AgentInfo, 'id'>): boolean {
  * Демо-сценарий зелёной подсветки не получает никогда.
  */
 export function isLiveWorking(info: Pick<AgentInfo, 'id' | 'status'>): boolean {
-  return isLiveAgent(info) && (info.status === 'working' || info.status === 'shell');
+  return isLiveAgent(info) && !isHubTaskCharacter(info.id) && (info.status === 'working' || info.status === 'shell');
 }
 
 // A registered role remains in the office even if its real session or telemetry is offline.

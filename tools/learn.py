@@ -409,10 +409,12 @@ def sync(*, spend_path: Path = SPEND, tasks_dir: Path = TASKS, ledger: Path = LE
     skipped = 0
     skipped_no_type = 0
     for task_id, item in report["tasks"].items():
-        if not isinstance(item, dict) or item.get("status") not in ("COMPLETED", "FAILED"):
+        # Spend is financial evidence; current cards determine acceptance.
+        meta, body = cards.get(task_id, ({}, ""))
+        status = str(meta.get("status") or "").strip().upper()
+        if not isinstance(item, dict) or status not in ("COMPLETED", "FAILED"):
             skipped += 1
             continue
-        meta, body = cards.get(task_id, ({}, ""))
         task_type = (meta.get("type") or "").strip().lower()
         if not task_type:
             # Угаданный тип не сохраняем как факт: без явного поля type
@@ -436,7 +438,7 @@ def sync(*, spend_path: Path = SPEND, tasks_dir: Path = TASKS, ledger: Path = LE
             "provider": str((item.get("by_api") or [{}])[0].get("api") or ""),
             "cost": cost,
             "currency": currency,
-            "accepted": item.get("status") == "COMPLETED",
+            "accepted": status == "COMPLETED",
             "attempts": None,
             "sessions_observed": item.get("sessions"),
             "minutes": None,
@@ -447,9 +449,14 @@ def sync(*, spend_path: Path = SPEND, tasks_dir: Path = TASKS, ledger: Path = LE
     from budget import budget_lock
     with budget_lock(ledger):
         existing = load_ledger(ledger)
-        touched = {entry["task"] for entry in fresh}
-        kept = [entry for entry in existing
-                if not (entry.get("source") == "spend-sync" and entry.get("task") in touched)]
+        # Refresh derived snapshots; retain manual and per-run evidence.
+        # Missing spend/card rows or reopened tasks invalidate old snapshots.
+        kept = [entry for entry in existing if entry.get("source") != "spend-sync"]
+        previous = {entry.get("task"): entry for entry in existing if entry.get("source") == "spend-sync"}
+        for entry in fresh:
+            old = previous.get(entry["task"])
+            if old and {k: v for k, v in old.items() if k != "ts"} == {k: v for k, v in entry.items() if k != "ts"}:
+                entry["ts"] = old.get("ts") or entry["ts"]
         save_ledger(kept + fresh, ledger)
     return {
         "added": len(fresh),

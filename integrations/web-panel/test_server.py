@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 from urllib.parse import quote
-from server import PanelServer
+from server import PanelServer, DotObservationCache, DotObservationBusy
 class Tests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();r=Path(self.tmp.name);(r/'storage').mkdir();(r/'tasks').mkdir();(r/'public').mkdir()
@@ -86,4 +86,35 @@ class Tests(unittest.TestCase):
   except OSError as error:
    self.skipTest(str(error))
   self.assertEqual(json.load(self.get('/api/coordination'))['runs'],[])
+ def test_dot_busy_is_not_source_unavailable(self):
+  self.server.dot_cache=DotObservationCache(lambda: {'dot_status':'ok','dot_attempts':[]},lock_timeout=.03)
+  self.server.dot_cache.lock.acquire()
+  try:self.status('/api/dot',503)
+  finally:self.server.dot_cache.lock.release()
+  self.assertEqual(json.load(self.get('/api/dot'))['dot_status'],'ok')
+ def test_dot_source_invalidates_cache(self):
+  now=[0]; responses=iter([{'dot_status':'ok','dot_attempts':[{'phase':'start'}]}, {'dot_status':'partial','dot_attempts':[]}])
+  cache=DotObservationCache(lambda:next(responses),monotonic=lambda:now[0])
+  self.assertEqual(cache.get()['dot_status'],'ok');self.assertEqual(cache.get()['dot_status'],'ok')
+  now[0]=2.01;self.assertEqual(cache.get(),{'dot_status':'partial','dot_attempts':[]})
+  self.assertIsNone(cache.value)
+ def test_dot_parallel_coalesces_slow_read(self):
+  entered=threading.Event();release=threading.Event();calls=[];out=[]
+  def read():
+   calls.append(1);entered.set();self.assertTrue(release.wait(2));return {'dot_status':'ok','dot_attempts':[]}
+  cache=DotObservationCache(read,lock_timeout=1)
+  first=threading.Thread(target=lambda:out.append(cache.get()));first.start();self.assertTrue(entered.wait(1))
+  other=threading.Thread(target=lambda:out.append(cache.get()));other.start();release.set();first.join(2);other.join(2)
+  self.assertEqual(len(calls),1);self.assertEqual(len(out),2);self.assertTrue(all(d['dot_status']=='ok' for d in out))
+ def test_dot_real_read_failure_is_unavailable(self):
+  def fail():raise OSError('test')
+  self.server.dot_cache=DotObservationCache(fail)
+  d=json.load(self.get('/api/dot'));self.assertEqual(d['dot_status'],'unavailable');self.assertEqual(d['dot_attempts'],[])
+ def test_display_query_exact_only(self):
+  self.assertIn(b'AI-Hub',self.get('/?display=1').read())
+  self.assertIn(b'AI-Hub',self.get('/index.html?display=1').read())
+  for p in ['/?display=0','/?display=1&x=2','/?display=1&display=1','/app.js?display=1','/?path=storage/tasks.json']:
+   self.status(p,404)
+  self.status('/?display=1',403,{'Host':'evil.test'})
+  self.status('/?display=1',403,{'Origin':'https://evil.test'})
 if __name__=='__main__':unittest.main(verbosity=2)

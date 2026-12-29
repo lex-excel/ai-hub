@@ -311,7 +311,7 @@ def prompt_for(task_id: str, meta: dict, body: str, *, route_name: str,
         "- Не меняй `security/`, политики, инструкции и чужие проекты.\n"
         "- Не меняй карточки `tasks/`, `plans/` и не вызывай\n"
         "  `hub.py task|plan` с изменяющими командами: статус ставит координатор.\n"
-        "  Прямые правки карточки текущей задачи обнаруживаются после прогона и откатываются.\n"
+        "  Прямые правки карточки текущей задачи обнаруживаются после прогона; статус не принимается без сверки, чужие параллельные изменения сохраняются.\n"
         "- Не делай `git push` и не подключай новые внешние сервисы.\n"
         "- Работай только в границах проекта и согласованного объёма.\n\n"
         f"{read_boundary}"
@@ -547,6 +547,35 @@ def _revalidate_checkpoint(plan, meta=None, body=None):
         raise DelegateError("checkpoint changed after planning; rebuild and reconcile before executing")
 
 
+def _checkpoint_claim_path(plan):
+    checkpoint = plan.get("checkpoint_id")
+    if not checkpoint:
+        return None
+    if not re.fullmatch(r"[a-f0-9]{64}", checkpoint):
+        raise DelegateError("invalid checkpoint claim identity")
+    return ARTIFACTS / plan["task"] / ("checkpoint-claim-" + checkpoint + ".json")
+
+
+def _claim_checkpoint(plan, run_id):
+    """Consume an approved continuation before spawn, independent of provider.
+
+    Even a crash during the exclusive write leaves a claim. Never delete it
+    automatically: the coordinator must reconcile and commit a fresh checkpoint.
+    """
+    path = _checkpoint_claim_path(plan)
+    if path is None:
+        return
+    try:
+        with path.open("x", encoding="utf-8") as f:
+            json.dump({"checkpoint_id": plan["checkpoint_id"], "task": plan["task"],
+                       "scope": plan["scope"], "part_id": plan.get("part_id", ""),
+                       "run_id": run_id, "route": plan["route"]}, f)
+            f.flush()
+            os.fsync(f.fileno())
+    except FileExistsError as error:
+        raise DelegateError("checkpoint already claimed; reconcile previous run and commit a fresh checkpoint") from error
+
+
 def execute(plan: dict, *, execute: bool = False) -> dict:
     if not execute:
         return {**{k: v for k, v in plan.items() if k != "prompt"},
@@ -557,6 +586,9 @@ def execute(plan: dict, *, execute: bool = False) -> dict:
             or meta.get("approved_scope") != scope or plan.get("scope") != scope):
         raise DelegateError("запуск требует согласованной карточки в QUEUED или RUNNING")
     _revalidate_checkpoint(plan, meta, body)
+    claim_path = _checkpoint_claim_path(plan)
+    if claim_path is not None and claim_path.exists():
+        raise DelegateError("checkpoint already claimed; reconcile previous run and commit a fresh checkpoint")
     import dispatch
     if dispatch.scope_conflict(body, plan.get("type")):
         raise DelegateError("Запуск запрещён: запрет правок расходится с типом задачи или критериями.")
@@ -853,6 +885,9 @@ def _execute(plan: dict) -> dict:
                         # hub.task_write_lock CLI timeout is SystemExit, before Popen.
                         raise DelegateError("checkpoint launch lock unavailable") from error
                     _revalidate_checkpoint(plan)
+                    # Guard duplicate continuation launches even across provider routes.
+                    # This durable claim is written while the card lock is held.
+                    _claim_checkpoint(plan, run_id)
                 launch_attempted = True
                 child = subprocess.Popen(plan["command"], cwd=plan["cwd"], text=True,
                                          encoding="utf-8", errors="replace", stdin=stdin,

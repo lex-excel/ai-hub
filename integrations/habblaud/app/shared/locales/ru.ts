@@ -24,7 +24,7 @@ export const RU_TRANSLATIONS: Readonly<Record<string, string>> = {
   "subagentes": "подагентов",
   "Eventos recentes": "Последние события",
   "🏗️ Nova sala: {0}": "🏗️ Новая комната: {0}",
-  "👋 {0} chegou em {1}{2}": "👋 {0} входит в комнату {1}{2}",
+  "👋 {0} chegou em {1}{2}": "👋 {0}: вход в кабинет «{1}»{2}",
   "Atividade recente": "Недавняя активность",
   "histórico": "история",
   "Detalhes": "Подробнее",

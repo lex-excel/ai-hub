@@ -117,11 +117,11 @@ function render(node, key) {
 const flush = () => new Promise(resolve => setTimeout(resolve, 30))
 
 async function main() {
-  const source = fs.readFileSync(clientPath, 'utf8').replace(/^import .*$/gm, '').replace(/^export .*$/gm, '')
+  const source = fs.readFileSync(clientPath, 'utf8').replace(/^import .*$/gm, '').replace(/^\s*export\s*\{[^}]+\};?\s*$/gm, '').replace(/^([ \t]*)export\s+(?=(?:function|const|let|class)\b)/gm, '$1')
   const coordinationSource = fs.readFileSync(path.join(path.dirname(clientPath), 'coordination.js'), 'utf8').replace(/^import .*$/gm, '').replace(/^export /gm, '')
-  const {partitionPlanCards} = vm.runInNewContext(coordinationSource + '\n;({partitionPlanCards})', {React: {...React,memo: fn => fn}})
+  const workflow = vm.runInNewContext(coordinationSource + '\n;({partitionPlanCards,taskWorkflowState,planWorkflowState,workflowColor,workflowLabel,workflowCardLabel,WORKFLOW_PALETTE,workflowBucket})', {React: {...React,memo: fn => fn}})
   const Balances = vm.runInNewContext(source + '\nBalancesPanel', {
-    React, Coordination: () => null, RoleStrip: () => null, partitionPlanCards, window: {}, console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+    React, Coordination: () => null, RoleStrip: () => null, ...workflow, window: {}, console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     document: { hidden: true, addEventListener() {}, removeEventListener() {} }, navigator: { clipboard: { writeText: async value => { clipboard = value } } }, Intl, Date, Math, JSON,
     TextDecoder, TextEncoder, location: { href: 'http://127.0.0.1/', origin: 'http://127.0.0.1' },
     localStorage: { getItem: () => null, setItem() {} }, URL, Blob,
@@ -149,7 +149,7 @@ async function main() {
   }
   await paint()
   const topTabs = tabsByGroup.get('Разделы рабочей панели')
-  const tabLabels = ['Ядро', 'Пульт', 'Проекты', 'Возможности', 'Агенты', 'Правила', 'Расходы']
+  const tabLabels = ['Ядро', 'Пульт', 'Проекты', 'Возможности', 'Правила']
   if ([...topTabs.keys()].join('|') !== tabLabels.join('|')) problems.push('изменился состав вкладок')
   if (topTabs.get('Ядро')?.['aria-selected'] !== 'true') problems.push('Ядро не выбрана по умолчанию')
   topTabs.get('Пульт').onClick()
@@ -167,7 +167,7 @@ async function main() {
       await paint()
     }
     if (!text.includes('Доклад')) problems.push('потеряна карточка')
-    await change('Возможности проекта', 'video')
+    await change('Навыки, связанные с проектом', 'video')
     if (text.includes('Доклад')) problems.push('не сработал фильтр проекта')
     await change('Что хотите сделать?', 'несуществующее')
     if (text.includes('Коллаж')) problems.push('не сработал поиск')
@@ -185,18 +185,18 @@ async function main() {
     const groupName = 'Что показать в задачах'
     const getTabs = () => tabsByGroup.get(groupName) || new Map()
     const hasOwner = expected.shift() === 'owner'
-    const labels = ['Ждут вас', 'В работе', 'В ожидании', 'Отложенные', 'Все']
+    const labels = ['Ждут меня', 'В работе', 'В ожидании', 'Отложенные', 'Все']
     const check = (condition, message) => { if (!condition) problems.push(message) }
     const active = () => [...getTabs()].find(([, p]) => p['aria-selected'] === 'true')?.[0]
     check([...getTabs().keys()].join('|') === labels.join('|'), 'Неверный порядок вкладок задач')
     check(active() === (hasOwner ? labels[0] : labels[1]), 'Неверная вкладка задач по умолчанию')
     const waiting = getTabs().get(labels[0])
-    check(waiting && !waiting.disabled && waiting['aria-disabled'] !== 'true', 'Вкладка Ждут вас должна быть доступна')
+    check(waiting && !waiting.disabled && waiting['aria-disabled'] !== 'true', 'Вкладка Ждут меня должна быть доступна')
     if (waiting) {
       waiting.onClick()
       await paint()
-      check(active() === labels[0], 'Клик не открыл Ждут вас')
-      check(text.includes(hasOwner ? 'Задача на приёмке' : 'Задач, ждущих вашего решения, нет'), 'Не показано нужное содержимое Ждут вас')
+      check(active() === labels[0], 'Клик не открыл Ждут меня')
+      check(text.includes(hasOwner ? 'Задача на приёмке' : 'Задач, ждущих вашего решения, нет'), 'Не показано нужное содержимое Ждут меня')
       if (!hasOwner) check(!text.some(part => part.includes('решение за вами:')), 'При нуле видна подсказка о требуемом решении')
       getTabs().get(labels[0])?.onKeyDown({ key: 'ArrowRight', preventDefault() {}, currentTarget: {} })
       await paint()
@@ -233,7 +233,7 @@ async function main() {
       await paint()
       if (tabsByGroup.get(groupName)?.get(label)?.['aria-selected'] !== 'true') problems.push('не выбрана вкладка ' + label)
     }
-    expectTabs(plan, ['Ждут вас', 'В работе', 'В ожидании', 'Отложенные', 'Все'])
+    expectTabs(plan, ['Ждут меня', 'В работе', 'В ожидании', 'Отложенные', 'Все'])
     expectTabs(economy, ['Бюджет', 'Остатки API', 'Платежи'])
     if (tabsByGroup.has(subscriptions)) problems.push('В лимитах осталась вкладка очереди')
     assertText('Очередь', false)
@@ -244,6 +244,8 @@ async function main() {
     assertText('План решения', false)
     assertText('План отложен', false)
     await select(plan, 'В ожидании', 'ArrowRight')
+    assertText('План ждёт события')
+    assertText('План стенда', false)
     await select(plan, 'Отложенные', 'ArrowRight')
     assertText('План отложен')
     assertText('План на паузе из полного списка')
@@ -285,6 +287,7 @@ async function main() {
   if (expected[0] === '--receipt') {
     expected.shift()
     const id = expected.shift()
+    if(!buttons.get('Детали задачи ' + id)){tabsByGroup.get('Что показать в задачах')?.get('В ожидании')?.onClick();await paint()}
     const button = buttons.get('Детали задачи ' + id)
     if (!button) problems.push('нет деталей ' + id)
     else { button.onClick({ stopPropagation() {} }); await paint() }

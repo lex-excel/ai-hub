@@ -62,7 +62,7 @@ def observation_revision(root, kind):
     storage=root/'storage'
     anchor=_signature(root,True)
     storage_sig=_signature(storage,True,optional=True)
-    parent=storage/('role-signals' if kind=='roles' else 'coordination-events')
+    parent=storage/('role-signals' if kind.startswith('roles') else 'coordination-events')
     before=_signature(parent,True,optional=True) if storage_sig is not None else None
     entries=[]
     if before is not None:
@@ -74,13 +74,14 @@ def observation_revision(root, kind):
                 # remain in the full reader; fallback also revalidates them.
                 # Windows DirEntry.stat omits device/inode/link count; use
                 # lstat for the actual identity and never follow a link.
+                if kind=='roles_without_dot' and entry.name.casefold().startswith('dot-work'):continue
                 i=os.lstat(entry.path)
                 entries.append((entry.name,i.st_mtime_ns,i.st_size,i.st_mode,i.st_dev,i.st_ino,i.st_nlink,
                                 getattr(i,'st_file_attributes',0)))
         if before!=_signature(parent,True) or storage_sig[:2]!=_signature(storage,True)[:2]:
             raise OSError('revision changed during enumeration')
     other=[]
-    if kind=='roles':
+    if kind.startswith('roles'):
         for rel,is_dir in [('agents',True),('agents/office.json',False),
                            ('tasks',True),('plans',True),('storage/tasks.json',False),
                            ('config',True),('config/backup.json',False),
@@ -137,6 +138,25 @@ class ObservationCache:
             return value
         finally:self.lock.release()
 
+class DotObservationBusy(Exception):
+    """Coalescing deadline, not a verdict about the underlying observation."""
+
+class DotObservationCache:
+    """Short coalescing window across browser views, no stale-on-error fallback."""
+    def __init__(self,read,monotonic=time.monotonic,lock_timeout=5.5,ttl=2.0):
+        self.read=read; self.monotonic=monotonic; self.lock=threading.Lock();self.value=None;self.expires=0
+        self.lock_timeout=lock_timeout;self.ttl=ttl
+    def get(self):
+        if not self.lock.acquire(timeout=self.lock_timeout):raise DotObservationBusy()
+        try:
+            if self.value is not None and self.monotonic()<self.expires:return self.value
+            self.value=None;self.expires=0
+            try:value=self.read()
+            except (OSError,ValueError,TypeError,KeyError,UnicodeError,RecursionError):return None
+            if value.get('dot_status')=='ok':self.value=value;self.expires=self.monotonic()+self.ttl
+            return value
+        finally:self.lock.release()
+
 class PanelServer(ThreadingHTTPServer):
     daemon_threads=True
     def server_bind(self):
@@ -150,9 +170,11 @@ class PanelServer(ThreadingHTTPServer):
         self.root=Path(root).resolve(strict=True)
         self.public=Path(public or (BASE/'public')).resolve(strict=True)
         self.rules=frozenset(rules if rules is not None else json.loads((BASE/'rules-allowlist.json').read_text(encoding='utf-8')))
-        from role_signal import snapshot
+        from role_signal import snapshot,dot_snapshot
+        self.dot_cache=DotObservationCache(lambda:dot_snapshot(self.root))
         self.roles_cache=ObservationCache(lambda:observation_revision(self.root,'roles'),lambda:snapshot(self.root),
                                           lambda v:isinstance(v,list),role_deadline,lock_timeout=6.0)
+        self.roles_without_dot_cache=ObservationCache(lambda:observation_revision(self.root,'roles_without_dot'),lambda:snapshot(self.root,include_dot=False),lambda v:isinstance(v,list),role_deadline,lock_timeout=6.0)
         self.coordination_cache=ObservationCache(lambda:observation_revision(self.root,'coordination'),
                                                 lambda:read_coordination(self.root),
                                                 lambda v:isinstance(v,dict) and v.get('status')=='ok')
@@ -202,8 +224,16 @@ class Handler(BaseHTTPRequestHandler):
         if url.path=='/api/health':
             ready=all((self.server.root/p).is_file() for p in ('storage/tasks.json','storage/balances.json'))
             return self._json(200,{'service':'aihub-web-panel','ready':ready,'version':'0.1.0'})
-        if url.path=='/api/roles' and not url.query:
-            roles=self.server.roles_cache.get()
+        if url.path=='/api/dot' and not url.query:
+            try:dot=self.server.dot_cache.get()
+            except DotObservationBusy:
+                # Concurrent polling is a temporary transport failure. Do not
+                # falsely invalidate a previously validated local attestation.
+                return self._json(503,{'error':'Dot observation busy'})
+            # An explicit read failure is source-unavailable (not a network timeout).
+            return self._json(200,dot if dot is not None else {'role':'dot-work','source':'coordinator-report','name':'Dot','dot_status':'unavailable','dot_attempts':[],'dot_workflow_v1':True})
+        if url.path=='/api/roles' and url.query in ('','without_dot=1'):
+            roles=(self.server.roles_without_dot_cache if url.query else self.server.roles_cache).get()
             return self._json(200 if roles is not None else 503,roles or [])
         if url.path=='/api/coordination' and not url.query:
             snapshot=self.server.coordination_cache.get()
@@ -225,7 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,UnicodeError):return self._json(400,{'error':'Invalid or incomplete data'})
             except OSError:return self._json(503,{'error':'Source unavailable'})
         entry=STATIC.get(url.path)
-        if entry is None or url.query:return self._json(404,{'error':'Not found'})
+        display_entry=url.path in ('/','/index.html') and url.query=='display=1'
+        if entry is None or (url.query and not display_entry):return self._json(404,{'error':'Not found'})
         try:data=(self.server.public/entry[0]).read_bytes()
         except OSError:return self._json(503,{'error':'Build unavailable'})
         return self._send(200,data,entry[1])

@@ -10,6 +10,10 @@ import { migrateLegacyKeys, safeLocalStorage } from './ui/prefs';
 import { getLocale, tr } from '../../shared/i18n';
 
 export function start(): void {
+  if (new URLSearchParams(location.search).get('display') === '1') {
+    void import('./display').then(m => m.startDisplay());
+    return;
+  }
   // Antes de tudo: o mundo (carteiras) e a UI (preferências) leem o localStorage ao serem criados.
   migrateLegacyKeys(safeLocalStorage());
 

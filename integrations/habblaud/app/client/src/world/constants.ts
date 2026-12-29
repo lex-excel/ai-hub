@@ -26,6 +26,8 @@ export const EXT_WEST = 20;
 export const EXT_EAST = 20;
 export const EXT_NORTH = 16;
 export const EXT_SOUTH = 24;
+/** Near-building scenic grounds, in tiles. Far forest remains decoration. */
+export const DEFERRED_GROUNDS = { west: 10, east: 1, north: 2, south: 1 } as const;
 
 /** Velocidades em px de mundo por segundo. */
 export const WALK_SPEED = 3.2 * TILE;

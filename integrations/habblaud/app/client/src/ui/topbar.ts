@@ -7,12 +7,13 @@ import { showsTimeline } from './features';
 import { formatDuration, formatInt } from './format';
 import { ICONS } from './icons';
 import { BRAND_MARK_ICON } from './brand-art';
-import { computeCounters, shellLine, shellWaitIn, shellWaitingAgents, waitingAgents, type Counters } from './model';
+import { computeHeaderTelemetry, computeHubHeaderCounts, headerTelemetryAgents, shellLine, shellWaitIn, shellWaitingAgents, waitingAgents, type Counters, type HubHeaderState } from './model';
 import { TIMELAPSE_ICONS } from './timelapse';
 import { focusPermission, nextPermissionAgent } from './permission';
 import { UsageCards } from './usage';
 import { VersionChip } from './version';
 import { wordmark } from './widgets';
+import { HUB_WORKFLOW_STYLE } from '../world/sim/behavior';
 import { displayedSnapshot } from '../world/sim/visible';
 import { tr } from '../../../shared/i18n';
 
@@ -23,12 +24,9 @@ interface CounterRefs {
 }
 
 /** Contadores fixos (o de shells é à parte: só aparece quando há shells rodando). */
-const COUNTERS: { key: Exclude<keyof Counters, 'shells'>; singular: string; plural: string; hint: string }[] = [
-  { key: 'rooms', singular: tr('sala'), plural: tr('salas'), hint: tr('Salas abertas (uma por projeto)') },
-  { key: 'agents', singular: tr('agente'), plural: tr('agentes'), hint: tr('Agentes no escritório (principais e subagentes)') },
-  { key: 'working', singular: tr('trabalhando'), plural: tr('trabalhando'), hint: tr('Agentes processando um pedido agora') },
-  { key: 'subagents', singular: tr('subagente'), plural: tr('subagentes'), hint: tr('Subagentes em atividade') },
-  { key: 'waiting', singular: tr('precisa de você'), plural: tr('precisam de você'), hint: tr('Agentes esperando sua resposta no terminal') },
+const COUNTERS: { key: 'working' | 'waiting'; singular: string; plural: string; hint: string }[] = [
+  { key: 'working', singular: 'ИИ работают', plural: 'ИИ работают', hint: 'Реальные агенты с активным выполнением, без персонажей задач и ожидающих shell' },
+  { key: 'waiting', singular: 'Нужен ответ', plural: 'Нужен ответ', hint: tr('Agentes esperando sua resposta no terminal') },
 ];
 const WAITING_HINT = COUNTERS.find((c) => c.key === 'waiting')!.hint;
 
@@ -40,6 +38,8 @@ export class TopBar implements UiComponent {
   /** Linha de baixo da marca (conexão, versão, selos): o chip do Habblaud World entra aqui (ui/index.ts). */
   private status: HTMLElement;
   private counters = new Map<keyof Counters, CounterRefs>();
+  private telemetryWrap: HTMLElement;
+  private workflowCounters = new Map<HubHeaderState, CounterRefs>();
   private shellsBtn: HTMLButtonElement;
   /** Próximo agente do botão de shells (cliques seguidos passam por todos, do que espera há mais tempo). */
   private shellCursor = 0;
@@ -69,7 +69,16 @@ export class TopBar implements UiComponent {
     this.pill = h('span', { class: 'ui-pill', role: 'status', attrs: { 'aria-live': 'polite' } }, h('span', { class: 'ui-pill__dot' }), this.pillText);
     this.demoBadge = h('span', { class: 'ui-demo-badge', text: tr('Demonstração'), title: tr('Agentes de demonstração ligados (desligue em Configurações)'), hidden: true });
 
-    const counterWrap = h('div', { class: 'ui-counters', role: 'group', attrs: { 'aria-label': tr('Resumo do escritório') } });
+    const workflowWrap=h('div',{class:'ui-workflow-counters',role:'group',attrs:{'aria-label':'Статусы задач AI-Hub'}});
+    for(const key of ['owner','running','waiting','deferred'] as const){
+      const style=HUB_WORKFLOW_STYLE[key];
+      const value=h('span',{class:'ui-workflow__value',text:'0'}),label=h('span',{class:'ui-workflow__label',text:style.label});
+      const el=h('div',{class:'ui-workflow__item',attrs:{'data-workflow':key,'aria-label':style.label+': 0'}},value,label);
+      el.style.setProperty('--workflow-tone',style.color);
+      workflowWrap.append(el);this.workflowCounters.set(key,{el,value,label});
+    }
+    const counterWrap = h('div', { class: 'ui-counters', role: 'group', attrs: { 'aria-label': 'Реальная активность ИИ' }, hidden: true });
+    this.telemetryWrap=counterWrap;
     for (const c of COUNTERS) {
       const value = h('span', { class: 'ui-counter__value', text: '0' });
       const label = h('span', { class: 'ui-counter__label', text: c.plural });
@@ -80,7 +89,7 @@ export class TopBar implements UiComponent {
         icon.innerHTML = ICONS.hand;
         el = h('button', { class: 'ui-counter ui-counter--waiting', type: 'button', title: tr('{0}. Clique para ir até o primeiro.', [c.hint]), on: { click: () => this.focusFirstWaiting() } }, icon, value, label);
       } else {
-        el = h('div', { class: `ui-counter ui-counter--${c.key}`, title: c.hint }, value, label);
+        el = h('div', { class: `ui-counter ui-counter--${c.key}`, title: c.hint, hidden: true }, label, value);
       }
       this.counters.set(c.key, { el, value, label });
       counterWrap.append(el);
@@ -154,6 +163,7 @@ export class TopBar implements UiComponent {
           h('div', { class: 'ui-brand__text' }, wordmark(), this.status),
         ),
       ),
+      workflowWrap,
       counterWrap,
       this.usage.el,
       h('div', { class: 'ui-topbar__right' }, viewGroup, panelGroup),
@@ -199,21 +209,27 @@ export class TopBar implements UiComponent {
 
     // Contadores.
     const now = this.ctx.now();
-    const c = computeCounters(snap, now);
+    const counts=computeHubHeaderCounts(store.snapshot?.agents??[]);
+    for(const [key,refs] of this.workflowCounters){
+      const n=formatInt(counts[key]);setText(refs.value,n);setAttr(refs.el,'aria-label',HUB_WORKFLOW_STYLE[key].label+': '+n);
+    }
+    const c = computeHeaderTelemetry(snap, now);
     for (const def of COUNTERS) {
       const refs = this.counters.get(def.key)!;
       const n = c[def.key];
       setText(refs.value, formatInt(n));
       setText(refs.label, n === 1 ? def.singular : def.plural);
-      setAttr(refs.el, 'aria-label', `${formatInt(n)} ${n === 1 ? def.singular : def.plural}`);
+      setAttr(refs.el, 'aria-label', `${n === 1 ? def.singular : def.plural}: ${formatInt(n)}`);
+      setHidden(refs.el,n===0);
     }
     const waiting = this.counters.get('waiting')!.el as HTMLButtonElement;
     waiting.classList.toggle('is-active', c.waiting > 0);
     waiting.disabled = c.waiting === 0;
     setTitle(waiting, WAITING_HINT + '. Ответьте в исходном приложении.');
     this.renderShells(c.shells, now);
+    setHidden(this.telemetryWrap,c.working===0&&c.waiting===0&&c.shells===0);
 
-    this.usage.render();
+    this.usage.render([c.working,c.waiting,c.shells].join(':'));
     this.version.render();
 
     this.sidebarBtn.setAttribute('aria-pressed', String(this.ctx.isPanelOpen('sidebar')));
@@ -231,7 +247,7 @@ export class TopBar implements UiComponent {
       this.shellCursor = 0;
       return;
     }
-    const all = this.ctx.store.snapshot?.agents ?? [];
+    const all = headerTelemetryAgents(this.ctx.store.snapshot?.agents ?? []);
     const agents = shellWaitingAgents(all, now);
     setText(refs.value, formatInt(n));
     setText(refs.label, n === 1 ? 'shell' : 'shells');
@@ -247,7 +263,7 @@ export class TopBar implements UiComponent {
   }
 
   private focusNextShell(): void {
-    const agents = shellWaitingAgents(this.ctx.store.snapshot?.agents ?? [], this.ctx.now());
+    const agents = shellWaitingAgents(headerTelemetryAgents(this.ctx.store.snapshot?.agents ?? []), this.ctx.now());
     if (!agents.length) return;
     // Se o atual já está selecionado, passa para o próximo da fila.
     const sel = this.ctx.selection();
@@ -259,7 +275,7 @@ export class TopBar implements UiComponent {
 
   private focusFirstWaiting(): void {
     // Quem tem pedido para responder pelo escritório vem antes (cliques seguidos passam por todos).
-    const agents = this.ctx.store.snapshot?.agents ?? [];
+    const agents = headerTelemetryAgents(this.ctx.store.snapshot?.agents ?? []);
     const sel = this.ctx.selection();
     const next = nextPermissionAgent(agents, sel?.type === 'agent' ? sel.id : undefined);
     if (next) return focusPermission(this.ctx, next.id);

@@ -25,7 +25,7 @@ class PanelRenderTests(unittest.TestCase):
         self.fixture.mkdir()
         rows = [{"id": "T-0420", "title": "Проверка очереди", "status": "RUNNING", "project": "demo"}]
         data = {"tasks": {"items": rows}, "open_tasks": {"items": rows},
-                "plans": {"items": [{"id": "P-0070", "title": "План стенда", "status": "ACTIVE"}]}}
+                "plans": {"items": [{"id": "P-0070", "title": "План стенда", "status": "ACTIVE", "tasks": ["T-0420"]}]}}
         (self.fixture / "tasks.json").write_text(json.dumps(data), encoding="utf-8")
         (self.fixture / "balances.json").write_text('{"sources":[{"source":"zcode-plan","status":"ok","windows":[],"plan_active":[{"plan":"Контроль старых данных","model":"glm","total_units":100,"remaining_units":100}]}]}', encoding="utf-8")
 
@@ -113,9 +113,10 @@ class PanelRenderTests(unittest.TestCase):
         paused = {"id": "P-0072", "title": "План отложен", "status": "PAUSED"}
         archived = {"id": "P-0073", "title": "План из архива", "status": "DONE"}
         plans["items"].insert(0, owner)
+        plans["items"].append({"id": "P-0075", "title": "План ждёт события", "status": "ACTIVE", "tasks": []})
         plans["paused"] = {"items": [paused], "total": 1}
         extra = {"id": "P-0074", "title": "План на паузе из полного списка", "status": "PAUSED"}
-        plans["recent"] = {"items": [*plans["items"], paused, archived, extra], "total": 5}
+        plans["recent"] = {"items": [*plans["items"], paused, archived, extra], "total": 6}
         tasks_path.write_text(json.dumps(data), encoding="utf-8")
         economy = {"renewals": [
             {"name": "Codex тестовая подписка", "renewal": "cancelled", "paid_until": "2026-12-15"},
@@ -174,11 +175,13 @@ class PanelRenderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="panel-render-") as tmp:
             client = Path(tmp) / "client.js"
             client.write_text(broken, encoding="utf-8")
+            shutil.copy2(HUB / "integrations/web-panel/coordination.js", Path(tmp) / "coordination.js")
             result = subprocess.run(
                 ["node", str(HUB / "tests" / "panel_render.js"), str(client), str(self.fixture), "Проверка очереди", "План стенда"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
             )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no_such_variable", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
