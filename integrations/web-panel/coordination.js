@@ -2,7 +2,8 @@ import {roleState} from './role-state'
 import * as React from 'react'
 
 const h = React.createElement
-const TTL = 90_000
+export const TASK_SNAPSHOT_TTL = 90_000
+const TTL = TASK_SNAPSHOT_TTL
 const FUTURE = 5_000
 const WORKFLOW = new Set(['RUNNING', 'QUEUED', 'WAITING_APPROVAL', 'REVIEW', 'BLOCKED', 'PLANNING'])
 const EXECUTING = new Set(['start', 'heartbeat'])
@@ -21,7 +22,7 @@ const BRANCH_LABEL = {
   ...DIRECT_LABEL,
   active: 'Процесс запущен', stale: 'Статус неизвестен', returned: 'Квитанция сохранена',
   error: 'Ошибка выполнения', blocked: 'Запуск заблокирован', launch_error: 'Ошибка запуска',
-  unobserved: 'Исполнитель не наблюдается', unknown: 'Источник событий недоступен',
+  unobserved: 'Исполнитель не наблюдается',
 }
 const WORKFLOW_LABEL = {
   RUNNING: 'В работе', QUEUED: 'В очереди', WAITING_APPROVAL: 'Ждёт решения', REVIEW: 'На проверке',
@@ -32,6 +33,16 @@ const items = value => Array.isArray(value) ? value : []
 const fresh = (stamp, now) => {
   const age = now - Date.parse(stamp)
   return age >= -FUTURE && age <= TTL
+}
+// Independent task snapshot transport status: no balance fallback may prove live work.
+export function validTaskSnapshot(snapshot){
+  return !!snapshot&&typeof snapshot.generated_at==='string'&&Number.isFinite(Date.parse(snapshot.generated_at))&&Array.isArray(snapshot.tasks?.items)&&Array.isArray(snapshot.open_tasks?.items)&&Array.isArray(snapshot.plans?.items)
+}
+export function taskSnapshotFresh(snapshot,now=Date.now()){
+  return snapshot?.task_read_failed!==true&&fresh(snapshot?.generated_at,now)
+}
+export function lastKnownTaskSnapshot(snapshot,readStatus){
+  return readStatus==='ok'?snapshot:{...(snapshot||{}),task_read_failed:true}
 }
 const clock = stamp => new Date(stamp).toLocaleString('ru-RU', {
   day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
@@ -75,7 +86,7 @@ export function partitionPlanCards(snapshot) {
 }
 
 export function buildCoordination(snapshot, observation, now = Date.now()) {
-  const tasksFresh = fresh(snapshot?.generated_at, now)
+  const tasksFresh = taskSnapshotFresh(snapshot,now)
   const sourceFresh = observation?.status === 'ok' && fresh(observation.generated_at, now)
   const byTask = new Map()
   const relations = new Map()
@@ -101,6 +112,7 @@ export function buildCoordination(snapshot, observation, now = Date.now()) {
     const recent = fresh(event.observed_at, now)
     const direct = event.source === 'direct'
     if (direct !== Object.hasOwn(DIRECT_LABEL, event.kind)) continue
+    if(direct&&deepSeekWorker(event.worker)&&items(observation?.runs).some(x=>x.latest?.task_id===event.task_id&&x.latest.run_id!==event.run_id&&Date.parse(x.latest.observed_at)>=Date.parse(event.observed_at)))continue
     const executing = EXECUTING.has(event.kind) || (direct && !['completed', 'failed'].includes(event.kind))
     if (!recent && (!executing || !WORKFLOW.has(task?.status))) continue
     const status = direct ? (executing && !(sourceFresh && recent) ? 'stale' : event.kind)
@@ -142,14 +154,16 @@ const points = Array.from({length: 100}, (_, i) => {
 const edges = points.flatMap(([x, y], i) => points.slice(i + 1).flatMap(([a, b], j) =>
   Math.hypot(x - a, y - b) < (i < 22 && j + i < 33 ? 44 : 20)
     ? ['M' + x.toFixed(1) + ' ' + y.toFixed(1) + 'L' + a.toFixed(1) + ' ' + b.toFixed(1)] : []))
-export const Core = React.memo(function Core({large,roleNodesJson='[]',dotJson='null',dotState='unknown',dotEpoch=null,dotProofJson='null',dotUnconfirmedAt=null,dotUnconfirmedTasks=0,openCard,energized=false,display=false}) {
+export const Core = React.memo(function Core({large,roleNodesJson='[]',dotJson='null',dotState='unknown',dotEpoch=null,dotProofJson='null',dotUnconfirmedAt=null,dotUnconfirmedTasks=0,deepSeekJson='[]',openCard,energized=false,display=false}) {
   const dot=JSON.parse(dotJson)
+  const directSeek=JSON.parse(deepSeekJson)
   const dotSlot=React.useRef(null)
   const unconfirmed=!dot&&Number.isFinite(dotUnconfirmedAt)
-  const dotIndependent=!!dot&&dot.links?.length>0&&dot.links.every(x=>!x.taskId&&!x.planId)
-  useDotPresence(dotSlot,!!dot,dotState,dotEpoch,dot?.members||null,JSON.parse(dotProofJson),dotIndependent)
-  return h('div', {className: 'ahpc-core' + (large ? ' ahpc-core-large' : '')+(dot?' ahpc-core-dot':'')+(energized||(dot&&!dotIndependent)?' ahpc-core-energized':'')},
+  // A real standalone orchestrator also connects to the core.
+  useDotPresence(dotSlot,!!dot,dotState,dotEpoch,dot?.members||null,JSON.parse(dotProofJson),false)
+  return h('div', {className: 'ahpc-core' + (large ? ' ahpc-core-large' : '')+(dot?' ahpc-core-dot':'')+(directSeek.length?' ahpc-core-whale':'')+(directSeek.length&&(dot||unconfirmed)?' whale-with-dot':'')+(energized||dot||directSeek.length?' ahpc-core-energized':'')},
     h('div',{className:'coreDotSlot',ref:dotSlot,key:'dot-slot','data-live':dot?'yes':'no','data-unconfirmed':unconfirmed?'yes':undefined,'data-dot-epoch':dot?dotEpoch:undefined},dot&&h(DotCoordinatorNode,{...dot,openCard,display,key:'dot'}),unconfirmed&&h('div',{className:'dotUnconfirmed','data-last-dot-tasks':dotUnconfirmedTasks||undefined,'data-last-dot-status':'running',title:display?undefined:(dotUnconfirmedTasks?'Карточка в работе, последнее подтверждение: ':'Последнее подтверждение: ')+clock(dotUnconfirmedAt)},h('span',{className:'dotUnconfirmedArt','aria-hidden':true},h(DotNeuralArt)),h('strong',null,'Dot'),h('span',null,'Последний статус: в работе'),h('span',null,'Свежесть сигнала неизвестна · '+clock(dotUnconfirmedAt)))),
+    directSeek.length>0&&h(DeepSeekDock,{rows:directSeek,openCard,display,key:'deepseek-direct'}),
     h('svg', {key:'plasma',viewBox: '0 0 300 268', 'aria-hidden': 'true', focusable: 'false'},
       h('ellipse', {className: 'ahpc-orbit', cx: 150, cy: 134, rx: 144, ry: 103, transform: 'rotate(-15 150 134)'}),
       h('ellipse', {className: 'ahpc-orbit', cx: 150, cy: 134, rx: 139, ry: 111, transform: 'rotate(25 150 134)'}),
@@ -165,6 +179,41 @@ export const Core = React.memo(function Core({large,roleNodesJson='[]',dotJson='
 })
 
 const LIVE_AGENT_STATES = new Set(['active','running','checking'])
+const deepSeekWorker=value=>['deepseek','deepseek-harness'].includes(String(value||'').toLowerCase())
+const SESSION_RUN=/^session_[0-9a-f]{64}$/
+function sessionDeepSeekRows(observation){
+  const now=Date.parse(observation?.generated_at)
+  const runs=items(observation?.runs).filter(r=>{
+    const e=r?.latest
+    return e?.source==='direct-session'&&deepSeekWorker(e.worker)&&SESSION_RUN.test(e.run_id)&&Number.isFinite(Date.parse(e.observed_at))
+  }).sort((a,b)=>Date.parse(b.latest.observed_at)-Date.parse(a.latest.observed_at))
+  const run=runs[0],e=run?.latest
+  if(!e||e.evidence!=='read'||!['running','checking'].includes(e.kind))return []
+  const age=now-Date.parse(e.observed_at)
+  return [{task:{id:'direct-chat',title:'Работа в чате'},event:e,stale:!(age>=-FUTURE&&age<=TTL),session:true}]
+}
+export function directDeepSeekRows(working,graph,complete,observation){
+  if(!graph.sourceFresh||observation?.truncated)return []
+  const sessions=sessionDeepSeekRows(observation)
+  if(!complete||!graph.tasksFresh)return sessions
+  const rows=new Map()
+  for(const b of working)for(const r of [...(b.agentRuns||[]),...(b.faded||[])]){
+    const e=r.event
+    if(e?.source!=='direct'||!deepSeekWorker(e.worker)||e.evidence!=='read'||!['running','checking'].includes(e.kind))continue
+    if(b.task?.status!=='RUNNING'||eventWait(b.task))continue
+    if((observation?.runs||[]).some(x=>x.latest?.task_id===b.taskId&&x.latest.run_id!==e.run_id&&Date.parse(x.latest.observed_at)>=Date.parse(e.observed_at)))continue
+    const old=rows.get(b.taskId)
+    if(!old||Date.parse(e.observed_at)>Date.parse(old.event.observed_at))rows.set(b.taskId,{task:b.task,event:e,stale:r.status==='stale'})
+  }
+  return [...sessions,...[...rows.values()].sort((a,b)=>a.task.id.localeCompare(b.task.id))]
+}
+// A stable primary beam exists even without cards; each additional confirmed card adds one lane.
+export function orchestratorLanes(ids,rootId){
+ const keys=[...new Set(ids.filter(id=>TASK_ID.test(id)))].slice(0,16)
+ return [{id:rootId,taskId:keys[0]||null,root:true},...keys.slice(1).map(taskId=>({id:rootId+':'+taskId,taskId,root:false}))]
+}
+const isDirectWhale=r=>r?.event?.source==='direct'&&deepSeekWorker(r.event.worker)&&r.event.evidence==='read'&&['running','checking'].includes(r.event.kind)
+
 const ownerTask=t=>['REVIEW','WAITING_APPROVAL'].includes(t?.status)
 const eventWait=t=>taskWorkflowState(t)==='event'
 const agentLabel=event=>{
@@ -344,6 +393,15 @@ function neuralReturnFrames(pos,route,target,port=neuralPort(pos,route?.[0])){
  else frames.push({offset:1,transform:transform(valid.at(-1)||{x,y},.04,.04),opacity:0})
  return frames
 }
+// Visual-only wait for a new, proven-linked card while its orchestrator beam is forming.
+export function orchestratorArrivalDelay(root,node,id,now=performance.now()){
+ const dot=node.dataset.dotTask==='yes'||node.dataset.dotPlan==='yes'
+ const whale=root.querySelector('.coreWhaleDock[data-direct-deepseek=yes]')
+ const whaleIds=new Set((whale?.dataset.whaleTaskIds||'').split(',').filter(Boolean))
+ const deep=whaleIds.has(id)||PLAN_ID.test(id)&&[...root.querySelectorAll('.mapNode[data-id]')].some(n=>whaleIds.has(n.dataset.id)&&(n.dataset.plans||'').split(',').includes(id))
+ const remaining=(kind,born)=>{const e=root.querySelector('.threads [data-orchestrator-root='+kind+'][data-enter=yes]');const until=Number(e?.dataset.revealUntil);return Number.isFinite(until)&&until>now?Math.min(1330,Math.ceil(until-now)):born?1330:0}
+ return Math.max(dot?remaining('dot',!!root.querySelector('.coreDotSlot.dotBorn')):0,deep?remaining('deepseek',whale?.dataset.whaleBorn==='yes'):0)
+}
 function useNodeLifecycle(mapRef,ghostRef,logical,knownStates,fresh,stamp,layoutKey) {
   const old=React.useRef(null)
   const positions=React.useRef(new Map())
@@ -366,6 +424,7 @@ function useNodeLifecycle(mapRef,ghostRef,logical,knownStates,fresh,stamp,layout
       if(!latestLogical.current.has(id))continue
       const r=node.getBoundingClientRect()
       if(!r.width||!r.height)continue
+      const stack=node.closest?.('.floorStack');if(stack){const q=stack.getBoundingClientRect();if(r.right<=q.left||r.left>=q.right)continue}
       const br=node.querySelector('.ahpc-branch,.ownerTask,.floorTask')?.getBoundingClientRect?.()||r
       found.set(id,{left:r.left-base.left,top:r.top-base.top,width:r.width,height:r.height,node,
         card:{left:br.left-base.left,top:br.top-base.top,width:br.width,height:br.height},
@@ -402,7 +461,7 @@ function useNodeLifecycle(mapRef,ghostRef,logical,knownStates,fresh,stamp,layout
     ghosts.current.clear()
     paintTokens.current=new WeakMap()
     ghostRef.current?.replaceChildren()
-    for(const el of mapRef.current?.querySelectorAll('.mapArrive,.mapHandoff')||[]){el.classList.remove('mapArrive','mapHandoff');delete el.dataset.birthEdge;for(const prop of ['--birth-ox','--birth-oy','--birth-x','--birth-y'])el.style.removeProperty?.(prop)}
+    for(const el of mapRef.current?.querySelectorAll('.mapArrive,.mapHandoff')||[]){el.classList.remove('mapArrive','mapHandoff');delete el.dataset.birthEdge;for(const prop of ['--birth-ox','--birth-oy','--birth-x','--birth-y','--orchestrator-delay'])el.style.removeProperty?.(prop)}
   }
   React.useLayoutEffect(()=>{
     const root=mapRef.current
@@ -425,22 +484,25 @@ function useNodeLifecycle(mapRef,ghostRef,logical,knownStates,fresh,stamp,layout
       const node=next.get(id)?.node
       if(!node)return
       node.classList.remove('mapArrive','mapHandoff');delete node.dataset.birthEdge
-      for(const prop of ['--birth-ox','--birth-oy','--birth-x','--birth-y'])node.style.removeProperty?.(prop)
+      for(const prop of ['--birth-ox','--birth-oy','--birth-x','--birth-y','--orchestrator-delay'])node.style.removeProperty?.(prop)
       if(cls==='mapArrive'&&logical.get(id)?.zone==='map'){
         const core=root.querySelector('.mapScene .ahpc-core>canvas')||root.querySelector('.mapScene .ahpc-core>svg')||root.querySelector('.mapScene .ahpc-core')
         const b=core?.getBoundingClientRect(),n=node.getBoundingClientRect()
         if(b&&b.width&&b.height){
           const card=node.querySelector('.ahpc-branch,.ownerTask')?.getBoundingClientRect?.()||n
-          const scene=root.querySelector('.mapScene'),narrow=typeof getComputedStyle==='function'&&scene&&getComputedStyle(scene).display==='flex'
+          const scene=root.querySelector('.mapScene'),narrow=typeof getComputedStyle==='function'&&scene&&(scene.dataset.layout==='narrow'||scene.dataset.narrow==='yes')
           const edge=narrow||b.left+b.width/2<=card.left+card.width/2?'left':'right'
           const portX=edge==='left'?card.left:card.right??card.left+card.width,portY=card.top+card.height/2
           node.dataset.birthEdge=edge;node.style.setProperty('--birth-ox',(portX-n.left)+'px');node.style.setProperty('--birth-oy',(portY-n.top)+'px')
           node.style.setProperty('--birth-x',(b.left+b.width/2-portX)+'px');node.style.setProperty('--birth-y',(b.top+b.height*.52-portY)+'px')
         }
       }
+      const delay=cls==='mapArrive'&&logical.get(id)?.zone==='map'?orchestratorArrivalDelay(root,node,id):0
+      if(delay)node.style.setProperty('--orchestrator-delay',delay+'ms')
       node.classList.add(cls)
       const token={};paintTokens.current.set(node,token)
-      later(()=>{if(paintTokens.current.get(node)===token){node.classList.remove(cls);delete node.dataset.birthEdge;for(const prop of ['--birth-ox','--birth-oy','--birth-x','--birth-y'])node.style.removeProperty?.(prop)}},1260)
+      if(delay)later(()=>{if(paintTokens.current.get(node)===token&&node.isConnected)root.dispatchEvent(new CustomEvent('map-geometry-motion',{bubbles:true}))},delay)
+      later(()=>{if(paintTokens.current.get(node)===token){node.classList.remove(cls);delete node.dataset.birthEdge;for(const prop of ['--birth-ox','--birth-oy','--birth-x','--birth-y','--orchestrator-delay'])node.style.removeProperty?.(prop)}},1260+delay)
     }
     if(change&&old.current){
       for(const [id,pos] of next){
@@ -559,8 +621,8 @@ export function pollVisible(read, onValue, onLost, {interval=2500, timeout=4500,
  return()=>{stopped=true;generation++;clear();current?.abort();doc.removeEventListener('visibilitychange',visibility)}
 }
 
-const DISPLAY_ROLES=Object.freeze({'coordinator':'Координатор','conductor':'Координатор','analyst':'Аналитик','developer':'Разработчик','auditor':'Аудитор','backup':'Бэкапы','model-watch':'Мониторинг моделей','technician':'Техник','creative-producer':'Дизайнер','dot-work':'Dot'})
-const DISPLAY_PROVIDER=Object.freeze({dot:'Dot',codex:'Codex',deepseek:'DeepSeek',claude:'Claude',opencode:'OpenCode',zcode:'ZCode',local:'Локально',other:'Исполнитель'})
+const DISPLAY_ROLES=Object.freeze({'coordinator':'Координатор','conductor':'Координатор','analyst':'Аналитик','developer':'Разработчик','auditor':'Аудитор','backup':'Бэкапы','model-watch':'Мониторинг моделей','technician':'Сисадмин','creative-producer':'Дизайнер','dot-work':'Dot'})
+const DISPLAY_PROVIDER=Object.freeze({dot:'Dot',codex:'Codex',deepseek:'DeepSeek','deepseek-harness':'DeepSeek',claude:'Claude',opencode:'OpenCode',zcode:'ZCode',local:'Локально',other:'Исполнитель'})
 const DISPLAY_STATES=new Set([...WORKFLOW,'COMPLETED','FAILED','CANCELLED','DEFERRED','ACTIVE','DRAFT','PAUSED','DONE','REJECTED'])
 const displayValue=(v,allowed)=>allowed.includes(v)?v:undefined
 const displayTime=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))?new Date(v).toISOString():undefined
@@ -576,7 +638,7 @@ export function createDisplayProjection(){
   }
   const task=v=>typeof v==='string'&&TASK_ID.test(v)?v:undefined
   const plan=v=>typeof v==='string'&&PLAN_ID.test(v)?v:undefined
-  const run=v=>alias(runIds,v,/^[A-Za-z0-9_-]{1,120}$/,n=>'run-'+n)
+  const run=v=>typeof v==='string'&&SESSION_RUN.test(v)?alias(runIds,v,SESSION_RUN,n=>'session_'+n.toString(16).padStart(64,'0')):alias(runIds,v,/^[A-Za-z0-9_-]{1,120}$/,n=>'run-'+n)
   const exec=v=>alias(executionIds,v,/^[a-f0-9]{64}$/,n=>n.toString(16).padStart(64,'0'))
   const nullable=(fn,v)=>v===null?null:fn(v)
   const wait=v=>v?.kind==='event'&&typeof v.reason==='string'&&v.reason.trim()?{kind:'event',reason:'Событие'}:undefined
@@ -588,7 +650,7 @@ export function createDisplayProjection(){
   const group=(g,isPlan=false)=>g&&Array.isArray(g.items)?{items:g.items.map(v=>card(v,isPlan)).filter(Boolean),total:displayNum(g.total),...(isPlan?{owner_total:displayNum(g.owner_total)}:{})}:undefined
   const snapshot=v=>({generated_at:displayTime(v?.generated_at),tasks:group(v?.tasks),open_tasks:group(v?.open_tasks),plans:v?.plans?{...group(v.plans,true),recent:group(v.plans.recent,true),paused:group(v.plans.paused,true)}:undefined})
   const evt=v=>v&&({task_id:task(v.task_id),run_id:run(v.run_id),kind:Object.hasOwn(EVENT_LABEL,v.kind)?v.kind:undefined,
-    source:displayValue(v.source,['direct','gateway','worker','runner','local']),observed_at:displayTime(v.observed_at),
+    source:displayValue(v.source,['direct','direct-session','gateway','worker','runner','local','delegate']),observed_at:displayTime(v.observed_at),evidence:displayValue(v.evidence,['admission','read','callback']),
     receipt_written:displayBool(v.receipt_written),ok:displayBool(v.ok),worker:Object.hasOwn(DISPLAY_PROVIDER,String(v.worker||'').toLowerCase())?DISPLAY_PROVIDER[String(v.worker).toLowerCase()]:'Исполнитель'})
   const observation=v=>({status:displayValue(v?.status,['ok','unavailable']),generated_at:displayTime(v?.generated_at),truncated:displayBool(v?.truncated),
     runs:items(v?.runs).map(r=>({latest:evt(r?.latest),events:items(r?.events).map(evt)}))})
@@ -596,8 +658,8 @@ export function createDisplayProjection(){
     phase:displayValue(v?.phase,['start','heartbeat','done','error']),task_id:nullable(task,v?.task_id),plan_id:nullable(plan,v?.plan_id),
     started:displayNum(v?.started),heartbeat:displayNum(v?.heartbeat),execution_id:exec(v?.execution_id),lost:displayBool(v?.lost),
     client:v?.client===null?null:displayValue(v?.client,[...EXEC_CLIENTS]),evidence:displayValue(v?.evidence,['observed-running','callback']),
-    freshness:displayValue(v?.freshness,['fresh','stale','terminal']),reported_active:displayBool(v?.reported_active),workflow:displayValue(v?.workflow,['running','inactive','unknown','standalone'])})
-  const role=v=>({...row(v),...(Object.hasOwn(v||{},'executions_status')?{executions_status:displayValue(v.executions_status,['ok','partial','unavailable'])||'unavailable',executions:Array.isArray(v.executions)?v.executions.map(row):undefined}:{})})
+    source_role:displayValue(v?.source_role,['technician','model-watch','backup']),freshness:displayValue(v?.freshness,['fresh','stale','terminal']),reported_active:displayBool(v?.reported_active),workflow:displayValue(v?.workflow,['running','inactive','unknown','standalone'])})
+  const role=v=>({...row(v),...(Array.isArray(v?.capabilities)?{capabilities:v.capabilities.map(row)}:{}),...(Object.hasOwn(v||{},'executions_status')?{executions_status:displayValue(v.executions_status,['ok','partial','unavailable'])||'unavailable',executions:Array.isArray(v.executions)?v.executions.map(row):undefined}:{})})
   const dot=v=>({...row(v),dot_workflow_v1:displayBool(v?.dot_workflow_v1),dot_status:displayValue(v?.dot_status,['ok','partial','unavailable'])||'unavailable',dot_attempts:items(v?.dot_attempts).map(row),dot_transport_lost:displayBool(v?.dot_transport_lost)})
   return Object.freeze({snapshot,observation,roles:v=>items(v).filter(r=>Object.hasOwn(DISPLAY_ROLES,r?.role)&&r.role!=='dot-work').map(role),dot})
 }
@@ -646,7 +708,7 @@ export function kernelActivity({roles,working,tasksFresh,sourceFresh,roleData,ro
     roleNames.set(name,{fresh:prev.fresh||!r.savedStatus,saved:prev.saved||!!r.savedStatus})
   }
   for(const [name,state] of roleNames)names.add(name+(state.saved?(state.fresh?' (часть статусов сохранена)':' (статус сохранён)'):''))
-  for(const b of working)for(const r of b.agentRuns||[])names.add(agentLabel(r.event))
+  for(const b of working)for(const r of b.agentRuns||[])names.add(deepSeekWorker(r.event?.worker)?"DeepSeek":agentLabel(r.event))
   const partial=roleStatus!=='ok'||!Array.isArray(roleData)||roleData.some(r=>r?.lost||r?.dot_transport_lost||r?.executions_status&&r.executions_status!=='ok'||r?.dot_status&&r.dot_status!=='ok')||nestedRoleExecutions(roleData,now).issues.size>0
   const unavailable=!tasksFresh||!sourceFresh||partial
   const inWork=working.some(b=>b.task?.status==='RUNNING'&&!eventWait(b.task))
@@ -655,7 +717,20 @@ export function kernelActivity({roles,working,tasksFresh,sourceFresh,roleData,ro
   const status=active.length?'Работают: '+active.join(' · ')+(unavailable?' · часть сигналов недоступна':''):
     unavailable?'Сигналы работы недоступны':stale?'Нет свежего сигнала':inWork?'Задачи в работе · исполнитель не подтверждён':'Нет подтверждённой активной работы'
   const recent=partial?[]:recentClientResults(roleData,now)
-  return {status,active,recent}
+  return {status,active,recent,unavailable,stale}
+}
+const SYSADMIN_CAPS=new Set(['technician','model-watch','backup'])
+export function sysadminCapabilityRows(data){
+ const parent=(Array.isArray(data)?data:[]).find(r=>r?.role==='technician'&&Array.isArray(r.capabilities));
+ if(!parent)return [];
+ const caps=parent.capabilities;
+ if(caps.length!==3||new Set(caps.map(r=>r?.source_role)).size!==3||caps.some(r=>!SYSADMIN_CAPS.has(r?.source_role)||r.role!==r.source_role))return [];
+ return caps.filter(r=>r.source_role!=='technician').map(r=>{
+   const source=r.source_role==='backup'?'local-copy':'role-v1';
+   if(r.source!==source&&!['unknown','unavailable'].includes(r.phase))return null;
+   if(r.source!==undefined&&r.source!==source)return null;
+   return {...r,role:'technician',name:'Сисадмин',key:'capability:'+r.source_role,lost:parent.lost===true||r.lost===true};
+ }).filter(Boolean)
 }
 export function nestedRoleExecutions(data,tick){
  const byId=new Map(),conflicts=new Set(),issues=new Set()
@@ -668,6 +743,8 @@ export function nestedRoleExecutions(data,tick){
    }
    for(const e of parent.executions){
      if(!e||e.source!=='coordinator-execution-v1'||e.role!==parent.role||
+        (e.source_role!==undefined&&(parent.role!=='technician'||!['technician','model-watch'].includes(e.source_role)))||
+        (parent.role==='technician'&&Array.isArray(parent.capabilities)&&!['technician','model-watch'].includes(e.source_role))||
         typeof e.execution_id!=='string'||!/^[a-f0-9]{64}$/.test(e.execution_id)||
         !TASK_ID.test(e.task_id)||!(e.plan_id===null||PLAN_ID.test(e.plan_id))||
         !(e.client===null||EXEC_CLIENTS.has(e.client))||
@@ -682,10 +759,10 @@ export function nestedRoleExecutions(data,tick){
      const label=terminal?(e.phase==='done'?'Завершено':'Ошибка'):
        e.freshness==='fresh'&&tick-e.heartbeat<120000?'Работает':'Сигнал устарел'
      // Never display the opaque execution ID; store only as an internal React key.
-     const row={role:parent.role,name:parent.name,source:e.source,task_id:e.task_id,plan_id:e.plan_id,
-       client:e.client,phase:e.phase,started:e.started,heartbeat:e.heartbeat,label,reportedActive:e.reported_active===true,key:'execution:'+e.execution_id}
+     const row={role:parent.role,name:parent.name,source_role:e.source_role,source:e.source,task_id:e.task_id,plan_id:e.plan_id,
+       client:e.client,phase:e.phase,started:e.started,heartbeat:e.heartbeat,label,reportedActive:e.reported_active,key:'execution:'+e.execution_id}
      const previous=byId.get(e.execution_id)
-     if(previous&&['role','task_id','plan_id','client','started'].some(key=>row[key]!==previous[key])){
+     if(previous&&['role','source_role','task_id','plan_id','client','started'].some(key=>row[key]!==previous[key])){
        conflicts.add(e.execution_id);issues.add(parent.role);issues.add(previous.role);continue
      }
      const previousTerminal=previous&&['done','error'].includes(previous.phase)
@@ -694,7 +771,13 @@ export function nestedRoleExecutions(data,tick){
        (terminal||row.label==='Сигнал устарел'))byId.set(e.execution_id,row)
    }
  }
- return {rows:[...byId.entries()].filter(([id,row])=>!conflicts.has(id)&&!issues.has(row.role)).map(([,row])=>row),issues}
+ const checked=[...byId.entries()].filter(([id,row])=>!conflicts.has(id)&&!issues.has(row.role)).map(([,row])=>row)
+ // For each role/card/plan/client the newest attempt wins; explicit false is authoritative even after terminal history expires.
+ const winners=new Map(),key=r=>JSON.stringify([r.source_role??r.role,r.task_id,r.plan_id,r.client]),terminal=r=>['done','error'].includes(r.phase)
+ const compare=(a,b)=>a.started-b.started||a.heartbeat-b.heartbeat||Number(terminal(a))-Number(terminal(b))
+ for(const r of checked){const k=key(r),old=winners.get(k);if(!old||compare(r,old)>0)winners.set(k,r);else if(compare(r,old)===0&&r.key!==old.key)winners.set(k,{...old,ambiguous:true})}
+ return {rows:checked.filter(r=>terminal(r)||r.reportedActive!==false&&winners.get(key(r))===r),issues}
+
 }
 
 export function RoleStrip({tasks,openCard,renderTeam}){
@@ -709,8 +792,8 @@ export function RoleView({working=[],knownTasks=[],plans=[],knownPlans=[],fresh=
  const attempts=dotAttemptRows(data,expiry)
  const savedDots=new Map(reportedDotRows(data,expiry,working,fresh).map(r=>[r.execution_id,r]))
  const separate=nested.rows.concat(attempts.map(r=>({...r,dotWorkflow:r.workflow,dotSourceLost:savedDots.get(r.execution_id)?.transportLost===true,reportedActive:r.reported_active===true,name:'Dot',key:'dot:'+r.execution_id,label:roleState(r,expiry)})))
- const rows=[...(data||[]).filter(r=>!(r.role==='dot-work'&&Object.hasOwn(r,'dot_status'))&&
-   !separate.some(x=>x.role===r.role&&x.task_id===r.task_id&&x.plan_id===r.plan_id))
+ const rows=[...(data||[]).concat(sysadminCapabilityRows(data)).filter(r=>!(r.role==='dot-work'&&Object.hasOwn(r,'dot_status'))&&
+   !separate.some(x=>x.role===r.role&&(x.source_role??x.role)===(r.source_role??r.role)&&x.task_id===r.task_id&&x.plan_id===r.plan_id))
    .map(r=>({...r,key:roleKey(r),label:r.lost&&['start','heartbeat'].includes(r.phase)?'Сигнал устарел':roleState(r,expiry)})),...separate]
  const visible=rows.filter(r=>r.label!=='Нет подтверждения'&&r.label!=='Завершено')
  const ended=rows.filter(r=>r.label==='Завершено')
@@ -725,10 +808,11 @@ export function RoleView({working=[],knownTasks=[],plans=[],knownPlans=[],fresh=
      const exactPlan=!r.task_id||!r.plan_id||branch?.activePlanIds?.includes(r.plan_id)
      const target=exactPlan?known:null
      const saved=(!waiting&&!closed)&&r.reportedActive===true&&(r.role==='dot-work'&&r.dotWorkflow==='running'?(stale||r.dotSourceLost):!!target&&target.status==='RUNNING'&&stale)
-     const state=closed?'stale':waiting||r.dotWorkflow==='inactive'?'wait':r.dotWorkflow==='unknown'||r.role==='dot-work'&&r.reportedActive===false?'stale':live||saved?'active':stale?'stale':'error'
-     const label=!closed&&!waiting&&r.dotWorkflow==='inactive'?'Ожидание':!closed&&!waiting&&r.dotWorkflow==='unknown'?'Статус карточки неизвестен':!closed&&!waiting&&r.role==='dot-work'&&r.reportedActive===false?'История сигнала':!closed&&!waiting&&r.dotSourceLost?'Последнее подтверждение · связь недоступна':closed?'Карточка закрыта':waiting?'Ожидает':saved?(clientName(r.client)?clientName(r.client)+' · статус сохранён':'Статус работы сохранён'):stale?'Нет свежего сигнала':r.label
+     const unverifiedLink=!fresh&&!!(r.task_id||r.plan_id)&&['start','heartbeat'].includes(r.phase)
+     const state=unverifiedLink?'stale':closed?'stale':waiting||r.dotWorkflow==='inactive'?'wait':r.dotWorkflow==='unknown'||r.role==='dot-work'&&r.reportedActive===false?'stale':live||saved?'active':stale?'stale':'error'
+     const label=unverifiedLink?(live?'Сигнал свежий · карточка не проверена':'Последний сигнал · карточка не проверена'):!closed&&!waiting&&r.dotWorkflow==='inactive'?'Ожидание':!closed&&!waiting&&r.dotWorkflow==='unknown'?'Статус карточки неизвестен':!closed&&!waiting&&r.role==='dot-work'&&r.reportedActive===false?'История сигнала':!closed&&!waiting&&r.dotSourceLost?'Последнее подтверждение · связь недоступна':closed?'Карточка закрыта':waiting?'Ожидает':saved?(clientName(r.client)?clientName(r.client)+' · статус сохранён':'Статус работы сохранён'):stale?'Нет свежего сигнала':r.label
      const id=r.task_id||r.plan_id
-     return {r,state,label,id,target,stale}
+     return {r,state,label,id,target,stale:stale||unverifiedLink}
    })
  const statusText=status==='loading'?'Загрузка сигналов…':unavailable?'Источник сигналов недоступен':nested.issues.size||data.some(r=>r.dot_status&&r.dot_status!=='ok')?'Часть сигналов недоступна':!visible.length?'Нет свежих сигналов':null
  if(renderTeam)return renderTeam({activities:described,ended,quiet,statusText})
@@ -758,13 +842,13 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
       Number.isFinite(previous.heartbeat)&&(row.heartbeat>previous.heartbeat||
       row.heartbeat===previous.heartbeat&&(row.lost||!['start','heartbeat'].includes(row.phase))))valid.set(row.role,row)
  }
- const core=[],byTask=new Map()
+ const core=[],byTask=new Map(),sysadmin=[]
   let dot=null
   const parent=valid.get('dot-work'),hasModern=!!parent&&Object.hasOwn(parent,'dot_status')
   const dotRows=hasModern?reportedDotRows(data,tick,working,fresh): (parent?[parent]:[])
   const dotLinks=[]
   const cards=new Map([...working.map(b=>b.task),...knownTasks].map(t=>[t.id,t]))
-  for(const row of [...valid.values()].filter(r=>r.role!=='dot-work').concat(nestedRoleExecutions(data,tick).rows,dotRows)){
+  for(const row of [...valid.values()].filter(r=>r.role!=='dot-work').concat(sysadminCapabilityRows(data),nestedRoleExecutions(data,tick).rows,dotRows)){
    const known=fresh&&cards.get(row.task_id)
    const inactiveCard=known&&(known.status!=='RUNNING'||eventWait(known))
    const linked=fresh&&row.task_id&&working.find(b=>b.taskId===row.task_id&&b.task?.path&&
@@ -784,20 +868,32 @@ export function selectMapRoles(data,tick,working=[],fresh=false,allowUnlinkedDot
    }
    if(inactiveCard)continue
    const item={role:row.role,label:row.name||row.role,key:roleKey(row),placement:linked?'task':'core',target:linked?linked.task:null,planId:row.plan_id,taskId:row.task_id,client:row.source==='coordinator-execution-v1'?row.client:null,savedStatus:savedRole,lastSignal:row.heartbeat}
+   if(row.role==='technician'&&Array.isArray(valid.get('technician')?.capabilities)){sysadmin.push(item);continue}
    if(linked){
      if(!byTask.has(linked.taskId))byTask.set(linked.taskId,[])
      byTask.get(linked.taskId).push(item)
    }else core.push(item)
  }
+  if(sysadmin.length){
+    const first=sysadmin[0],sameTask=first.target&&sysadmin.every(x=>x.target&&x.taskId===first.taskId);
+    const node={...first,role:'technician',label:'Сисадмин',key:'role:technician',placement:sameTask?'task':'core',target:sameTask?first.target:null,taskId:sameTask?first.taskId:null,planId:sameTask?first.planId:null,client:null,savedStatus:sysadmin.every(x=>x.savedStatus),lastSignal:Math.max(...sysadmin.map(x=>x.lastSignal||0))};
+    if(sameTask){if(!byTask.has(first.taskId))byTask.set(first.taskId,[]);byTask.get(first.taskId).push(node)}else core.push(node);
+  }
   if(dotLinks.length){
-    const one=dotLinks.length===1?dotLinks[0]:null
+    const visible=dotVisibleLinks(dotLinks),one=visible.length===1?visible[0]:null
     dot={role:'dot-work',label:'Dot',placement:'above-coordinator',target:one?.target||null,
       taskId:one?.taskId||null,planId:one?.planId||null,
-      activePlanIds:[...new Set(dotLinks.flatMap(x=>x.activePlanIds))],links:dotLinks, savedStatus:dotLinks.every(x=>x.saved), mixedStatus:dotLinks.some(x=>x.saved)&&dotLinks.some(x=>!x.saved), sourceLost:dotLinks.some(x=>x.sourceLost), lastSignal:Math.max(...dotLinks.map(x=>x.lastSignal||0)),
+      activePlanIds:[...new Set(dotLinks.flatMap(x=>x.activePlanIds))],links:dotLinks, savedStatus:visible.every(x=>x.saved), mixedStatus:visible.some(x=>x.saved)&&visible.some(x=>!x.saved), sourceLost:dotLinks.some(x=>x.sourceLost), lastSignal:Math.max(...visible.map(x=>x.lastSignal||0)),
       ...(hasModern?{streams:[...new Set(dotLinks.filter(x=>x.target).map(x=>x.key))].sort(),members:dotLinks.map(x=>x.member).sort()}:{}),
     }
   }
   return {core,byTask,dot}
+}
+// A standalone handle keeps the avatar alive across the real session; it is not another task stream.
+// Preserve all original members for lifecycle proof.
+export function dotVisibleLinks(links=[]){
+  const cardLinks=links.filter(x=>x.taskId||x.planId)
+  return cardLinks.length?cardLinks:links
 }
 // Derive each task's eligible role-linked plan IDs separately; a global
 // plan activity flag must never energize a different task's relationship.
@@ -816,7 +912,7 @@ export function resolveDotObservation(data,now,working,tasksFresh,motionReady,kn
     // Explicit recorded work is not ended by the heartbeat TTL. Keep the same member and epoch.
     observation.state='active'; observation.epoch=Math.min(...roles.dot.links.map(x=>x.started));
     if(Array.isArray(observation.proof))observation.proof=observation.proof.map(x=>roles.dot.links.some(l=>l.member===x.id)?{...x,state:'active'}:x);
-    roles.dot.linkageUnavailable=!motionReady||roles.dot.links.every(link=>link.taskId&&!link.target)
+    roles.dot.linkageUnavailable=!motionReady||dotVisibleLinks(roles.dot.links).every(link=>link.taskId&&!link.target)
   }else if(observation.state!=='active')roles.dot=null
   if(observation.state==='active'&&!roles.dot)observation.state='unknown'
   const lastDotTasks=lastConfirmedDotTasks(data,now,working,motionReady)
@@ -1017,21 +1113,53 @@ function DotNeuralArt(){
    h('path',{d:'M17 11v8m-4-4h8',stroke:'#b9fef1',strokeWidth:'1.5',strokeLinecap:'round'}),
    h('circle',{cx:106,cy:99,r:2,fill:'#ccfff1'})))
 }
+function DeepSeekWhaleArt(){
+ const id='whale-'+React.useId().replace(/[^a-zA-Z0-9_-]/g,'')
+ const url=s=>'url(#'+id+'-'+s+')'
+ return h('svg',{className:'deepSeekWhaleArt',viewBox:'0 0 160 120','aria-hidden':true,focusable:false},
+  h('defs',null,
+   h('radialGradient',{id:id+'-halo'},h('stop',{offset:'8%',stopColor:'#71ddff',stopOpacity:'.35'}),h('stop',{offset:'100%',stopColor:'#3b73e9',stopOpacity:'0'})),
+   h('linearGradient',{id:id+'-body',x1:'18%',y1:'15%',x2:'82%',y2:'100%'},h('stop',{offset:'0%',stopColor:'#dcfaff'}),h('stop',{offset:'32%',stopColor:'#65d4ff'}),h('stop',{offset:'70%',stopColor:'#4286f1'}),h('stop',{offset:'100%',stopColor:'#405fc6'})),
+   h('linearGradient',{id:id+'-fin',x1:'0%',y1:'0%',x2:'100%',y2:'100%'},h('stop',{offset:'0%',stopColor:'#7decff'}),h('stop',{offset:'100%',stopColor:'#4569db'}))),
+  h('ellipse',{cx:80,cy:62,rx:77,ry:56,fill:url('halo'),className:'whaleHalo'}),
+  h('g',{className:'whaleBody'},
+   h('path',{d:'M116 66 Q134 47 145 44 Q148 52 142 60 Q150 64 151 73 Q138 78 123 72Z',fill:url('fin'),stroke:'#93daff',strokeWidth:'1.1',className:'whaleTail'}),
+   h('path',{d:'M13 65 C12 44 31 30 57 30 C92 29 102 46 119 55 Q133 61 126 71 Q118 87 83 94 C46 102 14 87 13 65Z',fill:url('body'),stroke:'#b6ecff',strokeWidth:'1.1'}),
+   h('path',{d:'M18 73 Q31 91 74 94 Q107 94 122 77 Q88 85 56 81 Q29 80 18 73Z',fill:'#c4f3ff',opacity:'.73'}),
+   h('path',{d:'M75 79 Q84 80 95 77 Q91 96 78 100 Q72 91 75 79Z',fill:url('fin'),stroke:'#8ddfff',strokeWidth:'1.1',className:'whaleFlipper'}),
+   h('path',{d:'M31 45 Q46 31 65 36',fill:'none',stroke:'#f5fdff',strokeWidth:'2.5',strokeLinecap:'round',opacity:'.74'}),
+   h('g',{className:'whaleEye'},h('ellipse',{cx:39,cy:59,rx:5.8,ry:7.0,fill:'#112b54'}),h('circle',{cx:40.9,cy:56.4,r:1.8,fill:'#fff'})),
+   h('path',{d:'M24 69 Q33 78 45 71',fill:'none',stroke:'#28558c',strokeWidth:'2.3',strokeLinecap:'round'}),h('ellipse',{cx:48,cy:70,rx:6.5,ry:3,fill:'#80c6ff',opacity:'.65'}),
+   h('g',{className:'whaleSpray'},h('path',{d:'M61 27 Q49 18 51 10 M62 27 Q68 11 79 10 M62 26 Q61 17 63 11',fill:'none',stroke:'#b6f5ff',strokeWidth:'2.6',strokeLinecap:'round'}),h('circle',{cx:48,cy:8,r:2.1,fill:'#c5efff'}),h('circle',{cx:82,cy:7,r:2.4,fill:'#c5efff'}))),
+  h('g',{className:'whaleBubbles'},h('circle',{cx:18,cy:24,r:2.2,fill:'#9adfff'}),h('circle',{cx:142,cy:22,r:3,fill:'none',stroke:'#81dcff'}),h('circle',{cx:145,cy:101,r:2.1,fill:'#9adfff'})))
+}
+function DeepSeekDock({rows,openCard,display}){
+ const cards=rows.filter(r=>!r.session&&TASK_ID.test(r.task.id)),visible=cards.length?cards:rows
+ const one=visible.length===1?visible[0]:null,clickable=!!one?.task?.path&&typeof openCard==='function'&&!display
+ const staleRows=visible.filter(r=>r.stale),lastSignal=staleRows.length?Math.max(...staleRows.map(r=>Date.parse(r.event.observed_at)||0)):0
+ const dockRef=React.useRef(null)
+ React.useLayoutEffect(()=>{const node=dockRef.current;if(!node||document.hidden||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;node.dataset.whaleBorn='yes';node.dispatchEvent(new CustomEvent('map-geometry-motion',{bubbles:true}));const t=setTimeout(()=>{delete node.dataset.whaleBorn},700);return()=>clearTimeout(t)},[])
+ return h('div',{ref:dockRef,className:'coreWhaleDock','data-direct-deepseek':'yes','data-whale-session':rows.some(r=>r.session)?'yes':undefined,'data-whale-task-ids':cards.map(r=>r.task.id).join(','),'data-whale-stale':staleRows.length?'yes':undefined},
+   h(clickable?'button':'span',{className:'mapAgent coreWhaleOrb',type:clickable?'button':undefined,onClick:clickable?()=>openCard(one.task):undefined,
+      'aria-label':'DeepSeek · Оркестратор · '+visible.map(r=>r.session?'Работа в чате':r.task.id).join(', ')+(staleRows.length?' · последний сигнал '+clock(lastSignal):''),title:display?undefined:visible.map(r=>r.session?'Работа в чате':r.task.id).join(', ')+(staleRows.length?' · последний сигнал '+clock(lastSignal):'')},
+    h('span',{className:'agentCaption'},h('strong',null,'DeepSeek'),
+      h('span',null,(staleRows.length===visible.length?'Работает по сохранённому статусу':'Подключён к AI-Hub')+(visible.length>1?' · потоки: '+visible.length:'')),
+      staleRows.length>0&&h('span',{className:'whaleFreshness'},'последний сигнал · '+clock(lastSignal))),
+    h('span',{className:'whaleLivingSphere','aria-hidden':true},h(DeepSeekWhaleArt))))
+}
 export function DotCoordinatorNode({target,taskId,planId,links=[],streams,streamEpochs,linkageUnavailable=false,savedStatus=false,mixedStatus=false,sourceLost=false,lastSignal=0,openCard,display=false}){
  const clickable=!!target&&typeof openCard==='function'
-  const count=links.length||1
-  const linkedCount=links.filter(x=>x.target).length
+  const visible=dotVisibleLinks(links),count=visible.length||1
+  const linkedCount=visible.filter(x=>x.target).length
   const partial=linkedCount>0&&linkedCount<count
-  const independent=links.length>0&&links.every(x=>!x.taskId&&!x.planId)
-  const taskNames=links.map(x=>x.target?.title).filter(Boolean)
-  const activity=count>1?'В работе · '+count:taskNames[0]||null
-  const details=['Dot · Личный помощник · '+(sourceLost?'Последнее подтверждение; связь недоступна':savedStatus?'В работе по сохранённому статусу; последний сигнал '+clock(lastSignal):'Работает'),count>1?'Параллельные потоки: '+count:null,...(linkageUnavailable?['Связь с карточками не подтверждена']:count>1?links.map(x=>x.taskId||x.planId||'Отдельная работа'):[taskId,planId]),clickable?'Открыть карточку задачи':null].filter(Boolean).join(' · ')
+  const independent=visible.length>0&&visible.every(x=>!x.taskId&&!x.planId)
+  const details=['Dot · Оркестратор · '+(sourceLost?'Последнее подтверждение; связь недоступна':savedStatus?'В работе по сохранённому статусу; последний сигнал '+clock(lastSignal):'Работает'),count>1?'Параллельные потоки: '+count:null,...(linkageUnavailable?['Связь с карточками не подтверждена']:count>1?visible.map(x=>x.taskId||x.planId||'Отдельная работа'):[taskId,planId]),clickable?'Открыть карточку задачи':null].filter(Boolean).join(' · ')
  return h('div',{className:'coreDotDock','data-role-node':'dot-work','data-placement':'above-coordinator',
     'data-role-target':clickable||display?target?.id:undefined,'data-dot-independent':independent?'yes':undefined,'data-dot-streams':streams?.join(','),'data-dot-stream-epochs':streamEpochs,'data-dot-stream-count':count,'data-dot-source-lost':sourceLost?'yes':undefined},
    h(clickable?'button':'span',{className:'mapAgent coreDotOrb',type:clickable?'button':undefined,title:display?undefined:details,'aria-label':details,
        onClick:clickable?()=>openCard(target):undefined,style:{'--orb-tone':'#93f0cd'}},
      h('span',{className:'agentPlasma dotLivingSphere','aria-hidden':true},h(DotNeuralArt)),
-     h('span',{className:'agentCaption'},h('strong',null,'Dot'),activity&&h('span',{className:'dotFlowerActivity',title:display?undefined:taskNames.join(' · ')||activity},activity),h('span',null,sourceLost?'Статус сохранён · связь недоступна':savedStatus?'В работе · статус сохранён':mixedStatus?'В работе · часть статусов сохранена':independent?'Работает · отдельно':linkageUnavailable?'Работает · без связи с карточками':partial?'Работает · связано '+linkedCount+' из '+count:count>1?'Работает · потоки: '+count:'Работает'))))
+     h('span',{className:'agentCaption'},h('strong',null,'Dot'),h('span',null,sourceLost?'Статус сохранён · связь недоступна':savedStatus?'В работе · статус сохранён':mixedStatus?'В работе · часть статусов сохранена':independent?'Подключён к AI-Hub':linkageUnavailable?'Работает · без связи с карточками':partial?'Работает · связано '+linkedCount+' из '+count:count>1?'Работает · потоки: '+count:'Работает'))))
 }
 export function MapRoleNode({role,label,placement,target,taskId,planId,client,savedStatus=false,lastSignal=0,openCard,display=false}) {
  const linked=placement==='task'&&target
@@ -1039,8 +1167,8 @@ export function MapRoleNode({role,label,placement,target,taskId,planId,client,sa
  return h('div',{className:'mapRoleDock','data-placement':placement,'data-role-node':role,'data-role-target':linked?target.id:undefined},
    h(clickable?'button':'span',{className:'mapAgent mapRoleOrb',type:clickable?'button':undefined,
      onClick:clickable?()=>openCard(target):undefined,title:display?undefined:[label,savedStatus?'В работе · статус сохранён; последний сигнал '+clock(lastSignal):'Работает',taskId,planId,clientName(client)].filter(Boolean).join(' · '),'aria-label':clickable?label+(savedStatus?' · В работе, статус сохранён':' · Работает')+' · открыть '+target.id:undefined,
-     style:{'--orb-tone':'#7cf1c9'}},
-     h('span',{className:'agentPlasma','aria-hidden':true},h('i'),h('i'),h('i')),
+     style:{'--orb-tone':client==='deepseek'?'#75d8ff':'#7cf1c9'}},
+     h('span',{className:'agentPlasma'+(client==='deepseek'?' whaleWorkerArt':''),'data-whale-stale':savedStatus?'yes':undefined,'aria-hidden':true},client==='deepseek'?h(DeepSeekWhaleArt):[h('i',{key:1}),h('i',{key:2}),h('i',{key:3})]),
      h('span',{className:'agentCaption'},h('strong',null,label),h('span',null,clientName(client)?clientName(client)+(savedStatus?' · статус сохранён':' · работает'):savedStatus?'В работе · статус сохранён':'Работает · '+(role==='dot-work'?'помощник':'агент')))))
 }
 export function CoreRoleNodes({rows=[],display=false}){
@@ -1050,6 +1178,72 @@ export function CoreRoleNodes({rows=[],display=false}){
 export function TaskRoleNodes({rows=[],openCard,display=false}){
  return rows.length?h('div',{className:'mapTaskRoles','aria-label':'Подтверждённые роли задачи'},
    rows.map(r=>h(MapRoleNode,{...r,key:roleKey(r),openCard,display}))):null
+}
+// A deterministic presentation budget, not a change to task status or graph membership.
+export function adaptiveMapLayout(groups,width,height,priority=()=>0){
+ const narrow=width<820,total=groups.reduce((n,g)=>n+Math.max(1,g.children.length),0),compact=narrow||total>5||height<550;
+ const stacked=!narrow&&compact&&total>=2*Math.max(1,Math.floor((height-42)/69));
+ const row=stacked?42:compact?62:142,gap=stacked?2:compact?7:12;
+ const capacity=narrow?Math.max(1,Math.min(3,Math.floor((height-Math.min(260,height*.58)-30)/(row+gap)))):Math.max(1,Math.min(stacked?18:compact?10:3,Math.floor((height-42)/(row+gap))));
+ const costOf=b=>stacked&&b&&priority(b)>0?1.5:1;
+ const sides=[[],[]],used=[0,0],visible=new Set(),allocated=new Map();
+ const ordered=groups.map(g=>({...g,children:[...g.children].sort((a,b)=>priority(b)-priority(a)||a.taskId.localeCompare(b.taskId))})).sort((a,b)=>Math.max(0,...b.children.map(priority))-Math.max(0,...a.children.map(priority))||a.id.localeCompare(b.id));
+ // First distribute groups (one real child per visible plan when capacity permits).
+ for(const g of ordered){
+   const hidePlan=narrow&&g.plan&&g.children.length&&(capacity===1||priority(g.children[0])>0&&ordered.filter(x=>x.children.some(b=>priority(b)>0)).length>2&&capacity<=3);const cost=narrow&&g.plan&&g.children.length&&!hidePlan?2:costOf(g.children[0]);
+   const side=used[0]<=used[1]?0:1;
+   const i=used[side]+cost<=capacity?side:used[1-side]+cost<=capacity?1-side:-1;
+   if(i<0){continue;}
+   const children=g.children.slice(0,1),item={...g,plan:hidePlan?undefined:g.plan,children};sides[i].push(item);allocated.set(g.id,{item,i,g});used[i]+=cost;
+   if(item.plan)visible.add(item.plan.id);for(const b of children)visible.add(b.taskId);
+   // Prefer a second genuinely executing child over a group without observed work.
+   for(const b of g.children.slice(1).filter(x=>priority(x)>0)){const cost=costOf(b);if(used[i]+cost>capacity)break;item.children.push(b);visible.add(b.taskId);used[i]+=cost;}
+ }
+ // At narrowest height a plan+task may not fit together: keep the task, plan in the list.
+ if(narrow&&capacity===1)for(const g of ordered){if(allocated.has(g.id)||!g.children.length)continue;const i=used[0]<capacity?0:used[1]<capacity?1:-1;if(i<0)break;const child=g.children[0];sides[i].push({id:g.id,children:[child]});used[i]++;visible.add(child.taskId);}
+ const pending=ordered.flatMap(g=>g.children.slice(1).map(b=>({g,b}))).sort((a,b)=>priority(b.b)-priority(a.b)||a.b.taskId.localeCompare(b.b.taskId));
+ for(const {g,b} of pending){const a=allocated.get(g.id);const cost=costOf(b);if(!a||visible.has(b.taskId)||used[a.i]+cost>capacity)continue;a.item.children.push(b);used[a.i]+=cost;visible.add(b.taskId)}
+ const hidden=ordered.flatMap(g=>[...(g.plan&&!visible.has(g.plan.id)?[{card:g.plan,plan:true}]:[]),...g.children.filter(b=>!visible.has(b.taskId)).map(b=>({card:b.task,branch:b,plan:false}))]);
+ if(hidden.length){
+   const full=[[],[]],counts=[0,0],all=new Set();
+   // Cards of one plan normally stay together; split only an oversized group to balance
+   // fixed screen space. The single actual plan remains once; linked child rays keep its ID.
+   const target=Math.ceil(ordered.reduce((n,g)=>n+g.children.length+Number(!!g.plan),0)/2);
+   for(const g of ordered){const i=counts[0]<=counts[1]?0:1,other=1-i,space=Math.max(1,target-counts[i]-Number(!!g.plan));
+     const first=g.children.length+Number(!!g.plan)>target&&g.children.length>space?g.children.slice(0,space):g.children,rest=g.children.slice(first.length);
+     full[i].push({...g,children:first});counts[i]+=first.length+Number(!!g.plan);if(g.plan)all.add(g.plan.id);for(const b of first)all.add(b.taskId);
+     if(rest.length){full[other].push({id:g.id+':continued',children:rest});counts[other]+=rest.length;for(const b of rest)all.add(b.taskId)}
+   }
+   const sideWidth=Math.max(95,narrow?(width-24)/2:(width*.35-24)),cols=Math.max(2,Math.min(narrow?4:8,Math.floor(sideWidth/(narrow?43:130))));
+   const groupRows=gs=>{let rows=0,pending=0;for(const g of gs){if(g.plan){rows+=Math.ceil(pending/cols)+1;pending=0}pending+=g.children.length}return rows+Math.ceil(pending/cols)};
+   const grouped=Math.max(1,...full.map(groupRows)),microHeaders=!narrow&&grouped*21<=height-15,rows=microHeaders?grouped:Math.max(1,...counts.map(n=>Math.ceil(n/cols)));
+   const rowHeight=narrow?Math.max(14,Math.min(28,Math.floor((height-125)/rows)-1)):Math.max(19,Math.min(32,Math.floor((height-35)/rows)-2));
+   const microPan=rows*(rowHeight+(narrow?1:2))>(height-(narrow?73:1));return {sides:full,used:counts,visible:all,hidden:[],narrow,compact:true,stacked:!narrow,micro:true,microPan,microHeaders,microCols:cols,microRows:rows,microHeight:rowHeight,capacity:Math.max(...counts)};
+ }
+ return {sides,used,visible,hidden,narrow,compact,stacked,micro:false,capacity};
+}
+// Measure a stable budget: optional overflow control must not toggle density on and off.
+function useMapSize(ref){
+ const [size,set]=React.useState({width:1450,height:600});
+ React.useLayoutEffect(()=>{const node=ref.current;if(!node)return;let frame=0;const read=()=>{frame=0;const r=node.getBoundingClientRect(),width=Math.round(r.width),isScene=node.classList.contains('mapScene'),height=Math.round(r.height-(isScene?27:0));if(width>0&&height>0)set(old=>old.width===width&&old.height===height?old:{width,height})};const queue=()=>{if(!frame)frame=requestAnimationFrame(read)};read();const ro=new ResizeObserver(queue);ro.observe(node);return()=>{ro.disconnect();if(frame)cancelAnimationFrame(frame)}},[ref]);return size;
+}
+// A bounded-height stack of real cards. The only horizontal pan is inside the
+// strip itself when there are too many physical tabs for the available width.
+export function floorStackGeometry(count,width){
+ const card=Math.max(54,Math.min(280,Math.floor(width))),single=count<=1;
+ const spaced=single||count*(card+6)-6<=width;
+ const peek=spaced?card+6:Math.max(width<480?19:25,Math.min(card+6,Math.floor((width-card)/Math.max(1,count-1))));
+ return {card,peek,spaced};
+}
+function FloorStack({rows,zone,tasksFresh,displayProjection,detailEvents,openCard}){
+ const ref=React.useRef(null),size=useMapSize(ref),g=floorStackGeometry(rows.length,size.width);
+ const bring=(el)=>{const root=ref.current;if(!root||!el)return;const b=root.getBoundingClientRect(),r=el.getBoundingClientRect();if(r.left<b.left)root.scrollLeft-=b.left-r.left;else if(r.right>b.right)root.scrollLeft+=r.right-b.right;};
+ const nav=(event,i)=>{const key=event.key,idx=key==='ArrowRight'?i+1:key==='ArrowLeft'?i-1:key==='Home'?0:key==='End'?rows.length-1:null;if(idx===null)return;event.preventDefault();const next=ref.current?.querySelectorAll('.floorTask')[Math.max(0,Math.min(rows.length-1,idx))];if(next){bring(next);next.focus({preventScroll:true})}};
+ return h('div',{ref,className:'mapFloorList floorStack','data-stack-count':rows.length,'data-stack-overlap':g.spaced?'no':'yes','aria-label':zone==='owner'?'Карточки, ждут меня':'Карточки в ожидании','style':{'--stack-card':g.card+'px','--stack-peek':g.peek+'px'},onWheel:e=>{if(ref.current&&ref.current.scrollWidth>ref.current.clientWidth&&Math.abs(e.deltaY)>Math.abs(e.deltaX))ref.current.scrollLeft+=e.deltaY}},h('div',{className:'floorStackTrack'},rows.map((r,i)=>{
+   const t=r.card,owner=zone==='owner',events=detailEvents(t);
+   return h('div',{key:r.key,className:(owner?'mapNode':r.plan?'mapPlan':'mapNode')+' floorCard','data-owner-id':owner?t.id:undefined,'data-plan':!owner&&r.plan?t.id:undefined,'data-id':!owner&&!r.plan?t.id:undefined,'data-workflow':!tasksFresh?'unknown':zone,style:{zIndex:i+1}},
+    h('button',{className:(owner?'ownerTask ':'')+'floorTask',type:'button',disabled:!!displayProjection||!t.path,...events,onFocus:displayProjection?undefined:e=>{bring(e.currentTarget);events.onFocus?.(e)},onKeyDown:displayProjection?undefined:e=>{events.onKeyDown?.(e);nav(e,i)},'aria-label':displayProjection?undefined:[t.id,tasksFresh?r.kind:'Данные не свежие',t.title].filter(Boolean).join(' · ')},h('span',null,t.id+' · '+(tasksFresh?r.kind:'Данные не свежие')),h('strong',null,t.title||t.id)))
+ })));
 }
 export function Coordination({tasks, tasksLoading=false, openCard, readObservation, displayProjection=null}) {
   const [observation, setObservation] = React.useState(null)
@@ -1066,6 +1260,7 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
   const graph = React.useMemo(() => buildCoordination(tasks, observation, now), [tasks, observation, now])
   const {working,owner,activePlans,ownerPlans,planInfo,groups,sourceFresh,tasksFresh}=React.useMemo(()=>buildMapModel(tasks,graph),[tasks,graph])
   const roleNow=Math.max(now,roleTick,Date.now()),motionReady=tasksFresh&&completeMotionSnapshot(tasks)
+  const directWhales=directDeepSeekRows(working,graph,motionReady,observation),directWhaleIds=new Set(directWhales.filter(r=>!r.session).map(r=>r.task.id))
   const knownTasks=[...items(tasks?.tasks?.items),...items(tasks?.open_tasks?.items)]
   const {roles,observation:dotObservation,staleNotice,unconfirmedAt,lastDotTasks}=resolveDotObservation(roleData,roleNow,working,tasksFresh,tasksFresh,knownTasks)
   const dotEpochRegistry=React.useRef({ids:new Map(),next:0})
@@ -1086,29 +1281,64 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
     if(!displayGroups.has(id))displayGroups.set(id,{id,children:[]})
     displayGroups.get(id).children.push(b)
   }
-  const sides=[[],[]], sizes=[0,0]
-  for(const g of [...displayGroups.values()].sort((a,b)=>b.children.length-a.children.length||a.id.localeCompare(b.id))){
-    const i=sizes[0]<=sizes[1]?0:1
-    sides[i].push(g);sizes[i]+=Math.max(1,g.children.length)
+  const deferredRecords=[...new Map([...knownTasks.filter(t=>taskWorkflowState(t)==='deferred'),...items(tasks?.plans?.items),...items(tasks?.plans?.paused?.items),...items(tasks?.plans?.recent?.items)].filter(t=>taskWorkflowState(t)==='deferred'||planWorkflowState(t,workflowCards)==='deferred').map(t=>[t.id,t])).values()]
+  const hasWaiting=floorPlans.length+floorTasks.length>0
+  const deferredCorner=!hasWaiting&&deferredRecords.length>0
+  const sceneRef=React.useRef(null),mapRef=React.useRef(null),ghostRef=React.useRef(null),size=useMapSize(sceneRef)
+  const priority=b=>roles.dot?.links.some(x=>x.target?.id===b.taskId)||directWhaleIds.has(b.taskId)?3:b.agentRuns.length>0||roles.byTask.has(b.taskId)?2:0
+  const allocation=adaptiveMapLayout([...displayGroups.values()],size.width,Math.max(1,size.height-(deferredCorner?27:0)),priority),sides=allocation.sides,sizes=allocation.used
+  const [listOpen,setListOpen]=React.useState(null),listDialog=React.useRef(null),listOrigin=React.useRef(null),raised=React.useRef(null)
+  // FLIP on the original button only. Keep the raised element in the same
+  // coordinate space until its fold finishes, so the strip cannot clip it mid-return.
+  const tileMotion=()=>!window.matchMedia('(prefers-reduced-motion: reduce)').matches&&!document.hidden
+  const tileTransform=(from,to)=>`translate(${(from.left-to.left).toFixed(2)}px,${(from.top-to.top).toFixed(2)}px) scale(${(from.width/to.width).toFixed(4)},${(from.height/to.height).toFixed(4)})`
+  const tileAnimate=(active,from,to,fold=false)=>{const node=active.node;if(!tileMotion()||!node.animate||!node.isConnected||!from.width||!from.height||!to.width||!to.height)return false;
+    const start=tileTransform(from,to),finish=fold?tileTransform(active.slotRect(),to):'none';active.phase=fold?'fold':'grow';node.dataset.raiseMotion=active.phase;
+    const motion=node.animate([{transform:start,transformOrigin:'0 0'},{transform:finish,transformOrigin:'0 0'}],{duration:fold?170:190,easing:fold?'cubic-bezier(.3,.05,.65,1)':'cubic-bezier(.16,.84,.28,1)',fill:'both'});active.motion=motion;
+    motion.onfinish=()=>{if(raised.current!==active||active.motion!==motion)return;active.motion=null;motion.cancel();delete node.dataset.raiseMotion;if(fold)clearTile(active);else active.phase='raised'};
+    return true
   }
+  const clearTile=active=>{if(!active)return;if(raised.current===active)raised.current=null;active.motion?.cancel();active.motion=null;const {node,parent}=active;delete node.dataset.raised;delete node.dataset.raiseAnchor;delete node.dataset.raiseScene;delete node.dataset.raiseMotion;for(const key of ['--raise-left','--raise-top','--raise-bottom','--raise-width','--raise-local-left','--raise-local-top','--raise-local-bottom'])node.style.removeProperty(key);if(parent){delete parent.dataset.tileRaised;parent.style.removeProperty('--raise-parent-height');parent.style.removeProperty('--raise-button-height')}}
+  const lowerTile=(immediate=false)=>{const active=raised.current;if(!active)return;if(immediate||!active.node.isConnected||!tileMotion()){clearTile(active);return}if(active.phase==='fold')return;
+    const from=active.node.getBoundingClientRect();active.motion?.cancel();active.motion=null;const to=active.node.getBoundingClientRect();if(!tileAnimate(active,from,to,true))clearTile(active)
+  }
+  const raiseTile=(event)=>{if(displayProjection||listOpen||event.pointerType==='touch')return;const node=event.currentTarget;if(!node?.isConnected||node.disabled)return;const old=raised.current;if(old?.node===node){if(old.phase==='fold'){const from=node.getBoundingClientRect();old.motion?.cancel();old.motion=null;const to=node.getBoundingClientRect();if(!tileAnimate(old,from,to))old.phase='raised'}return}
+    // Only compressed or clipped tiles need a raise. Normal cards remain exactly as they are.
+    const scene=node.closest('.mapScene'),floor=node.closest('.floorStack'),title=node.querySelector('strong')||node.querySelector('span:not(.mapNote)');
+    if(!floor&&scene?.dataset.layout==='normal'&&title&&title.scrollHeight<=title.clientHeight+1&&title.scrollWidth<=title.clientWidth+1)return;
+    if(floor?.dataset.stackOverlap==='no'&&title&&title.scrollWidth<=title.clientWidth+1)return;
+    lowerTile(true);const r=node.getBoundingClientRect(),parent=node.parentElement,pr=parent?.getBoundingClientRect();if(!r.width||!r.height||!pr)return;
+    const sr=scene?.getBoundingClientRect(),minX=sr?sr.left+6:8,maxX=sr?sr.right-6:window.innerWidth-8,width=Math.min(maxX-minX,Math.max(r.width,Math.min(420,window.innerWidth*.88))),preferLeft=scene&&node.closest('.side0'),left=Math.max(minX,Math.min(maxX-width,preferLeft?r.right-width:r.left));
+    const bottom=r.bottom>(sr?sr.top+sr.height*.66:window.innerHeight*.66);parent.dataset.tileRaised='yes';parent.style.setProperty('--raise-parent-height',pr.height+'px');parent.style.setProperty('--raise-button-height',r.height+'px');node.dataset.raised='yes';node.dataset.raiseAnchor=bottom?'bottom':'top';if(scene){node.dataset.raiseScene='yes';node.style.setProperty('--raise-local-left',(left-pr.left)+'px');node.style.setProperty('--raise-local-top',(r.top-pr.top)+'px');node.style.setProperty('--raise-local-bottom',(pr.bottom-r.bottom)+'px');}node.style.setProperty('--raise-width',width+'px');node.style.setProperty('--raise-left',left+'px');node.style.setProperty('--raise-top',Math.max(8,r.top)+'px');node.style.setProperty('--raise-bottom',Math.max(8,window.innerHeight-r.bottom)+'px');const active={node,parent,phase:'raised',motion:null,slotRect:()=>{const q=parent.getBoundingClientRect();return {left:q.left+r.left-pr.left,top:q.top+r.top-pr.top,width:r.width,height:r.height}}};raised.current=active;tileAnimate(active,r,node.getBoundingClientRect())
+  }
+  const releaseTile=e=>{const node=e.currentTarget;if(raised.current?.node!==node)return;if(e.type==='pointerleave'&&node===document.activeElement)return;if(e.type==='blur'&&node.matches(':hover'))return;lowerTile()}
+  const detailEvents=card=>displayProjection?{}:{onPointerEnter:raiseTile,onPointerLeave:releaseTile,onFocus:raiseTile,onBlur:releaseTile,onClick:()=>{lowerTile(true);openCard(card)},onKeyDown:e=>{if(e.key==='Escape'){lowerTile();e.stopPropagation()}}}
+  const openList=(event,area)=>{lowerTile(true);listOrigin.current=event.currentTarget;setListOpen(area)}
+  const closeList=()=>{setListOpen(null);listOrigin.current?.focus?.({preventScroll:true})}
+  React.useEffect(()=>{const d=listDialog.current;if(!d)return;if(listOpen&&!d.open)d.showModal();else if(!listOpen&&d.open)d.close()},[listOpen]);
+  // Unmount/promotion removes the single raised element; never retain stale geometry or focus.
+  React.useLayoutEffect(()=>{if(raised.current&&!raised.current.node.isConnected)lowerTile(true)});
+  React.useEffect(()=>{const reset=()=>lowerTile(true);const media=window.matchMedia('(prefers-reduced-motion: reduce)');media.addEventListener('change',reset);window.addEventListener('resize',reset);document.addEventListener('visibilitychange',reset);return()=>{reset();media.removeEventListener('change',reset);window.removeEventListener('resize',reset);document.removeEventListener('visibilitychange',reset)}},[]);
+  const floorNarrow=size.width<680
   const plan=(p,floor=false)=>{
     const info=planInfo.get(p.id)
     const dotPlan=liveDotPlans.has(p.id)
     const rolePlan=liveRolePlans.has(p.id)
     const livePlan=!floor&&!!(dotPlan||rolePlan)&&info?.state==='wait'
-    return h('button',{key:p.id,className:'mapPlan','data-plan':p.id,'data-state':livePlan?'active':info?.state||'wait','data-workflow':!tasksFresh?'unknown':floor?'waiting':'running','data-dot-plan':!floor&&dotPlan?'yes':undefined,'data-role-plan':!floor&&rolePlan?'yes':undefined,disabled:!!displayProjection||!p.path,onClick:displayProjection?undefined:()=>openCard(p)},
-      h('b',null,p.id+' · '+(!tasksFresh?'Снимок устарел':floor?WORKFLOW_NAMES.waiting:WORKFLOW_NAMES.running)),h('span',null,p.title||'Открыть план'),h('span',{className:'mapNote'},livePlan?'Работа наблюдается'+(dotPlan?' · Dot':''):info?.label||'Ожидает следующего шага'))
+    return h('button',{key:p.id,className:'mapPlan','data-plan':p.id,'data-state':livePlan?'active':info?.state||'wait','data-workflow':!tasksFresh?'unknown':floor?'waiting':'running','data-dot-plan':!floor&&dotPlan?'yes':undefined,'data-role-plan':!floor&&rolePlan?'yes':undefined,'data-plan-overflow':working.some(b=>b.activePlanIds.includes(p.id)&&!allocation.visible.has(b.taskId))?'yes':undefined,disabled:!!displayProjection||!p.path,...detailEvents(p)},
+      h('b',{className:'microCardLabel','aria-label':p.id+' · '+(!tasksFresh?'Снимок устарел':floor?WORKFLOW_NAMES.waiting:WORKFLOW_NAMES.running)},h('span',{className:'microId'},p.id),h('span',{className:'microStatus'},' · '+(!tasksFresh?'Снимок устарел':floor?WORKFLOW_NAMES.waiting:WORKFLOW_NAMES.running))),h('span',{className:'mapTitle'},p.title||'Открыть план'),h('span',{className:'mapNote'},livePlan?'Работа наблюдается'+(dotPlan?' · Dot':''):info?.label||'Ожидает следующего шага'))
   }
   function agentOrb(r){
-    const label=agentLabel(r.event)
-    return h('span',{className:'mapAgent','data-agent-state':r.status,key:r.key,style:{'--orb-tone':agentTone(r.event)}},
-      h('span',{className:'agentPlasma','aria-hidden':'true'},h('i'),h('i'),h('i')),
+    const label=agentLabel(r.event),whale=deepSeekWorker(r.event?.worker)||String(r.event?.confirmed_model||'').toLowerCase().startsWith('deepseek')
+    return h('span',{className:'mapAgent','data-agent-state':r.status,key:r.key,style:{'--orb-tone':whale?'#75d8ff':agentTone(r.event)}},
+      h('span',{className:'agentPlasma'+(whale?' whaleWorkerArt':''),'data-whale-stale':r.status==='stale'?'yes':undefined,'aria-hidden':true},whale?h(DeepSeekWhaleArt):[h('i',{key:1}),h('i',{key:2}),h('i',{key:3})]),
       h('span',{className:'agentCaption'},h('strong',null,label),h('span',null,r.status==='stale'?'Нет свежего сигнала · '+clock(r.event.observed_at):r.status==='checking'?'Проверяет':'Выполняет'),
         r.status!=='stale'&&r.event.requested_model&&!r.event.confirmed_model&&h('span',null,'Запрошена '+r.event.requested_model)))
   }
   function card(b,floor=false){
     const t=b.task,w=t.wait
-    const activeRuns=floor?[]:[...b.agentRuns,...b.faded]
+    const directWhale=directWhales.find(r=>!r.session&&r.task.id===b.taskId)
+    const activeRuns=floor?[]:[...b.agentRuns,...b.faded].filter(r=>!(directWhaleIds.has(b.taskId)&&isDirectWhale(r)))
     const linkedRoles=floor?[]:(roles.byTask.get(b.taskId)||[])
     const dotTask=!floor&&roles.dot?.links.some(x=>x.target?.id===b.taskId)
     const lastDot=lastDotTasks.get(b.taskId)
@@ -1116,76 +1346,59 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
     const state=mapTaskState(b,graph,Boolean(linkedRoles.length||dotTask))
      const cardRunning=tasksFresh&&t.status==='RUNNING'&&!eventWait(t)
     const notes=state==='snapshot'?'Снимок устарел':state==='wait'?'◷ В ожидании · '+[w.reason,w.trigger,w.until].filter(Boolean).join(' · ')
-      :state==='queued'?'В очереди':state==='planning'?'Планируется':state==='blocked'?'Заблокирована':dotTask?(roles.dot?.links.some(x=>x.target?.id===b.taskId&&x.saved)?'Dot · статус работы сохранён':'Dot работает над задачей'):state==='unknown'?'Источник событий недоступен':(activeRuns.length||linkedRoles.length)?null:lastDot?'Dot · последний статус: в работе · свежесть сигнала неизвестна':b.runs.length?BRANCH_LABEL[b.runs[0].status]||'Нет подтверждённой работы':cardRunning&&recentRole?clientName(recentRole.client)+(recentRole.phase==='done'?' · этап завершён':' · ошибка этапа'):cardRunning?'В работе · нет подтверждения исполнителя':'Запуск не наблюдается'
+      :state==='queued'?'В очереди':state==='planning'?'Планируется':state==='blocked'?'Заблокирована':dotTask?(roles.dot?.links.some(x=>x.target?.id===b.taskId&&x.saved)?'Dot · статус работы сохранён':'Dot работает над задачей'):directWhale?(directWhale.stale?'DeepSeek · статус сохранён':'DeepSeek работает напрямую'):state==='unknown'?null:(activeRuns.length||linkedRoles.length)?null:lastDot?'Dot · последний статус: в работе · свежесть сигнала неизвестна':b.runs.length?BRANCH_LABEL[b.runs[0].status]||'Нет подтверждённой работы':cardRunning&&recentRole?clientName(recentRole.client)+(recentRole.phase==='done'?' · этап завершён':' · ошибка этапа'):cardRunning?'В работе · нет подтверждения исполнителя':'Запуск не наблюдается'
     return h('div',{key:b.taskId,className:'mapNode','data-id':b.taskId,'data-workflow':tasksFresh?workflowBucket(taskWorkflowState(t)):'unknown','data-card-running':cardRunning?'yes':undefined,'data-state':state,'data-dot-task':dotTask?'yes':undefined,'data-dot-last':!dotTask&&lastDot?'yes':undefined,'data-provider-active':b.agentRuns.length?'yes':undefined,'data-dot-plans':(dotPlansByTask.get(b.taskId)||[]).join(','),'data-role-task':linkedRoles.length?'yes':undefined,'data-role-plans':(rolePlansByTask.get(b.taskId)||[]).join(','),'data-depth':cardRunning?'near':['wait','queued','planning','blocked'].includes(state)?'far':'neutral','data-plans':b.activePlanIds.join(',')},
-      h('button',{className:'ahpc-branch',disabled:!!displayProjection||!t.path,'data-status':state,onClick:displayProjection?undefined:()=>openCard(t)},
-        h('span',{className:'ahpc-branch-id'},t.id+' · '+(tasksFresh?workflowLabel(taskWorkflowState(t)):'Снимок устарел')),h('strong',null,t.title||t.id),notes&&h('span',{className:'mapNote'},notes),b.activePlanIds.length>0&&h('span',{className:'mapPlanRef'},'План: '+b.activePlanIds.join(', '))),
+      h('button',{className:'ahpc-branch',disabled:!!displayProjection||!t.path,'data-status':state,...detailEvents(t)},
+        h('span',{className:'ahpc-branch-id microCardLabel'},h('span',{className:'microId'},t.id),h('span',{className:'microStatus'},' · '+(tasksFresh?workflowLabel(taskWorkflowState(t)):'Данные не свежие')+((allocation.compact&&!allocation.micro&&tasksFresh&&dotTask)?(roles.dot?.links.some(x=>x.target?.id===b.taskId&&x.saved)?' · Dot (сохранён)':' · Dot'):allocation.compact&&!allocation.micro&&tasksFresh&&directWhale?(directWhale.stale?' · DeepSeek (сохранён)':' · DeepSeek'):''))),h('strong',null,t.title||t.id),notes&&h('span',{className:'mapNote'},notes),allocation.micro&&(linkedRoles.length||activeRuns.length)>0&&h('span',{className:'microExecutor mapNote'},[...linkedRoles.map(r=>r.label+(r.client?' · '+clientName(r.client):'')+(r.savedStatus?' · статус сохранён':' · работает')),...activeRuns.map(r=>agentLabel(r.event)+(r.status==='stale'?' · нет свежего сигнала':' · выполняет'))].join('; ')),b.activePlanIds.length>0&&h('span',{className:'mapPlanRef'},'План: '+b.activePlanIds.join(', '))),
       (activeRuns.length>0||linkedRoles.length>0)&&h('div',{className:'mapAgents'+(linkedRoles.length?' withRoles':''),'aria-label':linkedRoles.length?'Исполнители и роли':'Исполнители'},
-        h(TaskRoleNodes,{rows:linkedRoles,openCard,display:!!displayProjection}),activeRuns.map(agentOrb)))
+        h(TaskRoleNodes,{rows:linkedRoles.slice(0,allocation.compact?1:3),openCard,display:!!displayProjection}),activeRuns.slice(0,allocation.compact?Math.max(0,1-linkedRoles.length):Math.max(0,3-linkedRoles.length)).map(agentOrb),(linkedRoles.length+activeRuns.length>(allocation.compact?1:3))&&h('span',{className:'mapAgentExtra'},'+'+(linkedRoles.length+activeRuns.length-(allocation.compact?1:3)))))
   }
   const side=i=>h('div',{key:i,className:'mapSide side'+i},sides[i].map(g=>h('div',{key:g.id,className:'mapGroup'+(!g.plan?' direct':g.children.length?'':' planOnly')},
     g.plan&&h('div',{className:'mapHub'},plan(g.plan)),
     g.children.length>0&&h('div',{className:'mapKids'},g.children.map(b=>card(b))))))
-  const [expanded,setExpanded]=React.useState(false)
-  const [floorExpanded,setFloorExpanded]=React.useState(false)
-  const [floorNarrow,setFloorNarrow]=React.useState(()=>typeof window!=='undefined'&&window.matchMedia('(max-width:680px)').matches)
   const floorListId=React.useId()
-  React.useEffect(()=>{const mq=window.matchMedia('(max-width:680px)'),sync=()=>setFloorNarrow(mq.matches);sync();mq.addEventListener('change',sync);return()=>mq.removeEventListener('change',sync)},[])
-  const mapRef=React.useRef(null),ghostRef=React.useRef(null)
   const logical=new Map([...working.map(b=>[b.taskId,{zone:workflowBucket(taskWorkflowState(b.task))==='waiting'?'floor':'map',state:eventWait(b.task)?'event-wait':b.task.status}]),
     ...owner.map(b=>[b.taskId,{zone:'owner',state:b.task.status}]),
     ...activePlans.map(p=>[p.id,{zone:reflowPlanIds.has(p.id)?'map':'floor',state:p.effective||p.status}]),
     ...ownerPlans.map(p=>[p.id,{zone:'owner',state:p.status}])])
   const known=new Map([...items(tasks?.tasks?.items),...items(tasks?.open_tasks?.items),...items(tasks?.plans?.recent?.items)].filter(t=>TASK_ID.test(t?.id)||PLAN_ID.test(t?.id)).map(t=>[t.id,t.status]))
-  useNodeLifecycle(mapRef,ghostRef,logical,known,tasksFresh&&completeMotionSnapshot(tasks),tasks?.generated_at,[expanded,floorExpanded,floorNarrow].join(':'))
+  useNodeLifecycle(mapRef,ghostRef,logical,known,tasksFresh&&completeMotionSnapshot(tasks),tasks?.generated_at,[allocation.capacity,allocation.compact,allocation.narrow,allocation.stacked,allocation.micro,floorNarrow].join(':'))
   const ownerPlanRows=ownerPlans.map(p=>({card:p,kind:'План',key:p.id,plan:true}))
   const ownerTaskRows=owner.map(b=>({card:b.task,kind:b.task.status==='REVIEW'?'Приёмка':'Согласование',key:b.taskId,plan:false}))
   const ownerRows=[...ownerPlanRows.slice(0,1),...ownerTaskRows.slice(0,1),...ownerPlanRows.slice(1),...ownerTaskRows.slice(1)]
-  const part=partitionPlanCards(tasks),ownerLimit=floorNarrow?1:2,ownerListId=floorListId+'-owner'
-  const ownerBar=ownerRows.length||part.ownerTotal?h('section',{className:'mapOwner mapFloor','aria-label':'Ждут меня','data-expanded':expanded?'yes':'no'},
-    h('h3',null,'Ждут меня · '+(part.ownerTotal+owner.length),h('small',null,'Планы '+part.ownerTotal+' · задачи '+owner.length)),
-    ownerRows.length>ownerLimit&&h('button',{className:'ownerMore floorMore',type:'button','aria-expanded':expanded,'aria-controls':ownerListId,onClick:()=>setExpanded(v=>!v)},expanded?'Свернуть':'Ещё '+(ownerRows.length-ownerLimit)),
-    h('div',{id:ownerListId,className:'ownerList mapFloorList'},ownerRows.slice(0,expanded?ownerRows.length:ownerLimit).map(r=>{
-      const t=r.card
-      return h('div',{key:r.key,className:'mapNode floorCard','data-owner-id':t.id,'data-workflow':tasksFresh?'owner':'unknown'},
-        h('button',{className:'ownerTask floorTask',type:'button',title:displayProjection?undefined:t.title,disabled:!!displayProjection||!t.path,onClick:displayProjection?undefined:()=>openCard(t)},
-          h('span',null,t.id+' · '+r.kind),h('strong',null,t.title||t.id)))
-    })),part.ownerTotal>ownerPlans.length&&h('span',{className:'floorSnapshot'},'В снимке показаны не все планы')):null
-  const activity=kernelActivity({roles,working,tasksFresh,sourceFresh,roleData,roleStatus,now:roleNow,unconfirmedAt})
+  const deferredButton=()=>deferredRecords.length?h('button',{type:'button',className:'mapDeferredInline','data-deferred-count':deferredRecords.length,'aria-haspopup':'dialog','aria-expanded':listOpen==='deferred',onClick:e=>openList(e,'deferred')},(tasksFresh?WORKFLOW_NAMES.deferred:'Последние: отложенные')+' · '+deferredRecords.length):null
+  const part=partitionPlanCards(tasks)
+  const ownerBar=ownerRows.length||part.ownerTotal?h('section',{className:'mapOwner mapFloor','data-snapshot-known':tasksFresh?'yes':'no','aria-label':'Ждут меня','data-expanded':'no'},
+    h('h3',null,(tasksFresh?'Ждут меня · ':'Последние: ждут меня · ')+(part.ownerTotal+owner.length),h('small',null,'Планы '+part.ownerTotal+' · задачи '+owner.length)),
+    h(FloorStack,{rows:ownerRows,zone:'owner',tasksFresh,displayProjection,detailEvents,openCard}),part.ownerTotal>ownerPlans.length&&h('span',{className:'floorSnapshot'},'По доступному снимку')):null
+  const activity=kernelActivity({roles,working,tasksFresh,sourceFresh:sourceFresh&&!observation?.truncated,roleData,roleStatus,now:roleNow,unconfirmedAt})
   const any=displayGroups.size>0
   // Show at most one plan and one task, then explicitly reveal the rest. Compact height is independent of queue length.
   const waitingPlanRows=floorPlans.map(p=>({card:p,key:p.id,kind:'План',detail:planInfo.get(p.id)?.label||WORKFLOW_NAMES.waiting,plan:true}))
   const waitingTaskRows=floorTasks.map(b=>({card:b.task,key:b.taskId,kind:eventWait(b.task)?'Событие':WORKFLOW_LABEL[b.task.status]||'Ожидание',detail:eventWait(b.task)?[b.task.wait.reason,b.task.wait.until&&'до '+b.task.wait.until].filter(Boolean).join(' · '):[b.task.status_note,b.task.block_reason,b.task.reason].filter(Boolean).join(' · '),plan:false}))
   const waitingRows=[...waitingPlanRows.slice(0,1),...waitingTaskRows.slice(0,1),...waitingPlanRows.slice(1),...waitingTaskRows.slice(1)]
-  const floorLimit=floorNarrow?1:2
-  const floorRows=floorExpanded?waitingRows:waitingRows.slice(0,floorLimit)
-  const floor=waitingRows.length?h('section',{className:'mapFloor','aria-label':WORKFLOW_NAMES.waiting,'data-expanded':floorExpanded?'yes':'no'},
-    h('h3',null,WORKFLOW_NAMES.waiting+' · '+waitingRows.length,h('small',null,'Планы '+floorPlans.length+' · Задачи '+floorTasks.length)),
-    waitingRows.length>floorLimit&&h('button',{className:'floorMore',type:'button','aria-expanded':floorExpanded,'aria-controls':floorListId,onClick:()=>setFloorExpanded(v=>!v)},floorExpanded?'Свернуть':'Ещё '+(waitingRows.length-floorLimit)),
-    h('div',{id:floorListId,className:'mapFloorList'},floorRows.map(r=>{
-      const t=r.card
-      return h('div',{key:r.key,className:r.plan?'mapPlan floorCard':'mapNode floorCard','data-plan':r.plan?t.id:undefined,'data-id':r.plan?undefined:t.id,'data-workflow':tasksFresh?'waiting':'unknown'},
-        h('button',{className:'floorTask',type:'button',title:displayProjection?undefined:[t.title,r.kind,r.detail].filter(Boolean).join(' · '),disabled:!!displayProjection||!t.path,onClick:displayProjection?undefined:()=>openCard(t)},h('span',null,t.id+' · '+r.kind),h('strong',null,t.title||t.id)))
-    })),
-    !motionReady&&h('span',{className:'floorSnapshot'},'По доступному снимку')):null
-  const deferredRecords=[...new Map([...knownTasks.filter(t=>taskWorkflowState(t)==='deferred'),...items(tasks?.plans?.items),...items(tasks?.plans?.paused?.items),...items(tasks?.plans?.recent?.items)].filter(t=>taskWorkflowState(t)==='deferred'||planWorkflowState(t,workflowCards)==='deferred').map(t=>[t.id,t])).values()]
-  const deferred=deferredRecords.length?h('details',{className:'mapDeferred'},h('summary',null,WORKFLOW_NAMES.deferred+' · '+deferredRecords.length),h('div',{className:'mapDeferredGrid'},deferredRecords.map(t=>h('button',{key:t.id,type:'button',disabled:!!displayProjection||!t.path,onClick:displayProjection?undefined:()=>openCard(t)},h('span',null,t.id+' · '+workflowCardLabel('deferred',PLAN_ID.test(t.id)?'plan':'task')),h('strong',null,t.title||t.id))))):null
+  const floor=waitingRows.length?h('section',{className:'mapFloor','data-snapshot-known':tasksFresh?'yes':'no','aria-label':WORKFLOW_NAMES.waiting,'data-expanded':'no'},
+    h('h3',null,(tasksFresh?WORKFLOW_NAMES.waiting:'Последние: в ожидании')+' · '+waitingRows.length,h('small',null,'Планы '+floorPlans.length+' · задачи '+floorTasks.length)),
+    h(FloorStack,{rows:waitingRows,zone:'waiting',tasksFresh,displayProjection,detailEvents,openCard}),deferredButton(),!motionReady&&h('span',{className:'floorSnapshot'},'По доступному снимку')):null
+  const detailState=r=>!tasksFresh?'Данные устарели':workflowCardLabel(r.plan?planWorkflowState(r.card,workflowCards):taskWorkflowState(r.card),r.plan?'plan':'task');
+  const detailExecutors=r=>{if(!r.branch)return [];const b=r.branch;return [...new Set([...(roles.dot?.links.some(x=>x.target?.id===b.taskId)?['Dot'+(roles.dot.links.some(x=>x.target?.id===b.taskId&&x.saved)?' · статус сохранён':' · работает')]:[]),...(directWhales.some(x=>!x.session&&x.task.id===b.taskId)?['DeepSeek'+(directWhales.find(x=>!x.session&&x.task.id===b.taskId)?.stale?' · статус сохранён':' · работает напрямую')]:[]),...(roles.byTask.get(b.taskId)||[]).map(x=>x.label+(x.client?' / '+clientName(x.client):'')+(x.savedStatus?' · статус сохранён':' · работает')),...b.agentRuns.map(x=>agentLabel(x.event)+' · выполняет'),...b.faded.map(x=>agentLabel(x.event)+' · нет свежего сигнала')])];}
+  const detailFields=r=>{const t=r.card,refs=r.branch?.activePlanIds||[];return [h('span',{key:'status',className:'detailStatus'},detailState(r)),...(!displayProjection?[h('strong',{key:'title'},t.title||t.id),refs.length?h('span',{key:'plans'},'Планы: '+refs.join(', ')):null,r.plan&&t.tasks?.length?h('span',{key:'tasks'},'Задачи: '+t.tasks.join(', ')):null,t.wait?.reason?h('span',{key:'wait'},'Ожидание: '+[t.wait.reason,t.wait.until].filter(Boolean).join(' · ')):null,t.status_note?h('span',{key:'note'},t.status_note):null,h('span',{key:'exec'},(detailExecutors(r).length?'Исполнители: '+detailExecutors(r).join('; '):r.branch?'Исполнитель не подтверждён':'')),(r.branch?.faded?.length||!tasksFresh)?h('span',{key:'fresh'},'Свежесть сигнала не подтверждена'):null]:[])];}
+  const listRecords=listOpen==='deferred'?deferredRecords.map(card=>({card,plan:PLAN_ID.test(card.id)})):listOpen==='active'?allocation.hidden:[]
+  const deferredGroups=()=>{const plans=listRecords.filter(r=>r.plan).sort((a,b)=>a.card.id.localeCompare(b.card.id)),tasks=listRecords.filter(r=>!r.plan).sort((a,b)=>a.card.id.localeCompare(b.card.id)),used=new Set();return {plans:plans.map(r=>({...r,children:tasks.filter(t=>!used.has(t.card.id)&&r.card.tasks?.includes(t.card.id)).map(t=>{used.add(t.card.id);return t})})),free:tasks.filter(t=>!used.has(t.card.id))}}
+  const listRow=(r,child=false)=>h('button',{key:r.card.id,type:'button',className:child?'deferredChild':undefined,disabled:!!displayProjection||!r.card.path,onClick:()=>{closeList();openCard(r.card)}},h('b',null,r.card.id),h('div',{className:'mapListRowDetail'},detailFields(r)),!displayProjection&&h('span',{className:'mapListAction'},'Открыть'))
+  const deferredTree=()=>{const groups=deferredGroups();return [...groups.plans.map(r=>h('section',{key:r.card.id,className:'deferredGroup','aria-label':'План '+r.card.id},listRow(r),r.children.length>0&&h('div',{className:'deferredChildren'},r.children.map(x=>listRow(x,true))))),groups.free.length>0?h('section',{key:'free',className:'deferredGroup','aria-label':'Отдельные задачи'},h('div',{className:'deferredGroupHead'},'Отдельные задачи · '+groups.free.length),groups.free.map(r=>listRow(r))):null]}
+
+  const listTitle=listOpen==='owner'?WORKFLOW_NAMES.owner:listOpen==='waiting'?WORKFLOW_NAMES.waiting:listOpen==='deferred'?WORKFLOW_NAMES.deferred:'Ещё активные карточки';
+  const list=h('dialog',{ref:listDialog,className:'mapListDialog','aria-labelledby':floorListId+'-dialog',onCancel:closeList,onClose:closeList},h('header',null,h('b',{id:floorListId+'-dialog'},listTitle+' · '+listRecords.length),h('button',{type:'button','aria-label':'Закрыть список',onClick:closeList},'×')),h('div',{className:'mapListBody'+(listOpen==='deferred'?' deferredTree':'')},listOpen==='deferred'?deferredTree():listRecords.map(r=>listRow(r))))
   const idle=motionReady&&!any&&!ownerBar&&!roles.dot&&!roles.core.length&&!unconfirmedAt
   return h('div',{className:'ahpc mapped',ref:mapRef},h('style',null,CSS+MAPCSS),
     h('div',{className:'mapViewport'},ownerBar,
-    h('div',{className:'ahpc-scene mapScene'+(!sizes[1]?' mono':'')+(any?'':' empty'),'data-waiting-ids':waitingRows.map(r=>r.key).join(','),'data-idle':idle?'yes':undefined,'data-motion-ready':motionReady?'yes':'no','data-dot-observation':dotObservation.state,'data-dot-proof':dotProjection.proof},side(0),h(Core,{large:idle,roleNodesJson:coreRolesJson,dotJson,dotState:dotObservation.state,dotEpoch:dotObservation.epoch,dotProofJson:JSON.stringify(dotObservation.proof||null),dotUnconfirmedAt:unconfirmedAt,dotUnconfirmedTasks:lastDotTasks.size,openCard,display:!!displayProjection,energized:working.some(b=>b.agentRuns.length||roles.byTask.has(b.taskId)||roles.dot?.links.some(x=>x.target?.id===b.taskId))}),side(1)),floor,deferred),
-    h('div',{className:'coreNotices',role:'status'},
-      h('div',{className:'kernelActivity',title:displayProjection?undefined:activity.status},h('span',{className:'kernelActivityState','data-active':activity.active.length?'yes':'no'},activity.status),activity.recent.length>0&&h('span',{className:'kernelActivityRecent'},'Недавно: '+activity.recent.map(r=>[clientName(r.client),r.phase==='done'?'этап завершён':'ошибка',r.task_id].join(' · ')).join('  |  '))),
-      !tasksFresh&&h('span',null,tasksLoading?'Загрузка задач…':'Снимок задач недоступен или устарел'),
-      !sourceFresh&&h('span',null,observation===null?'Загрузка событий…':'Источник событий недоступен'),
-      roleStatus==='unavailable'&&h('span',null,'Сигналы агентов недоступны'),
-      tasksFresh&&!completePlanSnapshot(tasks)&&h('span',null,'В снимке показаны не все планы'),
-      observation?.truncated&&h('span',null,'Часть событий не показана'),
-      staleNotice&&roles.dot&&h('span',null,'Другие задачи Dot · последнее подтверждение '+clock(staleNotice.at))),
+    h('div',{ref:sceneRef,className:'ahpc-scene mapScene'+(!sizes[1]?' mono':'')+(any?'':' empty'),style:{'--micro-cols':allocation.microCols||2,'--micro-rows':allocation.microRows||1,'--micro-height':(allocation.microHeight||20)+'px','--scene-height':size.height+'px','--core-narrow':Math.max(120,Math.min(220,(size.height-Math.max(...allocation.used)*63-92)*1.22))+'px'},'data-deferred-corner':deferredCorner?'yes':'no','data-layout':allocation.micro?'micro':allocation.narrow?'narrow':allocation.compact?'compact':'normal','data-narrow':allocation.narrow?'yes':'no','data-micro-pan':allocation.microPan?'yes':'no','data-micro-headers':allocation.microHeaders?'yes':'no','data-stacked':allocation.stacked?'yes':'no','data-capacity':allocation.capacity,'data-hidden-count':allocation.hidden.length,'data-waiting-ids':waitingRows.map(r=>r.key).join(','),'data-idle':idle?'yes':undefined,'data-motion-ready':motionReady?'yes':'no','data-dot-observation':dotObservation.state,'data-dot-proof':dotProjection.proof,'data-source-warning':!tasksLoading&&(activity.unavailable||activity.stale||directWhales.some(r=>r.stale))?(activity.unavailable?'unavailable':'stale'):undefined},side(0),h(Core,{large:idle,roleNodesJson:coreRolesJson,dotJson,dotState:dotObservation.state,dotEpoch:dotObservation.epoch,dotProofJson:JSON.stringify(dotObservation.proof||null),dotUnconfirmedAt:unconfirmedAt,dotUnconfirmedTasks:lastDotTasks.size,deepSeekJson:JSON.stringify(directWhales),openCard,display:!!displayProjection,energized:directWhales.length>0||working.some(b=>b.agentRuns.length||roles.byTask.has(b.taskId)||roles.dot?.links.some(x=>x.target?.id===b.taskId))}),side(1),deferredCorner&&h('div',{className:'mapDeferredCorner'},deferredButton())),floor),list,
     h('div',{className:'mapTransitionLayer',ref:ghostRef,'aria-hidden':'true'}))
 }
 
 const MAPCSS = `
+ .mapSourceWarning{align-self:center;max-width:100%;font-size:11px;color:#cbd5e1;padding:3px 9px;border:1px solid #8798ad55;border-radius:7px;background:#162336;flex:none;text-align:center}
  @keyframes card-work-breathe{0%,100%{opacity:.25}50%{opacity:.76}}
  .threads [data-card-flow=yes]:not([data-leave=yes]) .beamMain{animation:card-work-breathe 4.6s ease-in-out infinite}
  @keyframes last-dot-breathe{0%,100%{opacity:.72}50%{opacity:1}}
@@ -1289,6 +1502,42 @@ const MAPCSS = `
  .coreDotDock .coreDotOrb:hover{background:none;box-shadow:none}
  .coreDotDock .dotLivingSphere{--dot-size:clamp(90px,10vw,132px);position:relative;isolation:isolate;display:block;width:var(--dot-size);height:var(--dot-size);flex:none;overflow:visible;border:0;border-radius:0;background:none;box-shadow:none;animation:none}
  .coreDotDock svg.dotNeuralArt{width:100%;height:100%;overflow:visible;display:block;filter:drop-shadow(0 0 6px #77f3e675)}
+
+ .mapped .ahpc-core-whale{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .mapped .ahpc-core-whale>.coreDotSlot{grid-column:1;min-width:0}
+ .mapped .ahpc-core.ahpc-core-whale>:is(svg,canvas,.ahpc-core-label,.mapCoreRoles){grid-column:1/-1}
+ .mapped .ahpc-core-whale::before{grid-column:1/-1}
+ .coreWhaleDock{grid-row:1;grid-column:1/-1;position:relative;justify-self:center;align-self:start;text-align:center;z-index:3;padding-bottom:4px;min-width:0;max-width:100%;pointer-events:auto;animation:whale-entry .7s cubic-bezier(.18,.72,.24,1) both}
+ .whale-with-dot .coreWhaleDock{grid-column:2}
+ .coreWhaleDock .coreWhaleOrb{display:grid;justify-items:center;gap:3px;padding:0 5px;background:none;border:0;box-shadow:none;min-width:0;max-width:100%;text-align:center;pointer-events:auto;color:#dcf6ff}
+ .coreWhaleDock .agentCaption{display:grid;justify-items:center;gap:2px;max-width:100%;font-size:11px;line-height:1.2;color:#bde7ff}
+ .coreWhaleDock .agentCaption strong{font-size:15px;letter-spacing:.08em;color:#d9f5ff;text-shadow:0 0 10px #60b4ff88}
+  .coreWhaleDock .whaleActivity{font-weight:650;color:#e5f7ff;max-width:150px;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .coreWhaleDock .whaleFreshness{font-size:10px;color:#8fb9cf;white-space:nowrap}
+ .whaleLivingSphere{display:block;width:clamp(104px,11vw,150px);aspect-ratio:4/3;overflow:visible}
+ .whale-with-dot .whaleLivingSphere{width:clamp(85px,9vw,122px)}
+ .whale-with-dot .coreDotDock .dotLivingSphere{--dot-size:clamp(85px,8.8vw,110px)}
+ .whale-with-dot .coreDotOrb .agentCaption .dotFlowerActivity{max-width:130px}
+ .deepSeekWhaleArt,.ahpc-core:has(canvas) .coreWhaleDock svg.deepSeekWhaleArt{display:block;width:100%;height:100%;overflow:visible;filter:drop-shadow(0 0 7px #5995ff77)}
+ .whaleBody{transform-origin:70px 66px;animation:whale-swim 4.8s ease-in-out infinite}
+ .whaleTail{transform-origin:120px 65px;animation:whale-tail 2.8s ease-in-out infinite}
+ .whaleFlipper{transform-origin:80px 79px;animation:whale-flipper 3.6s ease-in-out infinite}
+ .whaleEye{transform-box:fill-box;transform-origin:center;animation:whale-blink 7s ease-in-out infinite}
+ .whaleSpray,.whaleBubbles{transform-origin:62px 25px;animation:whale-spray 4.8s ease-in-out infinite}
+ .whaleHalo{animation:whale-halo 4.8s ease-in-out infinite}
+ .whaleWorkerArt.agentPlasma{width:40px;height:32px;border:0;background:none;box-shadow:none;animation:none;overflow:visible}
+ .whaleWorkerArt[data-whale-stale=yes] svg *{animation:none!important}
+ .map-motion-paused .deepSeekWhaleArt *{animation-play-state:paused!important}
+ .coreWhaleOrb:focus-visible{outline:2px solid #75d8ff;outline-offset:3px;border-radius:12px}
+ @keyframes whale-swim{0%,100%{transform:translateY(2px) rotate(-2deg)}50%{transform:translateY(-3px) rotate(2deg)}}
+ @keyframes whale-tail{0%,100%{transform:rotate(-5deg)}50%{transform:rotate(8deg)}}
+ @keyframes whale-flipper{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(8deg)}}
+ @keyframes whale-blink{0%,34%,39%,100%{transform:scaleY(1)}36%{transform:scaleY(.10)}}
+ @keyframes whale-spray{0%,100%{opacity:.45;transform:translateY(2px) scale(.86)}45%,65%{opacity:.9;transform:translateY(-2px) scale(1.04)}}
+ @keyframes whale-halo{0%,100%{opacity:.6}50%{opacity:1}}
+ @keyframes whale-entry{from{opacity:0;transform:translateY(9px) scale(.86)}to{opacity:1;transform:none}}
+ @media(max-width:680px){.whaleLivingSphere,.whale-with-dot .whaleLivingSphere{width:90px}.coreWhaleDock .agentCaption strong{font-size:13px}.whale-with-dot .coreDotDock .dotLivingSphere{--dot-size:85px}.coreWhaleDock .whaleActivity{max-width:115px}}
+ @media(prefers-reduced-motion:reduce){.coreWhaleDock,.deepSeekWhaleArt *{animation:none!important;transition:none!important}}
  .dotFlowerArt{overflow:visible}
  .dotFlowerHalo{transform-origin:60px 60px;animation:dot-flower-halo 4.6s ease-in-out infinite}
  .dotFlowerBody{transform-origin:60px 64px;animation:dot-flower-float 4.8s ease-in-out infinite}
@@ -1355,6 +1604,7 @@ const MAPCSS = `
 .mapTransitionLayer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
  .ahpc.mapped{--card-neural-lattice:url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2080%22%20preserveAspectRatio%3D%22none%22%3E%3Cdefs%3E%3CradialGradient%20id%3D%22a%22%3E%3Cstop%20stop-color%3D%22%23fff%22%2F%3E%3Cstop%20offset%3D%22.3%22%20stop-color%3D%22%23a8fff7%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2373c8fd%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Ccircle%20cx%3D%22127.1%22%20cy%3D%2254.3%22%20r%3D%225.7%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%22127.1%22%20cy%3D%2254.3%22%20r%3D%221.7%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.84%22%2F%3E%3Ccircle%20cx%3D%22107.9%22%20cy%3D%2251.8%22%20r%3D%221.1%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.92%22%2F%3E%3Ccircle%20cx%3D%22106.6%22%20cy%3D%2239.5%22%20r%3D%220.8%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.79%22%2F%3E%3Ccircle%20cx%3D%2225.0%22%20cy%3D%2249.7%22%20r%3D%221.9%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.77%22%2F%3E%3Ccircle%20cx%3D%22146.5%22%20cy%3D%2251.5%22%20r%3D%221.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.60%22%2F%3E%3Ccircle%20cx%3D%2290.9%22%20cy%3D%2250.5%22%20r%3D%221.4%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.79%22%2F%3E%3Ccircle%20cx%3D%2274.1%22%20cy%3D%2237.4%22%20r%3D%221.4%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.68%22%2F%3E%3Ccircle%20cx%3D%2225.9%22%20cy%3D%2238.9%22%20r%3D%222.5%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2225.9%22%20cy%3D%2238.9%22%20r%3D%220.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.96%22%2F%3E%3Ccircle%20cx%3D%2214.7%22%20cy%3D%2226.2%22%20r%3D%220.9%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.80%22%2F%3E%3Ccircle%20cx%3D%2299.9%22%20cy%3D%2226.0%22%20r%3D%220.8%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.58%22%2F%3E%3Ccircle%20cx%3D%22123.4%22%20cy%3D%2235.0%22%20r%3D%220.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.92%22%2F%3E%3Ccircle%20cx%3D%2221.2%22%20cy%3D%2265.8%22%20r%3D%220.7%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.91%22%2F%3E%3Ccircle%20cx%3D%2221.7%22%20cy%3D%2216.3%22%20r%3D%221.9%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.75%22%2F%3E%3Ccircle%20cx%3D%2270.2%22%20cy%3D%2231.0%22%20r%3D%221.1%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.46%22%2F%3E%3Ccircle%20cx%3D%22127.5%22%20cy%3D%2220.8%22%20r%3D%226.0%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%22127.5%22%20cy%3D%2220.8%22%20r%3D%221.8%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.68%22%2F%3E%3Ccircle%20cx%3D%22110.2%22%20cy%3D%2237.8%22%20r%3D%221.0%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.50%22%2F%3E%3Ccircle%20cx%3D%2247.6%22%20cy%3D%2267.3%22%20r%3D%220.7%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.83%22%2F%3E%3Ccircle%20cx%3D%22109.7%22%20cy%3D%2230.1%22%20r%3D%221.2%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.57%22%2F%3E%3Ccircle%20cx%3D%22126.2%22%20cy%3D%2249.0%22%20r%3D%220.8%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.67%22%2F%3E%3Ccircle%20cx%3D%22108.8%22%20cy%3D%2250.5%22%20r%3D%220.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.65%22%2F%3E%3Ccircle%20cx%3D%2272.4%22%20cy%3D%2236.6%22%20r%3D%222.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.64%22%2F%3E%3Ccircle%20cx%3D%2210.7%22%20cy%3D%2214.1%22%20r%3D%223.7%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2210.7%22%20cy%3D%2214.1%22%20r%3D%221.1%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.93%22%2F%3E%3Ccircle%20cx%3D%22117.2%22%20cy%3D%2228.5%22%20r%3D%221.3%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.47%22%2F%3E%3Ccircle%20cx%3D%2274.4%22%20cy%3D%2211.7%22%20r%3D%221.7%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.71%22%2F%3E%3Ccircle%20cx%3D%22140.9%22%20cy%3D%2237.2%22%20r%3D%220.9%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.61%22%2F%3E%3Ccircle%20cx%3D%22131.5%22%20cy%3D%2227.9%22%20r%3D%221.4%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.69%22%2F%3E%3Ccircle%20cx%3D%2280.2%22%20cy%3D%2257.7%22%20r%3D%220.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.49%22%2F%3E%3Ccircle%20cx%3D%2298.0%22%20cy%3D%2245.6%22%20r%3D%221.6%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.48%22%2F%3E%3Ccircle%20cx%3D%2285.2%22%20cy%3D%2264.8%22%20r%3D%223.3%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2285.2%22%20cy%3D%2264.8%22%20r%3D%221.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.85%22%2F%3E%3Ccircle%20cx%3D%22143.9%22%20cy%3D%2243.2%22%20r%3D%221.5%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.98%22%2F%3E%3Ccircle%20cx%3D%22115.3%22%20cy%3D%2231.6%22%20r%3D%221.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.76%22%2F%3E%3Ccircle%20cx%3D%2260.9%22%20cy%3D%2236.6%22%20r%3D%221.7%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.79%22%2F%3E%3Ccircle%20cx%3D%2261.5%22%20cy%3D%2229.8%22%20r%3D%221.3%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.46%22%2F%3E%3Ccircle%20cx%3D%2243.3%22%20cy%3D%2244.0%22%20r%3D%221.1%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.56%22%2F%3E%3Ccircle%20cx%3D%2264.5%22%20cy%3D%228.3%22%20r%3D%221.3%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.98%22%2F%3E%3Ccircle%20cx%3D%2278.5%22%20cy%3D%2249.7%22%20r%3D%225.5%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2278.5%22%20cy%3D%2249.7%22%20r%3D%221.7%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.92%22%2F%3E%3Ccircle%20cx%3D%2296.8%22%20cy%3D%2257.4%22%20r%3D%221.9%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.66%22%2F%3E%3Ccircle%20cx%3D%2264.5%22%20cy%3D%2249.7%22%20r%3D%221.2%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.96%22%2F%3E%3Ccircle%20cx%3D%2275.6%22%20cy%3D%2229.3%22%20r%3D%221.5%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.61%22%2F%3E%3Ccircle%20cx%3D%22120.6%22%20cy%3D%2243.6%22%20r%3D%221.6%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.86%22%2F%3E%3Ccircle%20cx%3D%2245.9%22%20cy%3D%2225.4%22%20r%3D%221.2%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.74%22%2F%3E%3Ccircle%20cx%3D%22123.5%22%20cy%3D%2228.4%22%20r%3D%221.3%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.49%22%2F%3E%3Ccircle%20cx%3D%22117.3%22%20cy%3D%2265.2%22%20r%3D%224.9%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%22117.3%22%20cy%3D%2265.2%22%20r%3D%221.5%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.71%22%2F%3E%3Ccircle%20cx%3D%2223.8%22%20cy%3D%2229.2%22%20r%3D%221.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.59%22%2F%3E%3Ccircle%20cx%3D%2274.9%22%20cy%3D%2224.9%22%20r%3D%221.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.90%22%2F%3E%3Ccircle%20cx%3D%22137.8%22%20cy%3D%2248.3%22%20r%3D%221.8%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.73%22%2F%3E%3Ccircle%20cx%3D%2292.4%22%20cy%3D%2242.6%22%20r%3D%221.3%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.70%22%2F%3E%3Ccircle%20cx%3D%2230.7%22%20cy%3D%2252.4%22%20r%3D%220.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%221.00%22%2F%3E%3Ccircle%20cx%3D%2254.2%22%20cy%3D%2231.0%22%20r%3D%221.5%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.48%22%2F%3E%3Ccircle%20cx%3D%2286.3%22%20cy%3D%2253.7%22%20r%3D%222.3%22%20fill%3D%22url%28%23a%29%22%20opacity%3D%22.8%22%2F%3E%3Ccircle%20cx%3D%2286.3%22%20cy%3D%2253.7%22%20r%3D%220.7%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.92%22%2F%3E%3Ccircle%20cx%3D%2221.6%22%20cy%3D%2268.0%22%20r%3D%221.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.60%22%2F%3E%3Ccircle%20cx%3D%22142.2%22%20cy%3D%2215.4%22%20r%3D%220.8%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.96%22%2F%3E%3Ccircle%20cx%3D%22145.2%22%20cy%3D%2244.6%22%20r%3D%222.0%22%20fill%3D%22%23a1fff4%22%20opacity%3D%220.97%22%2F%3E%3Ccircle%20cx%3D%2299.4%22%20cy%3D%2223.3%22%20r%3D%221.6%22%20fill%3D%22%23d6c7ff%22%20opacity%3D%220.95%22%2F%3E%3Ccircle%20cx%3D%22121.3%22%20cy%3D%2263.3%22%20r%3D%221.9%22%20fill%3D%22%23eaf8ff%22%20opacity%3D%220.95%22%2F%3E%3Ccircle%20cx%3D%22126.8%22%20cy%3D%2265.5%22%20r%3D%221.6%22%20fill%3D%22%2380c8ff%22%20opacity%3D%220.79%22%2F%3E%3C%2Fsvg%3E')}
 .mapArrive{transform-origin:var(--birth-ox,50%) var(--birth-oy,50%);animation:map-assemble 1150ms linear both;will-change:transform,opacity}
+ .mapArrive[style*="--orchestrator-delay"],.mapArrive[style*="--orchestrator-delay"]::before,.mapArrive[style*="--orchestrator-delay"]::after,.mapArrive[style*="--orchestrator-delay"]>.ahpc-branch,.mapArrive[style*="--orchestrator-delay"]>.mapAgentDock,.mapArrive[style*="--orchestrator-delay"].mapPlan>*{animation-delay:var(--orchestrator-delay,0ms)!important}
 .mapHandoff{animation:map-handoff 850ms ease-out both}
 .mapArrive::after,.mapHandoff::after{content:"";position:absolute;inset:0;border-radius:17px;pointer-events:none;z-index:3;box-shadow:inset 0 0 22px #91eaff24,0 0 19px #83defb32;animation:map-glow 1080ms ease-out both}
 .mapDissolve{position:absolute;pointer-events:none;display:flex;align-items:center;padding:9px 12px;border-radius:16px;border:1px solid #72c5e5;background:linear-gradient(110deg,#15344b,#172233);color:#cbdef1;overflow:hidden;animation:map-dissolve 1260ms cubic-bezier(.42,0,.64,1) both}
@@ -1396,6 +1646,196 @@ const MAPCSS = `
 .mapped .direct .mapKids{margin-left:0}
 }
 
+
+/* product check: fixed viewport, measured capacity; only explicitly opened details/list scroll. */
+.mapped .mapViewport{overflow:hidden;scrollbar-gutter:auto;position:relative}
+.mapped .mapViewport>.mapScene{flex:1 1 0;min-height:0!important;min-width:0;overflow:hidden;align-content:center}
+.mapped .mapScene:not(.empty){grid-template-columns:minmax(0,1fr) minmax(150px,28%) minmax(0,1fr)!important;gap:2.5%;padding:8px 14px;grid-template-rows:minmax(0,1fr)!important}
+.mapped .mapScene.mono:not(.empty){grid-template-columns:minmax(0,1fr) minmax(150px,28%) minmax(0,1fr)!important}
+.mapped .mapScene .mapSide{width:100%;align-content:center;min-height:0;max-height:100%;gap:10px}
+.mapped .mapScene .mapGroup.direct,.mapped .mapScene .mapGroup.planOnly{width:94%}
+.mapped .mapScene .mapGroup{column-gap:8%}
+.mapped .mapScene .mapKids{gap:8px;margin:0}
+.mapped .mapScene .mapNode,.mapped .mapScene .mapPlan{scale:1!important;min-width:0}
+.mapped .mapScene .mapNode .ahpc-branch,.mapped .mapScene .mapPlan{min-width:0;overflow:hidden}
+.mapped .mapScene .mapNode strong,.mapped .mapScene .mapPlan>span:not(.mapNote){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.mapped .mapScene .mapNote,.mapped .mapScene .mapPlanRef,.mapped .mapScene .ahpc-branch-id{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.mapped .mapScene .mapAgents{flex-wrap:nowrap;overflow:hidden;max-width:100%;padding-top:3px;min-width:0;gap:4px}
+.mapped .mapScene .mapTaskRoles{flex-wrap:nowrap;min-width:0;overflow:hidden}
+.mapped .mapScene .mapAgent,.mapped .mapScene .mapRoleOrb{min-width:0;overflow:hidden;flex-shrink:1}
+.mapped .mapScene .mapSide .agentCaption{min-width:0;overflow:hidden}
+.mapped .mapScene .mapSide .agentCaption>span,.mapped .mapScene .mapSide .agentCaption>strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mapAgentExtra{font-size:10px;color:#98c9e3;align-self:center;flex:none}
+.mapped .mapScene[data-layout=compact] .mapSide,.mapped .mapScene[data-layout=narrow] .mapSide{gap:6px}
+.mapped .mapScene[data-layout=compact] .mapKids,.mapped .mapScene[data-layout=narrow] .mapKids{gap:6px}
+.mapped .mapScene[data-layout=compact] :is(.mapNode .ahpc-branch,.mapPlan),.mapped .mapScene[data-layout=narrow] :is(.mapNode .ahpc-branch,.mapPlan){padding:6px 8px;border-radius:8px;gap:2px;min-height:37px;max-height:42px}
+.mapped .mapScene[data-layout=compact] :is(.mapNode strong,.mapPlan>span:not(.mapNote)),.mapped .mapScene[data-layout=narrow] :is(.mapNode strong,.mapPlan>span:not(.mapNote)){display:block;font-size:12px;line-height:1.15;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:100%;font-weight:600}
+.mapped .mapScene[data-layout=compact] :is(.ahpc-branch-id,.mapPlan b),.mapped .mapScene[data-layout=narrow] :is(.ahpc-branch-id,.mapPlan b){font-size:11px;line-height:1.2;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.mapped .mapScene:is([data-layout=compact],[data-layout=narrow]) :is(.mapNote,.mapPlanRef){display:none}
+.mapped .mapScene:is([data-layout=compact],[data-layout=narrow]) .mapSide .mapAgents{max-height:21px;padding:0 0 0 5px;margin-top:1px}
+.mapped .mapScene:is([data-layout=compact],[data-layout=narrow]) .mapSide :is(.mapRoleOrb,.mapAgent){padding:1px 4px;border-radius:7px;gap:4px;max-height:20px}
+.mapped .mapScene:is([data-layout=compact],[data-layout=narrow]) .mapSide .agentPlasma{width:17px;height:17px;min-width:17px}
+.mapped .mapScene:is([data-layout=compact],[data-layout=narrow]) .mapSide .agentCaption{display:flex;gap:3px;align-items:center;font-size:9px}
+.mapped .mapScene:is([data-layout=compact],[data-layout=narrow]) .mapSide .agentCaption>*{font-size:9px;line-height:1.2}
+.mapped .mapScene:is([data-layout=compact],[data-layout=narrow]) .mapSide .agentCaption>span:nth-child(n+3){display:none}
+.mapped .mapScene:not(.empty) .ahpc-core{max-height:100%;width:min(100%,340px,calc(var(--scene-height,500px)*.66));min-height:0}
+.mapped .mapScene[data-layout=narrow]:not(.empty){display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:minmax(0,1fr) auto!important;align-items:center;gap:9px;padding:6px 9px}
+.mapped .mapScene[data-layout=narrow] .ahpc-core{grid-column:1/-1;grid-row:1;order:0;width:min(75%,var(--core-narrow,220px));max-width:220px;max-height:100%;justify-self:center;align-self:center;min-height:0}
+.mapped .mapScene[data-layout=narrow] .mapSide{grid-row:2;align-self:start;align-content:start;gap:5px}
+.mapped .mapScene[data-layout=narrow] .side0{grid-column:1}.mapped .mapScene[data-layout=narrow] .side1{grid-column:2}
+.mapped .mapScene[data-layout=narrow] .mapGroup{display:flex;flex-direction:column;gap:4px;width:100%;align-items:stretch}
+.mapped .mapScene[data-layout=narrow] .mapGroup.direct,.mapped .mapScene[data-layout=narrow] .mapGroup.planOnly{width:100%}
+.mapped .mapScene[data-layout=narrow] .mapHub{order:-1}.mapped .mapScene[data-layout=narrow] .mapKids{margin:0;gap:5px}
+.mapped .mapScene[data-layout=narrow] .coreDotSlot:is([data-live=yes],[data-unconfirmed=yes]){min-height:79px;margin-top:0;padding-bottom:2px}
+.mapped .mapScene[data-layout=narrow] .coreDotDock .dotLivingSphere{--dot-size:55px}
+.mapped .mapScene[data-layout=narrow] .dotUnconfirmedArt{width:55px;height:55px}
+.mapped .mapScene[data-layout=narrow] .whaleLivingSphere,.mapped .mapScene[data-layout=narrow] .whale-with-dot .whaleLivingSphere{width:58px}
+.mapped .mapScene[data-layout=narrow] .coreDotDock .agentCaption,.mapped .mapScene[data-layout=narrow] .coreWhaleDock .agentCaption{font-size:9px;max-height:34px;overflow:hidden}
+.mapped .mapScene[data-layout=narrow] .coreDotDock .agentCaption *, .mapped .mapScene[data-layout=narrow] .coreWhaleDock .agentCaption *{font-size:9px;line-height:1.1}
+.mapped .mapScene[data-layout=narrow] .mapCoreRoles{max-height:22px;overflow:hidden;margin-top:3px}
+.mapped .mapScene[data-layout=narrow] .aihub-brand{font-size:16px}
+.mapped .mapFloor{flex:none;min-height:0;flex-wrap:nowrap!important;gap:6px;margin:0 10px 4px;padding:4px 0;overflow:hidden}
+.mapped .mapOwner.mapFloor{margin:4px 10px 0;padding:4px 0}
+.mapped .mapFloor h3{min-width:0;flex:0 0 auto!important;font-size:11px;white-space:nowrap;line-height:1.2}
+.mapped .mapFloor h3 small{font-size:9px;line-height:1.2;margin-left:10px}
+.mapped .mapFloorList,.mapped .mapFloorList:has(.floorCard:nth-child(2)){flex:1 1 0!important;min-width:0;flex-wrap:nowrap;overflow:hidden}
+.mapped .mapFloor .floorCard{min-width:0;flex:1 1 0;width:auto}
+.mapped .mapFloor .floorTask{padding:4px 6px;font-size:10px;line-height:1.2;gap:1px}
+.mapped .mapFloor .floorMore{font-size:10px;padding:5px 6px;white-space:nowrap}
+.mapped .floorSnapshot{display:none}
+.mapOverflow{flex:none;text-align:center;min-height:25px;padding:0 6px 3px}
+.mapOverflow button,.mapped .mapDeferredButton{background:#14253a;border:1px solid #54799a88;color:#d1e4f4;border-radius:7px;padding:4px 9px;cursor:pointer;font:600 11px/1.25 system-ui;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mapOverflow button span{font-weight:400;color:#a8bdd1}.mapped .mapDeferredButton{align-self:flex-start;margin:0 10px 5px;color:#a5b4c7;background:transparent;border-color:#8798ad44}
+.mapOverflow button:is(:hover,:focus-visible),.mapDeferredButton:is(:hover,:focus-visible){border-color:#9bddff;background:#203953}
+.mapDetailOverlay{position:absolute;z-index:25;width:min(350px,calc(100% - 18px));max-height:min(235px,calc(100% - 18px));overflow:auto;border:1px solid #85c9ecaa;border-radius:12px;background:#13253a;box-shadow:0 18px 40px #000a;padding:10px;display:grid;gap:8px;color:#edf6ff;font:12px/1.45 system-ui;overscroll-behavior:contain}
+.mapDetailOverlay header,.mapListDialog header{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#b6e8ff;font-size:13px}
+.mapDetailOverlay header button,.mapListDialog header button{color:#eaf4ff;background:#1b354d;border:1px solid #557796;border-radius:6px;width:30px;height:28px;cursor:pointer;font-size:18px}
+.mapDetailBody,.mapListRowDetail{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}.mapDetailBody>strong{font-size:13px}.detailStatus{color:#b1c9dd}
+.mapDetailOpen{background:#244b65;border:1px solid #79bce0;color:#e9f7ff;border-radius:7px;padding:7px;cursor:pointer}
+.mapListDialog{width:min(680px,calc(100vw - 24px));max-height:min(75vh,680px);margin:auto;border:1px solid #6d9ebc;border-radius:14px;background:#122235;color:#e5effa;padding:12px;box-shadow:0 18px 70px #000a;overflow:hidden}
+.mapListDialog[open]{display:flex;flex-direction:column;gap:10px}.mapListDialog::backdrop{background:#071321b8}
+.mapListBody{display:grid;gap:5px;overflow:auto;min-height:0;overscroll-behavior:contain;padding:2px 5px 2px 2px}
+.mapListBody>button{display:grid;grid-template-columns:90px minmax(0,1fr) auto;gap:8px;align-items:start;text-align:left;color:#e8f4ff;background:#172e44;border:1px solid #466a88;border-radius:8px;padding:8px;cursor:pointer;font:11px/1.4 system-ui}
+.mapListBody>button:disabled{opacity:.82;cursor:default}.mapListBody>button:is(:hover,:focus-visible):not(:disabled){border-color:#96ddff;background:#24425b}.mapListAction{color:#a8ddff}
+.mapListDialog button:focus-visible,.mapDetailOverlay button:focus-visible{outline:2px solid #b8ecff;outline-offset:2px}
+@media(max-width:360px){.app-shell:has(.ahpc.mapped) .app-header{padding:7px 10px;gap:5px}.app-shell:has(.ahpc.mapped) .app-header .brand{min-width:70px;flex:1 0 auto;gap:5px}.app-shell:has(.ahpc.mapped) .app-header .brand-mark{width:27px;height:27px;flex:0 0 27px}.app-shell:has(.ahpc.mapped) .app-header .brand-mark svg{width:20px;height:20px}.app-shell:has(.ahpc.mapped) .app-header .brand h1{font-size:14px;white-space:nowrap}.app-shell:has(.ahpc.mapped) .app-header .brand p{display:none}.app-shell:has(.ahpc.mapped) .app-header .header-actions{gap:4px;flex:0 1 auto}.app-shell:has(.ahpc.mapped) .app-header .display-enter{font-size:9px;max-width:105px;white-space:normal;padding:4px 6px}.app-shell:has(.ahpc.mapped) .app-header .connection{font-size:9px;white-space:nowrap}.app-shell:has(.ahpc.mapped) .app-header .icon-button{width:28px;height:28px;min-width:28px}}
+@media(max-width:680px){.ahpc.mapped{padding:4px}.mapped .mapFloor{margin-inline:5px}.mapped .mapFloor h3 small{font-size:8px}.mapOverflow button span{font-size:10px}.mapListBody>button{grid-template-columns:75px minmax(0,1fr)}.mapListAction{display:none}.mapDetailOverlay{max-height:min(230px,calc(100% - 18px))}.mapped .mapScene.empty .ahpc-core{width:min(85%,280px)}}
+@media(prefers-reduced-motion:reduce){.mapDetailOverlay,.mapListDialog,.mapOverflow button{animation:none!important;transition:none!important}}
+
+/* product check stacked owner/wait strips: all real cards, fixed section height. */
+.mapped .mapFloor{height:42px;min-height:42px;max-height:42px}
+.mapped .mapFloor .floorStack{display:block;overflow-x:auto;overflow-y:hidden;min-width:0;flex:1 1 0!important;scrollbar-width:none;overscroll-behavior-x:contain;touch-action:pan-x;padding:1px 0;height:35px;flex-wrap:nowrap!important;position:relative}
+.mapped .mapFloor .floorStack::-webkit-scrollbar{display:none}
+.mapped .mapFloor .floorStackTrack{display:flex;align-items:center;width:max-content;min-width:100%;height:100%;padding:0 2px;gap:0}
+.mapped .mapFloor .floorStack .floorCard{flex:0 0 var(--stack-card);width:var(--stack-card);max-width:var(--stack-card);min-width:0;height:33px;position:relative;margin-inline-end:calc(var(--stack-peek) - var(--stack-card));border-radius:7px;background:#18243a;box-shadow:-3px 0 7px #050e1caa;overflow:hidden}
+.mapped .mapFloor .floorStack .floorCard:last-child{margin-inline-end:0}
+.mapped .mapOwner .floorStack .floorCard{background:#28271f;box-shadow:-3px 0 7px #050c16aa}
+.mapped .mapFloor .floorStack[data-stack-overlap=no] .floorCard{box-shadow:none}
+.mapped .mapFloor .floorStack .floorCard:is(:hover,:focus-within){z-index:1000!important;border-color:#c1b3ec;background:#26304d}
+.mapped .mapOwner .floorStack .floorCard:is(:hover,:focus-within){border-color:#f5bd59;background:#3d3428}
+.mapped .mapFloor .floorStack .floorTask{display:grid;height:100%;min-width:0;padding:3px 6px;overflow:hidden;gap:1px}
+.mapped .mapFloor .floorStack .floorTask:focus-visible{outline-offset:-2px}
+.mapped .mapFloor .floorStack[data-stack-overlap=yes] .floorCard:not(:last-child) .floorTask span{font-size:10px}
+.mapped .mapFloor .floorStack .floorCard .floorTask strong{font-size:10px}
+@media(max-width:680px){.mapped .mapFloor{height:40px;min-height:40px;max-height:40px}.mapped .mapFloor .floorStack{height:32px}.mapped .mapFloor .floorStack .floorCard{height:30px}.mapped .mapFloor .floorStack .floorTask{padding:2px 5px}}
+
+/* product check: same tile raises out of the existing slot, not a detail overlay. */
+.mapped .mapScene{position:relative}
+/* Remove the static scale containing block only while raised, for fixed positioning. */
+.mapped .floorCard[data-tile-raised=yes],.mapped .mapScene :is(.mapNode,.mapHub)[data-tile-raised=yes]{height:var(--raise-parent-height)!important;min-height:var(--raise-parent-height)!important;scale:none!important;transform:none!important;overflow:visible!important;z-index:1200!important}
+/* The floor slot preserves geometry only while its original button flies out.
+   No parent fill, border, or shadow may masquerade as a second card. */
+.mapped .mapFloor .floorStack .floorCard[data-tile-raised=yes]{background:transparent!important;border-color:transparent!important;box-shadow:none!important;outline:none!important}
+.mapped .mapScene .mapSide:has([data-raised=yes]){z-index:15}
+.mapped :is(.floorTask,.ahpc-branch,.mapPlan)[data-raised=yes]{position:fixed!important;left:var(--raise-left)!important;top:var(--raise-top)!important;bottom:auto!important;width:var(--raise-width)!important;max-width:calc(100vw - 16px)!important;height:auto!important;max-height:none!important;min-height:0!important;scale:none!important;transform:none;z-index:1500!important;display:grid!important;gap:4px!important;padding:8px 11px!important;overflow:visible!important;white-space:normal!important;border-radius:10px!important;box-shadow:0 13px 34px #020b15c9!important;background:#182e43!important;transition:box-shadow 130ms ease,border-color 130ms ease;cursor:pointer}
+.mapped :is(.floorTask,.ahpc-branch,.mapPlan)[data-raised=yes][data-raise-anchor=bottom]{top:auto!important;bottom:var(--raise-bottom)!important}
+.mapped .mapOwner .floorTask[data-raised=yes]{background:#392f22!important;border:1px solid #f5bd59!important}
+.mapped .mapFloor:not(.mapOwner) .floorTask[data-raised=yes]{background:#302842!important;border:1px solid #a78bfa!important}
+.mapped :is(.floorTask,.ahpc-branch,.mapPlan)[data-raised=yes] :is(strong,b,span){display:block!important;white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere!important;-webkit-line-clamp:unset!important;font-size:12px!important;line-height:1.3!important}
+.mapped :is(.floorTask,.ahpc-branch,.mapPlan)[data-raised=yes] strong{font-size:13px!important}
+.mapped :is(.floorTask,.ahpc-branch,.mapPlan)[data-raised=yes]:focus-visible{outline:2px solid #a4daf5;outline-offset:2px}
+@media(prefers-reduced-motion:reduce){.mapped [data-raised=yes]{transition:none!important}}
+
+/* Dense desktop map: actual vertical overlapping cards, safe visible peek. */
+.mapped .mapScene[data-stacked=yes] .mapSide{gap:4px}
+.mapped .mapScene[data-stacked=yes] .mapKids{gap:0}
+.mapped .mapScene[data-stacked=yes] .mapKids>.mapNode+.mapNode{margin-top:-7px}
+.mapped .mapScene[data-stacked=yes] .mapSide>.mapGroup+.mapGroup{margin-top:-6px}
+.mapped .mapScene[data-stacked=yes] .mapNode{position:relative;isolation:auto}
+.mapped .mapScene[data-stacked=yes] .mapNode+.mapNode{z-index:4}
+.mapped .mapScene[data-stacked=yes] .mapNode:has(.mapAgents){margin-bottom:5px}
+.mapped .mapScene[data-stacked=yes] .mapNode .ahpc-branch{border-radius:8px;box-shadow:0 -2px 7px #030d1d66}
+.mapped .mapScene[data-stacked=yes] .mapGroup .mapHub{z-index:2}
+.mapped .mapScene :is(.mapNode,.mapHub)[data-tile-raised=yes]{position:relative!important;transition:none!important;will-change:auto!important}
+.mapped .mapScene .mapNode[data-tile-raised=yes]{padding-top:var(--raise-button-height);box-sizing:border-box}
+.mapped .mapScene :is(.ahpc-branch,.mapPlan)[data-raised=yes][data-raise-scene=yes]{position:absolute!important;left:var(--raise-local-left)!important;top:var(--raise-local-top)!important;bottom:auto!important}
+.mapped .mapScene :is(.ahpc-branch,.mapPlan)[data-raised=yes][data-raise-scene=yes][data-raise-anchor=bottom]{top:auto!important;bottom:var(--raise-local-bottom)!important}
+
+/* Deferred access lives in an existing strip/overflow row, never another full row. */
+.mapped .mapDeferredInline{flex:0 0 auto;max-width:44%;font:600 11px/1.25 system-ui;color:#a5b4c7;background:#152233;border:1px solid #8798ad55;border-radius:7px;padding:4px 7px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mapped .mapFloor .mapDeferredInline{order:4;margin-inline-start:auto;}
+.mapped .mapDeferredInline:is(:hover,:focus-visible){border-color:#a9c6dd;background:#20344a;color:#e0ecf8}
+.mapped .mapOverflow{display:flex;align-items:center;justify-content:center;gap:8px}
+.mapped .mapOverflow .mapDeferredInline{max-width:44%}
+.mapped .mapDeferredCorner{position:absolute;right:8px;bottom:4px;z-index:3;max-width:44%}
+.mapped .mapDeferredCorner .mapDeferredInline{max-width:100%}
+.mapped .mapScene[data-deferred-corner=yes]{padding-bottom:32px!important}
+@media(max-width:680px){.mapped .mapDeferredInline{font-size:10px;padding:3px 5px}.mapped .mapDeferredCorner{bottom:4px;top:auto;right:5px}}
+.mapListBody.deferredTree{gap:10px}
+.deferredGroup{display:grid;gap:5px;min-width:0}
+.deferredGroupHead{color:#a7bcd0;font:600 11px/1.3 system-ui;padding:2px 1px;letter-spacing:.01em}
+.deferredChildren{display:grid;gap:5px;padding-left:12px;border-left:1px solid #6b829d88;margin-left:9px;min-width:0}
+.deferredTree :is(.deferredGroup,.deferredChildren)>button{display:grid;grid-template-columns:90px minmax(0,1fr) auto;gap:8px;align-items:start;text-align:left;color:#e8f4ff;background:#172e44;border:1px solid #466a88;border-radius:8px;padding:8px;cursor:pointer;font:11px/1.4 system-ui}
+.deferredTree .deferredChildren>button{background:#131f2e;border-color:#344b64}
+.deferredTree :is(.deferredGroup,.deferredChildren)>button:is(:hover,:focus-visible):not(:disabled){border-color:#96ddff;background:#24425b}
+.deferredTree :is(.deferredGroup,.deferredChildren)>button:disabled{opacity:.82;cursor:default}
+@media(max-width:680px){.deferredTree :is(.deferredGroup,.deferredChildren)>button{grid-template-columns:75px minmax(0,1fr)}.deferredChildren{padding-left:7px;margin-left:4px}}
+
+/* All visible dense mode: no overflow list; actual groups and exact links retained. */
+.mapped .mapSide :is(.mapAgent,.mapRoleOrb){border:0!important;background:transparent!important;box-shadow:none!important;padding:1px 3px!important}
+.mapped .mapSide :is(.mapAgent,.mapRoleOrb):is(:hover,:focus-visible){background:#ffffff08!important}
+.mapped .mapScene[data-layout=micro] .mapSide{display:grid!important;grid-template-columns:repeat(var(--micro-cols),minmax(0,1fr));grid-auto-rows:var(--micro-height);gap:2px;align-content:center;justify-content:stretch;align-items:stretch;min-height:0;overflow:visible}
+.mapped .mapScene[data-layout=micro] .mapSide :is(.mapGroup,.mapKids){display:contents!important}
+.mapped .mapScene[data-layout=micro] .mapHub{display:block!important;min-width:0;min-height:0;position:relative;grid-row:auto!important;grid-column:auto!important}
+.mapped .mapScene[data-layout=micro][data-micro-headers=yes] .mapHub{grid-column:1/-1!important;width:min(100%,160px);justify-self:start}
+.mapped .mapScene[data-layout=micro][data-micro-headers=yes] .side0 .mapHub{justify-self:end}
+.mapped .mapScene[data-layout=micro] .mapNode{margin:0!important;min-height:0;max-height:var(--micro-height);width:100%;position:relative;z-index:2;grid-row:auto!important;grid-column:auto!important}
+.mapped .mapScene[data-layout=micro] :is(.mapNode .ahpc-branch,.mapPlan){height:var(--micro-height)!important;min-height:0!important;max-height:var(--micro-height)!important;width:100%;padding:2px 4px;border-radius:5px;gap:0;display:flex;align-items:center;overflow:hidden;font:600 10px/1.1 system-ui;white-space:nowrap;text-align:left;box-shadow:none!important}
+.mapped .mapScene[data-layout=micro] .mapPlan{border-style:dashed;background:#172b3b}
+.mapped .mapScene[data-layout=micro] .microCardLabel{display:flex;align-items:center;gap:1px;min-width:0;white-space:nowrap;font-size:10px;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.mapped .mapScene[data-layout=micro] .microId{flex:none;max-width:100%;white-space:nowrap}
+.mapped .mapScene[data-layout=micro] .microStatus{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}
+.mapped .mapScene[data-layout=micro] :is(.mapTitle,.mapNode .ahpc-branch>strong,.mapNote,.mapPlanRef,.mapAgents){display:none!important}
+.mapped .mapScene[data-layout=micro] .mapNode[data-workflow=running] .ahpc-branch::after{display:none}
+.mapped .mapScene[data-layout=micro] .mapNode[data-tile-raised=yes]{max-height:none;overflow:visible!important}
+.mapped .mapScene[data-layout=micro] :is(.ahpc-branch,.mapPlan)[data-raised=yes]{height:auto!important;max-height:none!important;display:grid!important;min-height:0!important;gap:4px;padding:8px 11px!important}
+.mapped .mapScene[data-layout=micro] :is(.ahpc-branch,.mapPlan)[data-raised=yes] :is(.mapTitle,strong,.mapNote,.mapPlanRef){display:block!important}
+.mapped .mapScene[data-layout=micro] :is(.ahpc-branch,.mapPlan)[data-raised=yes] .microCardLabel{display:flex!important;white-space:normal!important;overflow:visible!important}
+.mapped .mapScene[data-layout=micro] :is(.ahpc-branch,.mapPlan)[data-raised=yes] .microStatus{display:inline!important;white-space:normal!important}
+.mapped .mapScene[data-layout=micro][data-narrow=yes]{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:minmax(0,1fr) auto!important;align-items:center;gap:4px;padding:3px 4px}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .mapSide{grid-row:2;gap:1px;align-self:start;grid-auto-rows:var(--micro-height)}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .side0{grid-column:1}.mapped .mapScene[data-layout=micro][data-narrow=yes] .side1{grid-column:2}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .ahpc-core{grid-column:1/-1;grid-row:1;order:0;width:clamp(62px,calc(var(--scene-height) - var(--micro-rows)*var(--micro-height) - var(--micro-rows)*1px - 65px),170px);max-width:170px;max-height:100%;justify-self:center;align-self:center;min-height:0}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .coreDotSlot:is([data-live=yes],[data-unconfirmed=yes]){min-height:43px;margin-top:0;padding-bottom:0}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .coreDotDock .dotLivingSphere{--dot-size:32px}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .dotUnconfirmedArt{width:32px;height:32px}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .whaleLivingSphere,.mapped .mapScene[data-layout=micro][data-narrow=yes] .whale-with-dot .whaleLivingSphere{width:35px}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .coreDotDock .agentCaption,.mapped .mapScene[data-layout=micro][data-narrow=yes] .coreWhaleDock .agentCaption{font-size:8px;max-height:23px;overflow:hidden}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .coreDotDock .agentCaption *, .mapped .mapScene[data-layout=micro][data-narrow=yes] .coreWhaleDock .agentCaption *{font-size:8px;line-height:1.1}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .mapCoreRoles{max-height:14px;overflow:hidden;margin-top:1px}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .aihub-brand{font-size:12px}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] :is(.mapNode .ahpc-branch,.mapPlan){font-size:8px;padding:1px 2px;border-radius:3px}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .microCardLabel{font-size:8px;gap:1px;max-width:100%}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .microStatus{font-size:0;display:block;width:4px;height:4px;border-radius:50%;background:currentColor;flex:none}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] :is(.mapNode .ahpc-branch,.mapPlan)[data-raised=yes] .microStatus{font-size:12px!important;width:auto;height:auto;background:none}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] :is(.mapNode .ahpc-branch,.mapPlan)[data-raised=yes]{padding:8px 11px!important}
+
+.mapped .mapScene[data-layout=micro] .microCardLabel{font-size:9.5px;gap:1px}
+.mapped .mapScene[data-layout=micro] .threads .beamEdge{opacity:.68}
+.mapped .mapScene[data-layout=micro][data-narrow=yes] .microCardLabel{font-size:8px}
+.mapped .mapScene[data-layout=micro][data-micro-pan=yes] .mapSide{max-height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;align-content:start;touch-action:pan-y}
+.mapped .mapScene[data-layout=micro][data-narrow=yes][data-micro-pan=yes]{grid-template-rows:minmax(72px,1fr) minmax(0,calc(100% - 78px))!important}
+.mapped .mapScene[data-layout=micro][data-narrow=yes][data-micro-pan=yes] .mapSide{height:100%;max-height:100%}
 `
 const CSS = `
 .ahpc{--ahpc-muted:#a9bbd7;--ahpc-blue:#8de0ff;--ahpc-line:#31466a;color:#edf5ff;background:#080e20;border:1px solid #2b3a5a;border-radius:16px;overflow:hidden;min-width:0;padding:clamp(12px,2vw,26px);font-size:14px;line-height:1.45}
@@ -1746,7 +2186,7 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
  .threads .beamEdge[data-dim=no] .beamGlow{stroke-width:9.2;opacity:.20}
  .threads .beamEdge[data-dim=no] .beamMain{stroke-width:2.3;opacity:.88}
 .threads .beamEdge[data-leave=yes] :is(.signal,.signalTrail){display:none}
- .threads .beamEdge[data-dot-edge=yes][data-enter=yes] .beamLine{animation:beam-grow 620ms 700ms cubic-bezier(.17,.71,.26,1) both}
+ .threads .beamEdge:is([data-dot-edge=yes],[data-deepseek-edge=yes])[data-enter=yes] .beamLine{animation:beam-grow 620ms 700ms cubic-bezier(.17,.71,.26,1) both}
  .threads .beamEdge[data-dot-edge=yes][data-enter=yes][data-dot-cycle=alt] .beamLine{animation-name:dot-beam-grow-alt}
  @keyframes dot-beam-grow-alt{0%{stroke-dashoffset:100}100%{stroke-dashoffset:0}}
  .threads .beamEdge[data-dot-edge=yes][data-leave=yes]{animation:beam-return 340ms ease-in both}
@@ -1772,6 +2212,10 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
  .mapped .mapFloor[data-expanded=yes] .floorMore{order:0;margin-left:0}
  .mapped .mapFloor .floorSnapshot{order:3;font:11px/1.4 system-ui;color:#b0bac8}
  .mapped .mapFloor [data-workflow=unknown]{opacity:.8}
+ .mapped .mapFloor[data-snapshot-known=no] :is(h3,.floorTask span,.floorMore){color:#b0bac8!important}
+ .mapped .mapFloor[data-snapshot-known=no] h3::before{background:#b0bac8!important}
+ .mapped .mapFloor[data-snapshot-known=no] :is(.floorCard,.floorMore){border-color:#8798ad66!important}
+
  @media(max-width:680px){.mapped .mapFloor{gap:6px;margin:0 8px 6px;padding:6px 0}.mapped .mapFloor h3{min-width:0;flex:1 0 100%}.mapped .mapFloorList,.mapped .mapFloorList:has(.floorCard:nth-child(2)){flex:1 1 160px}.mapped .mapFloor .floorCard{width:auto;flex:1 1 160px}.mapped .mapFloor[data-expanded=yes] .floorCard{max-width:none}}
  @media(prefers-reduced-motion:reduce){.mapped .mapFloor .floorCard{transition:none!important}}
  .mapped .mapOwner.mapFloor{margin:8px 12px 0;border-top:1px solid transparent;border-bottom:1px solid #f5bd5948}
@@ -1801,7 +2245,7 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
  document.head.append(style)
  const ns='http://www.w3.org/2000/svg'
  const motion=matchMedia('(prefers-reduced-motion: reduce)')
- let scene,svg,defs,frame=0,followUntil=0,serial=0,initialized=false,wasReady=false
+ let scene,svg,defs,frame=0,followUntil=0,serial=0,initialized=false,wasReady=false,lastLayout=''
  const edges=new Map(),observed=new Set()
  const queue=()=>{if(!frame&&!document.hidden)frame=requestAnimationFrame(draw)}
  const watch=new ResizeObserver(queue)
@@ -1811,14 +2255,14 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
  function reset(){
    watch.disconnect();observed.clear()
    for(const e of edges.values())stopEdge(e)
-   edges.clear();svg?.remove();svg=defs=null;initialized=false;wasReady=false
+   edges.clear();svg?.remove();svg=defs=null;initialized=false;wasReady=false;lastLayout=''
  }
  function draw(ms){
    frame=0
    const current=document.querySelector('.mapScene')
    if(scene!==current){reset();scene=current}
    if(!scene||document.hidden)return
-   const box=scene.getBoundingClientRect(),small=getComputedStyle(scene).display==='flex'
+   const box=scene.getBoundingClientRect(),small=scene.dataset.layout==='narrow'||scene.dataset.narrow==='yes'
    if(!box.width||!box.height)return
    const core=scene.querySelector('.ahpc-core canvas')||scene.querySelector('.ahpc-core > svg')||scene.querySelector('.ahpc-core svg')
    if(!core)return
@@ -1837,15 +2281,25 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
      const r=rect(orb||dock)
      const slot=dock.closest?.('.coreDotSlot')
       const streams=dock.dataset.dotStreams?.split(',').filter(Boolean)||[]
-      const lanes=dock.dataset.dotIndependent==='yes'?[]:streams.length?streams.slice(0,16):['']
+      const lanes=orchestratorLanes(streams,'dot:core')
       const streamEpochs=new Map((dock.dataset.dotStreamEpochs||'').split(',').filter(Boolean).map(x=>x.split(':')))
-      if(r.w&&r.h)for(const [i,key] of lanes.entries()){
+      if(r.w&&r.h)for(const [i,lane] of lanes.entries()){
         const spread=lanes.length>1?(i-(lanes.length-1)/2)*Math.min(13,105/lanes.length):0
-        const epoch=key?streamEpochs.get(key):slot?.dataset.dotEpoch
+        const epoch=lane.root?slot?.dataset.dotEpoch:streamEpochs.get(lane.taskId)
         // Modern flow without a projected current public-identity epoch is not evidence.
-        if(key&&!epoch)continue
-        links.set(key?'dot:core:'+key:'dot:core',{a:[r.x+r.w/2+spread*.45,r.y+r.h*(orb?.nodeType===1?.83:1)],b:[c.x+c.w/2+spread,c.y+c.h*.34],side:1,kind:1,dim:false,small:false,lane:0,dot:true,source:false,born:!!slot?.classList.contains?.('dotBorn'),epoch})
+        if(!lane.root&&!epoch)continue
+        links.set(lane.id,{a:[r.x+r.w/2+spread*.45,r.y+r.h*(orb?.nodeType===1?.83:1)],b:[c.x+c.w/2+spread,c.y+c.h*.34],side:1,kind:1,dim:false,small:false,lane:0,dot:true,source:false,born:!!slot?.classList.contains?.('dotBorn'),epoch,root:lane.root,routeKey:lane.taskId})
       }
+   }
+   const whales=scene.querySelector('.coreWhaleDock[data-direct-deepseek=yes]')
+    const blueTasks=new Set(scene.dataset.motionReady==='yes'?(whales?.dataset.whaleTaskIds||'').split(',').filter(id=>TASK_ID.test(id)):[])
+   if(whales){
+     const wr=rect(whales.querySelector('.whaleLivingSphere')||whales)
+     const lanes=orchestratorLanes([...blueTasks],'deepseek:core')
+     if(wr.w&&wr.h)for(const [i,lane] of lanes.entries()){
+       const spread=(i-(lanes.length-1)/2)*Math.min(12,100/lanes.length)
+       links.set(lane.id,{a:[wr.x+wr.w/2+spread*.45,wr.y+wr.h*.72],b:[c.x+c.w/2+spread,c.y+c.h*.32],side:1,kind:1,dim:false,small:false,lane:0,whale:true,source:false,root:lane.root,routeKey:lane.taskId,born:whales.dataset.whaleBorn==='yes'})
+     }
    }
    const quiet=scene.querySelector('.dotUnconfirmed[data-last-dot-tasks]')
    if(quiet){const r=rect(quiet.querySelector?.('.dotUnconfirmedArt')||quiet);if(r.w&&r.h)links.set('dot:last:core',{a:[r.x+r.w/2,r.y+r.h*.86],b:[c.x+c.w/2,c.y+c.h*.34],side:1,kind:0,dim:true,small:false,lane:0,quietDot:true,source:false})}
@@ -1870,20 +2324,21 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
      const side=group.closest('.side0')?-1:1
      // Originate within the plasma; gradient fades the innermost segment,
      // and the actual canvas/SVG is layered above the physical ray.
-     const from=[c.x+c.w*(small?.35:.5+side*.11),c.y+c.h*.49]
-     const connect=(id,a,b,kind,dim,inside,source,dotRoute,targetId,parentId,cardFlow=false)=>{
+     const from=[c.x+c.w*(small?.5+side*.15:.5+side*.11),c.y+c.h*.49]
+     const connect=(id,a,b,kind,dim,inside,source,dotRoute,targetId,parentId,cardFlow=false,deepSeek=false)=>{
        if(!b||!b.w||!b.h)return
-       const end=[b.x+(small?0:side<0?b.w:0),b.y+b.h/2]
-       const lane=inside?Math.max(6,b.x-13):12+(side+1)*4
-       links.set(id,{a,b:end,side,kind,dim,small,lane,source,dotRoute,targetId,parentId,cardFlow})
+       const end=[b.x+(small?(side>0?b.w:0):side<0?b.w:0),b.y+b.h/2]
+       const lane=small?(side>0?Math.min(box.width-6,b.x+b.w+7):Math.max(6,b.x-7)):inside?Math.max(6,b.x-13):12+(side+1)*4
+       links.set(id,{a,b:end,side,kind,dim,small,lane,source,dotRoute,targetId,parentId,cardFlow,deepSeek:deepSeek&&!dim&&kind===1})
      }
      for(const node of group.querySelectorAll('.mapPlan[data-plan]')){
        const id=node.dataset.plan
        const live=node.dataset.state==='active'||dotPlans.has(id)||rolePlans.has(id)
        const contributors=contributorsByPlan.get(id)||[]
-        const soleDot=dotPlans.has(id)&&!rolePlans.has(id)&&contributors.length>0&&contributors.every(k=>
+        const soleDot=node.dataset.planOverflow!=='yes'&&dotPlans.has(id)&&!rolePlans.has(id)&&contributors.length>0&&contributors.every(k=>
           actualOwn(k)===0&&exactDotPlan(k,id)&&!exactRolePlan(k,id))
-        connect('core:'+id,from,globalPlans.get(id),live?1:0,!live,false,true,soleDot?contributors.map(k=>k.dataset.id):null,id,undefined,runningPlans.has(id)&&node.dataset.state!=='event-wait')
+        const soleDeepSeek=node.dataset.planOverflow!=='yes'&&contributors.length>0&&contributors.every(k=>blueTasks.has(k.dataset.id)&&!observedDot(k)&&!observedRole(k))&&!dotPlans.has(id)&&!rolePlans.has(id)&&!mapKids.some(k=>k.dataset.cardRunning==='yes'&&(k.dataset.plans||'').split(',').includes(id)&&!blueTasks.has(k.dataset.id))
+         connect('core:'+id,from,globalPlans.get(id),live?1:0,!live,false,true,soleDot?contributors.map(k=>k.dataset.id):null,id,undefined,runningPlans.has(id)&&node.dataset.state!=='event-wait',soleDeepSeek)
      }
      for(const kid of group.querySelectorAll('.mapNode[data-id]')){
        const branch=kid.querySelector('.ahpc-branch');if(!branch)continue
@@ -1893,10 +2348,11 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
         const dotEligible=pid=>exactDotPlan(kid,pid)
         const roleEligible=pid=>exactRolePlan(kid,pid)
         const dotRoute=dot&&!role&&kid.dataset.providerActive!=='yes'?id:null
-        if(!related.length)connect('core:'+id,from,b,own||(dot||role?1:0),!(own||dot||role),false,true,dotRoute,id,undefined,kid.dataset.cardRunning==='yes')
+        const blue=blueTasks.has(id)&&!dot&&!role
+         if(!related.length)connect('core:'+id,from,b,own||(dot||role?1:0),!(own||dot||role),false,true,dotRoute,id,undefined,kid.dataset.cardRunning==='yes',blue)
        for(const pid of related){
          const q=globalPlans.get(pid),linked=own||(dotEligible(pid)||roleEligible(pid)?1:0)
-         connect(pid+':'+id,[q.x+(small?12:side<0?0:q.w),q.y+(small?q.h:q.h/2)],b,linked,!linked,true,false,dotEligible(pid)&&!roleEligible(pid)&&!own?id:null,id,pid,kid.dataset.cardRunning==='yes'&&!planEls.some(e=>e.dataset.plan===pid&&e.dataset.state==='event-wait'))
+         connect(pid+':'+id,[q.x+(small?12:side<0?0:q.w),q.y+(small?q.h:q.h/2)],b,linked,!linked,true,false,dotEligible(pid)&&!roleEligible(pid)&&!own?id:null,id,pid,kid.dataset.cardRunning==='yes'&&!planEls.some(e=>e.dataset.plan===pid&&e.dataset.state==='event-wait'),blue)
        }
        // When an explicit event-wait plan is the only route, the observed
        // Dot task receives its own coordinator ray; the waiting plan stays dim.
@@ -1905,7 +2361,7 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
    }
    const ready=scene.dataset.motionReady==='yes'
    const dotReady=scene.dataset.dotObservation===undefined?ready:scene.dataset.dotObservation==='active'
-   const animate=initialized&&wasReady&&ready&&!motion.matches
+   const layout=[scene.dataset.layout,scene.dataset.narrow,scene.dataset.stacked,scene.dataset.capacity].join(':');const animate=initialized&&wasReady&&ready&&!motion.matches&&lastLayout===layout;lastLayout=layout
    const delta=connectorDelta(edges,links,animate)
    const entering=new Set(delta.added),leaving=new Set(delta.removed)
     const floorIds=new Set((scene.dataset.waitingIds||'').split(',').filter(Boolean))
@@ -1923,32 +2379,34 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
       e.timer=setTimeout(()=>{if(edges.get(id)===e&&e.leaving){stopEdge(e);edges.delete(id)}},id.startsWith('dot:core:')?350:id==='dot:core'?350:verified?1300:910)
    }
    let live=0
-    const staged=new Set()
-    const enter=(e,ms,dot)=>{e.group.setAttribute('data-enter','yes');if(dot)e.revealUntil=ms+1330;clearTimeout(e.timer);e.timer=setTimeout(()=>{e.group.removeAttribute('data-enter');e.revealUntil=0;e.timer=null;queue()},dot?1330:950)}
+    const staged=new Set(),whaleStaged=new Set()
+    const enter=(e,ms,dot)=>{e.group.setAttribute('data-enter','yes');if(dot){e.revealUntil=ms+1330;e.group.dataset.revealUntil=String(e.revealUntil)}clearTimeout(e.timer);e.timer=setTimeout(()=>{e.group.removeAttribute('data-enter');delete e.group.dataset.revealUntil;e.revealUntil=0;e.timer=null;queue()},dot?1330:950)}
     for(const [id,l] of links){
      let e=edges.get(id)
-     const dotAnimate=l.dot&&dotReady&&initialized&&!motion.matches
-     const actualBirth=l.dot&&l.born&&dotReady&&!motion.matches
+     const dotAnimate=(l.dot?dotReady:l.whale?!!whales:false)&&initialized&&!motion.matches
+     const actualBirth=(l.dot?dotReady:l.whale?!!whales:false)&&l.born&&!motion.matches
      if(!e){
        const gid='mapRay'+(++serial),gradient=el('linearGradient',{id:gid,gradientUnits:'userSpaceOnUse'},defs)
        const stops=[el('stop',{offset:'0%'},gradient),el('stop',{offset:'32%'},gradient),el('stop',{offset:'100%'},gradient)]
        const group=el('g',{class:'beamEdge'},svg)
-        if(l.dot)group.setAttribute('data-dot-edge','yes');if(l.quietDot)group.setAttribute('data-last-dot-edge','yes');if(l.targetId)group.setAttribute('data-edge-target',l.targetId);if(l.parentId)group.setAttribute('data-edge-parent',l.parentId)
+        if(l.dot)group.setAttribute('data-dot-edge','yes');if(l.whale)group.setAttribute('data-deepseek-edge','yes');if(l.root)group.setAttribute('data-orchestrator-root',l.dot?'dot':'deepseek');if(l.quietDot)group.setAttribute('data-last-dot-edge','yes');if(l.targetId)group.setAttribute('data-edge-target',l.targetId);if(l.parentId)group.setAttribute('data-edge-parent',l.parentId)
        const layers=['beamGlow','beamMain','beamFine'].map(cls=>el('path',{class:'beamLine '+cls,fill:'none',stroke:'url(#'+gid+')',pathLength:'100'},group))
        const trail=el('path',{fill:'none',class:'signalTrail',stroke:'url(#'+gid+')','stroke-width':'8',pathLength:'100'},group)
        const pulse=el('path',{fill:'none',class:'signal',stroke:'url(#'+gid+')','stroke-width':'3.8',pathLength:'100'},group)
        e={group,gradient,stops,layers,pulse,trail,dotEpoch:l.epoch};edges.set(id,e)
-       if(entering.has(id)||actualBirth){
-         enter(e,ms,l.dot)
+       if(entering.has(id)||actualBirth||dotAnimate&&(l.dot||l.whale)){
+         enter(e,ms,l.dot||l.whale)
        }
      }
      if(e.leaving){clearTimeout(e.timer);e.leaving=false;e.group.removeAttribute('data-leave');e.group.removeAttribute('data-neural-return');if(l.dot&&(animate||dotAnimate)){enter(e,ms,true)}}
       if(l.dot&&(actualBirth||(animate||dotAnimate)&&id.startsWith('dot:core:'))&&e.dotEpoch!==l.epoch){clearTimeout(e.timer);e.dotCycle=!e.dotCycle;e.group.setAttribute('data-dot-cycle',e.dotCycle?'alt':'base');enter(e,ms,true)}
      if(l.dot)e.dotEpoch=l.epoch
       e.targetId=l.targetId
-     if(!animate&&!actualBirth&&!dotAnimate){clearTimeout(e.timer);e.revealUntil=0;e.group.removeAttribute('data-enter')}
-      if(l.dot&&id.startsWith('dot:core:')&&!motion.matches&&e.revealUntil>ms)staged.add(id.slice('dot:core:'.length))
-      const isStaged=Boolean(l.dotRoute&&(Array.isArray(l.dotRoute)?l.dotRoute.length>0&&l.dotRoute.every(key=>staged.has(key)):staged.has(l.dotRoute)))
+     if(!animate&&!actualBirth&&!dotAnimate){clearTimeout(e.timer);e.revealUntil=0;e.group.removeAttribute('data-enter');delete e.group.dataset.revealUntil}
+      if(l.dot&&l.routeKey&&!motion.matches&&e.revealUntil>ms)staged.add(l.routeKey)
+      if(l.whale&&l.routeKey&&!motion.matches&&e.revealUntil>ms)whaleStaged.add(l.routeKey)
+      const whaleRoute=l.deepSeek&&(TASK_ID.test(l.targetId||'')?whaleStaged.has(l.targetId):((contributorsByPlan.get(l.targetId)||[]).some(k=>whaleStaged.has(k.dataset.id))))
+      const isStaged=Boolean(whaleRoute||l.dotRoute&&(Array.isArray(l.dotRoute)?l.dotRoute.length>0&&l.dotRoute.every(key=>staged.has(key)):staged.has(l.dotRoute)))
      if(e.staged!==isStaged){e.staged=isStaged;if(isStaged)e.group.setAttribute('data-dot-staged','yes');else e.group.removeAttribute('data-dot-staged')}
            const cardFlow=ready&&l.cardFlow&&l.kind===0
       if(e.cardFlow!==cardFlow){
@@ -1956,9 +2414,10 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
         if(cardFlow)e.group.setAttribute('data-card-flow','yes')
         else e.group.removeAttribute('data-card-flow')
       }
-      const hue=l.dot?'#93f0cd':l.dim?'#9889d6':WORKFLOW_PALETTE.running
+      const hue=l.dot?'#93f0cd':l.whale||l.deepSeek?'#70ccff':l.dim?'#9889d6':WORKFLOW_PALETTE.running
+       if(l.deepSeek)e.group.setAttribute('data-deepseek-task-edge','yes');else e.group.removeAttribute('data-deepseek-task-edge')
      if(e.dim!==l.dim){e.dim=l.dim;e.group.setAttribute('data-dim',l.dim?'yes':'no')}
-     const d=l.dot||l.quietDot?dotBeamPath(l.a,l.b):connectorPath(l.a,l.b,l.side,l.small,l.lane)
+     const d=l.dot||l.quietDot||l.whale?dotBeamPath(l.a,l.b):connectorPath(l.a,l.b,l.side,l.small,l.lane)
      const coords={x1:l.a[0],y1:l.a[1],x2:l.b[0],y2:l.b[1]}
      const key=JSON.stringify([d,hue,l.source,l.dot,coords])
      if(e.key!==key){
@@ -1967,18 +2426,18 @@ mode.addEventListener('change',sync);document.addEventListener('visibilitychange
        for(const path of [...e.layers,e.trail,e.pulse])path.setAttribute('d',d)
      }
      // Only an observed execution produces travelling light; no pulse on waits.
-     const visible=l.kind!==0&&(l.dot?dotReady:ready)&&!l.dim&&live++<16
+     const visible=l.kind!==0&&(l.dot?dotReady:l.whale?!!whales:ready)&&!l.dim&&live++<16
      const pulseKey=visible?String(l.kind):'off'
      if(e.pulseKey!==pulseKey){
        e.pulseKey=pulseKey;for(const packet of [e.trail,e.pulse]){packet.style.display=visible?'':'none';packet.style.animationDirection=l.kind<0?'reverse':'normal'}
      }
    }
-   for(const n of mapKids){const waiting=n.dataset.dotTask==='yes'&&staged.has(n.dataset.id)&&n.dataset.providerActive!=='yes'&&n.dataset.roleTask!=='yes';if(waiting&&n.dataset.dotStage!=='waiting')n.dataset.dotStage='waiting';else if(!waiting&&n.dataset.dotStage!==undefined)delete n.dataset.dotStage}
+   for(const n of mapKids){const waiting=(n.dataset.dotTask==='yes'&&staged.has(n.dataset.id)&&n.dataset.providerActive!=='yes'&&n.dataset.roleTask!=='yes')||blueTasks.has(n.dataset.id)&&whaleStaged.has(n.dataset.id)&&n.dataset.dotTask!=='yes'&&n.dataset.roleTask!=='yes';if(waiting&&n.dataset.dotStage!=='waiting')n.dataset.dotStage='waiting';else if(!waiting&&n.dataset.dotStage!==undefined)delete n.dataset.dotStage}
     initialized=true;wasReady=ready
    // Bounded geometry-follow window, not a permanent frame loop.
    if(ms<followUntil&&!motion.matches)queue()
  }
- new MutationObserver(records=>{if(!motion.matches&&records.some(r=>r.type==='attributes'&&['data-state','data-depth','data-dot-task','data-dot-plan','data-dot-plans','data-dot-streams','data-dot-independent','data-dot-stream-epochs','data-dot-proof','data-role-task','data-role-plan','data-role-plans','data-provider-active'].includes(r.attributeName)))followUntil=performance.now()+720;queue()}).observe(document.getElementById('root'),{childList:true,subtree:true,attributes:true,attributeFilter:['data-state','data-depth','data-dot-task','data-dot-plan','data-dot-plans','data-dot-streams','data-dot-independent','data-dot-stream-epochs','data-dot-proof','data-role-task','data-role-plan','data-role-plans','data-provider-active','data-plans','data-card-running','data-motion-ready','data-dot-observation']})
+ new MutationObserver(records=>{if(!motion.matches&&records.some(r=>r.type==='attributes'&&['data-state','data-depth','data-dot-task','data-dot-plan','data-dot-plans','data-dot-streams','data-dot-independent','data-dot-stream-epochs','data-dot-proof','data-role-task','data-role-plan','data-role-plans','data-provider-active'].includes(r.attributeName)))followUntil=performance.now()+720;queue()}).observe(document.getElementById('root'),{childList:true,subtree:true,attributes:true,attributeFilter:['data-state','data-depth','data-dot-task','data-dot-plan','data-dot-plans','data-dot-streams','data-dot-independent','data-dot-stream-epochs','data-dot-proof','data-role-task','data-role-plan','data-role-plans','data-provider-active','data-plans','data-card-running','data-motion-ready','data-dot-observation','data-whale-task-ids']})
  window.addEventListener('resize',queue)
  const depthMotion=event=>{
     const card=event.target?.closest?.('.mapNode,.mapPlan')

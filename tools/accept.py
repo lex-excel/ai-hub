@@ -12,8 +12,8 @@ unverified, cost. Приёмка — только при выполнении п
      должны снова дать exit 0 — проверка независима от журнала исполнителя.
 
 Использование:
-    py -3 -B tools/accept.py artifacts/T-0090/task1/result.json
-    py -3 -B tools/accept.py artifacts/T-0090/task1/result.json --scope src/ \\
+    py -3 -B tools/accept.py artifacts/T-9000/task1/result.json
+    py -3 -B tools/accept.py artifacts/T-9000/task1/result.json --scope src/ \\
         --workspace C:\\path\\to\\clean-copy --rerun
 
 Код возврата: 0 — принято, 3 — отклонено. Решение печатается JSON-строкой.

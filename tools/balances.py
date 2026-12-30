@@ -48,7 +48,7 @@ SUBSCRIPTIONS = HUB / "config" / "subscriptions.yaml"
 CODEX_SESSIONS = Path.home() / ".codex" / "sessions"
 VPN_PORT = 10809
 
-# Живой источник лимитов Codex (T-0193): метод app-server, общий таймаут на
+# Живой источник лимитов Codex (product check): метод app-server, общий таймаут на
 # initialize + account/rateLimits/read и путь к шиму, который проверяет Happ.
 CODEX_READ_METHOD = "account/rateLimits/read"
 CODEX_LIVE_TIMEOUT = 20
@@ -56,9 +56,22 @@ CODEX_LIVE_UNAVAILABLE = "живой источник недоступен, да
 
 
 def codex_shim() -> Path:
-    """Шим Codex CLI: находит свежий codex.exe и проверяет Happ (T-0181)."""
+    """Шим Codex CLI: находит свежий codex.exe и проверяет Happ (T-9000)."""
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "AI-Hub" / "bin" / "codex.cmd"
+
+
+def happ_listening(port: int = VPN_PORT, timeout: float = 0.4) -> bool:
+    """Слушает ли локальный прокси Happ. Проверка локальная, наружу не ходит."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+class CodexLiveError(RuntimeError):
+    """Живой источник не ответил: вызывающий откатывается на журналы."""
 
 
 def codex_live_command(config_path: Path | None = None) -> list[str]:
@@ -89,20 +102,6 @@ def codex_live_command(config_path: Path | None = None) -> list[str]:
     if path.suffix.lower() == ".exe":
         return [str(path), "app-server"]
     raise CodexLiveError("неподдерживаемый формат CLI Codex")
-
-
-def happ_listening(port: int = VPN_PORT, timeout: float = 0.4) -> bool:
-    """Слушает ли локальный прокси Happ. Проверка локальная, наружу не ходит."""
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-class CodexLiveError(RuntimeError):
-    """Живой источник не ответил: вызывающий откатывается на журналы."""
-
 
 def zai_enabled(path: Path | None = None) -> bool:
     """Проверять ли Z.ai Coding Plan.
@@ -494,7 +493,7 @@ def windows_of(limits: dict, now: datetime | None = None) -> list[dict]:
     Окно с прошедшим `resets_at` считается новым: `used_percent` обнуляется, а
     `reset_expired` помечает сброс. Экономика сбрасывает окна в
     `route.fresh_windows`, но панель читает снимок `storage/balances.json`
-    напрямую, поэтому старый процент не должен уходить в снимок (T-0191).
+    напрямую, поэтому старый процент не должен уходить в снимок (T-9000).
     """
     moment = now or datetime.now(timezone.utc)
     windows = []
@@ -609,7 +608,7 @@ def codex_journal_plan(sessions: Path, scan: int = 40, now: datetime | None = No
     Свежие сессии иногда приходят с пустыми окнами (`primary`/`secondary` = null),
     поэтому идём по журналам от новых к старым и берём первый, где окна заполнены.
     Возраст снимка считается от времени последнего журнала: панель показывает его
-    рядом с процентами, чтобы устаревшее значение не выглядело текущим (T-0191).
+    рядом с процентами, чтобы устаревшее значение не выглядело текущим (T-9000).
     """
     moment = now or datetime.now(timezone.utc)
     if not sessions.is_dir():
@@ -652,7 +651,7 @@ def codex_journal_plan(sessions: Path, scan: int = 40, now: datetime | None = No
 
 
 def _stop_codex(proc: subprocess.Popen) -> None:
-    """Гасит app-server деревом: cmd → шим → codex.exe (T-0193)."""
+    """Гасит app-server деревом: cmd → шим → codex.exe (T-9000)."""
     try:
         if proc.stdin is not None:
             proc.stdin.close()
@@ -688,7 +687,7 @@ def codex_app_limits(now: datetime | None = None, timeout: int = CODEX_LIVE_TIME
     """Спросить у codex app-server текущие лимиты: `account/rateLimits/read`.
 
     По умолчанию — через шим `codex.cmd`; только в отдельном контуре с явной
-    настройкой native используется уже выбранный локальный CLI (T-0238).
+    настройкой native используется уже выбранный локальный CLI.
     Проверка Happ обязательна для обоих режимов. Глобальные прокси не
     задаются, `auth.json` и токены не читаются. Ответ JSON-RPC отдаётся как есть
     (`result`), разбирает его чистый `codex_live_report`. Любая ошибка — это
@@ -1000,7 +999,7 @@ def open_tasks(tasks_dir: Path, limit: int = 30, closed: dict | None = None,
 
 PLAN_STATUSES_OPEN = ("DRAFT", "ACTIVE")
 # Отложенные планы не смешиваются с очередью решений: у них своя секция панели,
-# иначе семь старых PAUSED вытесняют живые DRAFT/ACTIVE (T-0183, указание владельца).
+# иначе семь старых PAUSED вытесняют живые DRAFT/ACTIVE (product check, указание владельца).
 PLAN_STATUSES_PAUSED = ("PAUSED",)
 # Закрытые планы не занимают очередь решений, но должны быть видны в архиве:
 # вкладка «Последние» показывает их рядом с живыми, свежими сверху.
@@ -1047,7 +1046,7 @@ def first_unchecked_step(text: str, limit: int = 200) -> str:
 
 
 # План и его задачи — одно дело: если задачу плана уже ведут, план нельзя
-# показывать черновиком или отложенным (T-0190, замечание владельца 10.12.2026).
+# показывать черновиком или отложенным (product check, замечание владельца 10.12.2026).
 # Здесь считается фактическая работа по плану, а карточка плана остаётся как есть:
 # согласование статуса — решение владельца, панель только показывает правду.
 PLAN_WORK_LABELS = {
@@ -1139,13 +1138,13 @@ def open_plans(plans_dir: Path, limit: int = 20, tasks_dir: Path | None = None,
     В `items` — DRAFT и ACTIVE: они занимают верх панели. Закрытые (DONE),
     отклонённые (REJECTED) и отменённые (CANCELLED) в очередь не попадают, но
     отдаются в `recent` вместе с живыми: вкладка «Последние» показывает все
-    планы свежими сверху (T-0150), как «Последние» у задач. Отложенные (PAUSED)
+    планы свежими сверху (T-9000), как «Последние» у задач. Отложенные (PAUSED)
     идут отдельным списком `paused`: владелец должен видеть, какие планы стоят
-    и ждут его решения, но они не должны вытеснять живые (T-0183). У каждого
+    и ждут его решения, но они не должны вытеснять живые (T-9000). У каждого
     плана отдаётся, кого он ждёт (`waiting`), первый невыполненный шаг и
     фактическая работа по связанным задачам (`work`). Если задача плана уже в
     работе или на приёмке, план показывается по ней (`effective`), а не по
-    устаревшему `DRAFT`/`PAUSED` (T-0190).
+    устаревшему `DRAFT`/`PAUSED` (T-9000).
     """
     if not plans_dir.is_dir():
         return {"status": "unknown", "detail": "нет каталога plans", "items": [],

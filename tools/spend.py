@@ -157,7 +157,7 @@ def entry_project(entry: dict, cards: dict) -> str:
 
 
 def task_from_cwd(cwd) -> str | None:
-    """Номер задачи из рабочего каталога вида ...\\contour\\T-0090\\run2-review."""
+    """Номер задачи из рабочего каталога вида ...\\contour\\T-9000\\run2-review."""
     if not isinstance(cwd, str):
         return None
     match = re.search(r"[\\/](T-\d{4})(?:[\\/]|$)", cwd)

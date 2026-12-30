@@ -7,6 +7,7 @@
 """
 
 import json
+from datetime import datetime, timezone
 import tempfile
 import shutil
 import subprocess
@@ -23,9 +24,9 @@ class PanelRenderTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.fixture = Path(tmp.name) / "storage"
         self.fixture.mkdir()
-        rows = [{"id": "T-0420", "title": "Проверка очереди", "status": "RUNNING", "project": "demo"}]
-        data = {"tasks": {"items": rows}, "open_tasks": {"items": rows},
-                "plans": {"items": [{"id": "P-0070", "title": "План стенда", "status": "ACTIVE", "tasks": ["T-0420"]}]}}
+        rows = [{"id": "T-900420", "title": "Проверка очереди", "status": "RUNNING", "project": "demo"}]
+        data = {"generated_at": datetime.now(timezone.utc).isoformat(), "tasks": {"items": rows}, "open_tasks": {"items": rows},
+                "plans": {"items": [{"id": "P-900070", "title": "План стенда", "status": "ACTIVE", "tasks": ["T-900420"]}]}}
         (self.fixture / "tasks.json").write_text(json.dumps(data), encoding="utf-8")
         (self.fixture / "balances.json").write_text('{"sources":[{"source":"zcode-plan","status":"ok","windows":[],"plan_active":[{"plan":"Контроль старых данных","model":"glm","total_units":100,"remaining_units":100}]}]}', encoding="utf-8")
 
@@ -87,7 +88,7 @@ class PanelRenderTests(unittest.TestCase):
         tasks_path = self.fixture / "tasks.json"
         data = json.loads(tasks_path.read_text(encoding="utf-8"))
         data["open_tasks"]["items"].append(
-            {"id": "T-0421", "title": "Задача на приёмке", "status": "REVIEW"})
+            {"id": "T-900421", "title": "Задача на приёмке", "status": "REVIEW"})
         tasks_path.write_text(json.dumps(data), encoding="utf-8")
         self._check_task_tabs("owner")
 
@@ -95,7 +96,7 @@ class PanelRenderTests(unittest.TestCase):
         tasks_path = self.fixture / "tasks.json"
         data = json.loads(tasks_path.read_text(encoding="utf-8"))
         data["tasks"]["items"].append(
-            {"id": "T-0428", "title": "Закрытая задача стенда", "status": "COMPLETED"})
+            {"id": "T-900428", "title": "Закрытая задача стенда", "status": "COMPLETED"})
         tasks_path.write_text(json.dumps(data), encoding="utf-8")
         result = subprocess.run(
             ["node", str(HUB / "tests" / "panel_render.js"),
@@ -108,14 +109,14 @@ class PanelRenderTests(unittest.TestCase):
         tasks_path = self.fixture / "tasks.json"
         data = json.loads(tasks_path.read_text(encoding="utf-8"))
         plans = data["plans"]
-        owner = {"id": "P-0071", "title": "План решения", "status": "DRAFT",
+        owner = {"id": "P-900071", "title": "План решения", "status": "DRAFT",
                  "waiting": {"on": "owner", "text": "Согласовать план"}}
-        paused = {"id": "P-0072", "title": "План отложен", "status": "PAUSED"}
-        archived = {"id": "P-0073", "title": "План из архива", "status": "DONE"}
+        paused = {"id": "P-900072", "title": "План отложен", "status": "PAUSED"}
+        archived = {"id": "P-900073", "title": "План из архива", "status": "DONE"}
         plans["items"].insert(0, owner)
-        plans["items"].append({"id": "P-0075", "title": "План ждёт события", "status": "ACTIVE", "tasks": []})
+        plans["items"].append({"id": "P-900075", "title": "План ждёт события", "status": "ACTIVE", "tasks": []})
         plans["paused"] = {"items": [paused], "total": 1}
-        extra = {"id": "P-0074", "title": "План на паузе из полного списка", "status": "PAUSED"}
+        extra = {"id": "P-900074", "title": "План на паузе из полного списка", "status": "PAUSED"}
         plans["recent"] = {"items": [*plans["items"], paused, archived, extra], "total": 6}
         tasks_path.write_text(json.dumps(data), encoding="utf-8")
         economy = {"renewals": [
@@ -132,29 +133,29 @@ class PanelRenderTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_task_receipt_queued_and_manual(self):
-        tasks = [{"id": "T-0420", "title": "Ждет окно", "status": "QUEUED"},
-                 {"id": "T-0421", "title": "Ручная работа", "status": "RUNNING", "assignee": "Тестовый исполнитель"}]
+        tasks = [{"id": "T-900420", "title": "Ждет окно", "status": "QUEUED"},
+                 {"id": "T-900421", "title": "Ручная работа", "status": "RUNNING", "assignee": "Тестовый исполнитель"}]
         (self.fixture / "tasks.json").write_text(json.dumps(
-            {"tasks": {"items": tasks}, "open_tasks": {"items": tasks}}), encoding="utf-8")
+            {"generated_at": datetime.now(timezone.utc).isoformat(), "tasks": {"items": tasks}, "open_tasks": {"items": tasks}, "plans": {"items": []}}), encoding="utf-8")
         (self.fixture / "queue.json").write_text(json.dumps(
-            {"waiting": [{"id": "T-0420", "reason": "Лимит 5 ч исчерпан"}]}), encoding="utf-8")
-        (self.fixture / "attention.json").write_text(json.dumps({"receipts": {"T-0420": {"runs": [
+            {"waiting": [{"id": "T-900420", "reason": "Лимит 5 ч исчерпан"}]}), encoding="utf-8")
+        (self.fixture / "attention.json").write_text(json.dumps({"receipts": {"T-900420": {"runs": [
             {"id": "1", "route": "fast", "model": "deepseek-flash", "why": "Подходит для проверки",
              "accounting": "settled", "actual_rub": 2.5},
             {"id": "2", "route": "standard", "worker": "codex", "model": "sol",
              "accounting": "pending_reconciliation", "reserved_rub": 10},
         ]}}}), encoding="utf-8")
-        (self.fixture / "spend.json").write_text(json.dumps({"tasks": {"T-0420": {
+        (self.fixture / "spend.json").write_text(json.dumps({"tasks": {"T-900420": {
             "by_api": [{"model": "deepseek-flash", "billing": "api"},
                        {"model": "sol", "billing": "plan", "label": "Codex"}],
             "totals": {"money": {"USD": 0.001}, "codex_week": 0.5},
         }}}), encoding="utf-8")
         for task_id, required in (
-            ("T-0420", ["Лимит 5 ч исчерпан", "fast · без успешного результата",
+            ("T-900420", ["Лимит 5 ч исчерпан", "fast · без успешного результата",
                          "Подходит для проверки", "deepseek-flash · sol", "Сверено: 2,50 ₽",
                          "Неизвестно, ждёт сверки · в резерве 10,00 ₽",
                          "Codex · По журналу окон: 0.5 п.п. за неделю"]),
-            ("T-0421", ["Тестовый исполнитель: продолжить работу", "Не подтверждена журналом сессий",
+            ("T-900421", ["Тестовый исполнитель: продолжить работу", "Не подтверждена журналом сессий",
                          "Неизвестно: нет привязанной телеметрии"]),
         ):
             with self.subTest(task=task_id):

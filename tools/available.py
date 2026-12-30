@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Что доступно прямо сейчас: провайдеры, подписки и маршруты (P-0028, T-0147).
+"""Что доступно прямо сейчас: провайдеры, подписки и маршруты (P-9000, T-9000).
 
 Отвечает на вопрос «чем хаб может работать в эту минуту» без сети и без чтения
 секретов: статусы из config/providers.yaml, наличие ключей в .env (проверяются
@@ -205,6 +205,10 @@ def route_entry(name: str, spec: dict, providers: dict, *, level: str = "L1",
 
     rank = LEVEL_RANK.get((level or "").upper(), 99)
     cap = LEVEL_RANK.get(str(spec.get("max_level") or "").upper(), 99)
+    if rank == 99 or cap == 99:
+        entry["reason"] = "unknown classification or route limit"
+        entry["action"] = "check classification policy"
+        return entry
     if rank > cap:
         entry["reason"] = f"уровень {level} выше допустимого {spec.get('max_level')}"
         entry["action"] = "взять маршрут с подходящим уровнем"
@@ -264,6 +268,9 @@ def route_map(**kwargs) -> dict[str, dict]:
     return {item["route"]: item for item in result["routes"]}
 
 
+import gate
+
+
 def snapshot(*, level: str = "L1", env_path: Path = ENV_FILE,
              providers_path: Path = PROVIDERS, routes_path: Path = ROUTES,
              subscriptions_path: Path | None = None,
@@ -316,6 +323,7 @@ def snapshot(*, level: str = "L1", env_path: Path = ENV_FILE,
         "providers": providers_list,
         "routes": routes_list,
         "codex": codex,
+        "dlp": gate.dictionary_status(Path(os.environ.get("DLP_DICTIONARY") or (HUB / "security/dictionary-ru.txt"))),
         "summary": {
             "providers_available": sum(1 for item in providers_list if item.get("available")),
             "providers_total": len(providers_list),
@@ -350,6 +358,8 @@ def render(result: dict) -> str:
     if sub.get("paid_until"):
         lines.append(f"Codex: подписка до {sub['paid_until']} "
                      f"(осталось {sub.get('days_left')} дн.)")
+    dlp = result.get("dlp") or {}
+    lines.append(f"DLP dictionary: {dlp.get('dictionary', 'unknown')}; runtime not verified; direct CLI not covered")
     return "\n".join(lines)
 
 

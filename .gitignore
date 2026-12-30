@@ -54,3 +54,8 @@ integrations/web-panel/web-panel.pid
 integrations/web-panel/startup.log
 integrations/web-panel/__pycache__/
 integrations/web-panel/node_modules/
+
+# Owner preference evidence is local only.
+/knowledge/facts/owner-format.md
+/knowledge/facts/owner-format.lock
+/knowledge/facts/owner-format.*.tmp

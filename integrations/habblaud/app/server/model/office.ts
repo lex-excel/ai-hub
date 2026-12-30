@@ -433,6 +433,18 @@ export class Office {
     this.markDirty();
   }
 
+  /** Remove only the two explicitly retired managed role avatars, never task/persona/history. */
+  retireMergedHubRoles():void {
+    let changed=false;
+    for(const id of ['ai-hub-role-model-watch','ai-hub-role-backup','backup']){
+      const rec=this.agents.get(id);if(!rec)continue;
+      const managed=id==='backup'?rec.info.hubProfile===true&&rec.info.account==='office':rec.info.account==='ai-hub'&&rec.info.permanent===true;
+      if(!managed)continue;
+      this.agents.delete(id);this.agentCwd.delete(id);changed=true;
+    }
+    if(changed)this.markDirty();
+  }
+
   /** Live role activity is independent from the persisted history and feed. */
   setHubRoleActivity(id: string, activity?: Activity): void {
     if (!id.startsWith('ai-hub-role-')) return;

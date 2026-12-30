@@ -140,6 +140,18 @@ class FindTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in found][0], "weak")
         self.assertNotIn("budget-guard", [item["name"] for item in found])
 
+    def test_find_json_uses_public_relative_metadata(self):
+        from contextlib import redirect_stdout
+        output = io.StringIO()
+        with mock.patch.object(skills, "_load_for_cli", return_value=self.skills), redirect_stdout(output):
+            self.assertEqual(skills.main(["find", "раздать подзадачи", "--json"]), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result[0]["name"], "task-decomposition")
+        self.assertFalse(Path(result[0]["rel"]).is_absolute())
+        self.assertNotIn("path", result[0])
+        self.assertNotIn("body", result[0])
+        self.assertGreater(result[0]["score"], 0)
+
 
 class ValidateTests(unittest.TestCase):
     def setUp(self):

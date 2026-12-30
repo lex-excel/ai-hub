@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Сверка живого профиля DeepSeek Harness с эталоном ``harness/desktop`` (T-0230).
+"""Сверка живого профиля DeepSeek Harness с эталоном ``harness/desktop`` (T-9000).
 
 Возможности:
 
@@ -42,7 +42,7 @@ PROFILE_FILES = ("package.json", "cordis.yml", "cordis.patch.yml",
                  "pnpm-workspace.yaml", "pnpm-lock.yaml")
 PLUGIN_EXCLUDED_DIRS = {"node_modules"}
 PLUGIN_IGNORED_FILES = {"cordis.patch.yml"}
-# T-0342: explicitly retired embedded panel packages; unrelated local plugins stay untouched.
+# T-9000: explicitly retired embedded panel packages; unrelated local plugins stay untouched.
 RETIRED_PANEL_PACKAGES = frozenset({"@local/dsh-balances-panel", "@local/dsh-attention-panel", "@local/dsh-rightbar-autoshow"})
 
 

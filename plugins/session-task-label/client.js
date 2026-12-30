@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
     // Разделитель метки и прежнего заголовка. Такой же формат разбирается и
     // при повторном вызове, поэтому вторая метка не дублируется.
     const SEPARATOR = ' · '
-    // Заголовок метки: T-0113, T-12345 — ровно один номер без хвоста.
+    // Заголовок метки: T-9000, T-12345 — ровно один номер без хвоста.
     const LABEL_RE = /^(T-\d{4,})(?:\s*·\s*([\s\S]*))?$/
     const TASK_RE = /^T-\d{4,}$/
     const MAX_TASKS = 15
@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
       'BLOCKED', 'WAITING_APPROVAL', 'REVIEW', 'RUNNING', 'QUEUED', 'PLANNING', 'DEFERRED',
     ])
 
-    /** Делит заголовок на метку и прежний текст: «T-0113 · было» → { label, rest }. */
+    /** Делит заголовок на метку и прежний текст: «T-9000 · было» → { label, rest }. */
     function splitLabel(title) {
       const text = typeof title === 'string' ? title.trim() : ''
       const match = LABEL_RE.exec(text)

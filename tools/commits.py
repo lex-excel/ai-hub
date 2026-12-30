@@ -14,8 +14,8 @@
 
 Примеры:
   python tools/commits.py status
-  python tools/commits.py auto T-0090 --dry-run
-  python tools/commits.py auto T-0090 --paths tools/hub.py docs/COMMITS.md
+  python tools/commits.py auto T-9000 --dry-run
+  python tools/commits.py auto T-9000 --paths tools/hub.py docs/COMMITS.md
   python tools/commits.py check
   python tools/commits.py install-hooks
 """
@@ -33,6 +33,7 @@ import tempfile
 from pathlib import Path
 
 import hubio
+from secret_scan import find_secrets
 
 HUB = Path(os.environ.get("AI_HUB_ROOT") or Path(__file__).resolve().parent.parent)
 CONFIG_FILE = HUB / "config" / "commits.json"
@@ -71,22 +72,8 @@ DEFAULT_CONFIG = {
 
 # Machine-local input and paid-reserve state are never shareable, including
 # when a local config replaces blocked_paths or supplies allow_paths.
-HARD_BLOCKED_PATHS = ("input/", "config/auto-reserve.json")
+HARD_BLOCKED_PATHS = ("input/", "config/auto-reserve.json", "knowledge/facts/owner-format.md", "knowledge/facts/owner-format.lock")
 
-# Высокоточные признаки секретов. Общие словари вроде "password=" сюда не входят:
-# они дают ложные срабатывания на тестах и документации. Совпадения маскируются.
-SECRET_PATTERNS = [
-    ("приватный ключ", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
-    ("ключ OpenAI/DeepSeek", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}")),
-    ("токен GitHub", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
-    ("токен GitHub", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}")),
-    ("токен Slack", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{20,}")),
-    ("ключ AWS", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("ключ Google", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}")),
-    ("токен GitLab", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}")),
-    ("токен Hugging Face", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
-    ("токен npm", re.compile(r"\bnpm_[A-Za-z0-9]{30,}")),
-]
 
 
 class GitError(RuntimeError):
@@ -256,7 +243,7 @@ def ignored_paths(root: Path, paths: list[str]) -> set[str]:
 
     С выпуска 0.2.0 карточки задач, планы и знания — личный слой вне Git.
     Такой файл нельзя добавлять в индекс: `git add` отказывается, и закрытие
-    задачи печатало ошибку автокоммита (найдено в T-0175).
+    задачи печатало ошибку автокоммита (найдено в T-9000).
 
     `core.quotepath=false` обязателен: иначе Git цитирует пути с кириллицей
     и сравнение с исходным путём не срабатывает.
@@ -271,6 +258,8 @@ def ignored_paths(root: Path, paths: list[str]) -> set[str]:
 
 def hard_blocked_reason(rel: str) -> str | None:
     low = rel.replace("\\", "/").removeprefix("./").lower()
+    if re.fullmatch(r"knowledge/facts/owner-format\.[^/]+\.tmp",low):
+        return "Local owner preference temporary file is not shareable"
     for prefix in HARD_BLOCKED_PATHS:
         item = prefix.rstrip("/")
         if low == item or low.startswith(item + "/"):
@@ -306,17 +295,8 @@ def blocked_reason(rel: str, cfg: dict) -> str | None:
     return None
 
 
-def _mask(fragment: str) -> str:
-    head = fragment[:8]
-    return f"{head}…({len(fragment)} симв.)"
-
-
 def secret_findings(text: str) -> list[str]:
-    findings = []
-    for label, pattern in SECRET_PATTERNS:
-        for match in pattern.finditer(text):
-            findings.append(f"{label}: {_mask(match.group(0))}")
-    return findings
+    return [f"{label} (строка {line})" for label, line in find_secrets(text)]
 
 
 def _added_lines(diff_text: str) -> list[str]:

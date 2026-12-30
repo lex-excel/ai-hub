@@ -24,20 +24,12 @@ fi
 
 if [ ! -d "$HUB/.git" ]; then
   git -C "$HUB" init -b main
-  git -C "$HUB" add -A
-  # На чистой машине глобальная личность Git может быть не задана: без неё
-  # первый коммит падает. Ставим локальную, только если своей нет.
-  if ! git -C "$HUB" config --get user.name >/dev/null 2>&1; then
-    git -C "$HUB" config user.name "AI-Hub"
-    git -C "$HUB" config user.email "ai-hub@localhost"
-  fi
-  git -C "$HUB" commit -m "AI Hub: начальный каркас"
   echo "  OK  Git-репозиторий инициализирован"
 else
   echo "  OK  Git-репозиторий уже инициализирован"
 fi
 
-python "$HUB/tools/hub.py" doctor
+python "$HUB/tools/hub.py" doctor --core
 
 # Мастер первой настройки (T-0174): знакомство и подключение проектов.
 # Без терминала принимает значения по умолчанию; повторный запуск ничего не меняет.
@@ -46,4 +38,4 @@ if [ -f "$HUB/tools/onboard.py" ]; then
 fi
 
 echo ""
-echo "Дальше: впишите ключи в .env и установите CLI-агентов (tools/adapters/README.md)."
+echo "Core ready: API keys and external AI clients are optional."

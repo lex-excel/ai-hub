@@ -96,7 +96,7 @@ def role_deadline(rows, wall_now):
     deadlines=[]
     now=wall_now*1000
     for parent in rows or []:
-        for row in [parent,*parent.get('executions',[]),*parent.get('dot_attempts',[])]:
+        for row in [parent,*parent.get('capabilities',[]),*parent.get('executions',[]),*parent.get('dot_attempts',[])]:
             stamp=row.get('heartbeat')
             if type(stamp) is not int:continue
             phase=row.get('phase')
@@ -195,10 +195,11 @@ class Handler(BaseHTTPRequestHandler):
         hosts={f'localhost:{port}',f'127.0.0.1:{port}'}
         origin=self.headers.get('Origin')
         return self.headers.get('Host','').lower() in hosts and (not origin or origin in {'http://'+h for h in hosts})
-    def _send(self,code,body,content_type='application/json; charset=utf-8'):
+    def _send(self,code,body,content_type='application/json; charset=utf-8',etag=None):
         self.send_response(code)
         self.send_header('Content-Type',content_type)
-        self.send_header('Content-Length',str(len(body)))
+        if code!=304:self.send_header('Content-Length',str(len(body)))
+        if etag is not None:self.send_header('ETag',etag)
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
@@ -206,9 +207,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Frame-Options','DENY')
         self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
-        if self.command!='HEAD':self.wfile.write(body)
-    def _json(self,code,value):
-        self._send(code,json.dumps(value,ensure_ascii=False,separators=(',',':')).encode('utf-8'))
+        if self.command!='HEAD' and code!=304:self.wfile.write(body)
+    def _json(self,code,value,etag=None):
+        self._send(code,json.dumps(value,ensure_ascii=False,separators=(',',':')).encode('utf-8'),etag=etag)
     def do_HEAD(self):self.do_GET()
     def do_POST(self):self._json(405,{'error':'Read only'})
     do_PUT=do_POST
@@ -248,8 +249,14 @@ class Handler(BaseHTTPRequestHandler):
                 if kind=='stat':return self._json(200,{'absolutePath':str(path)})
                 if kind!='read':raise ValueError()
                 text=path.read_text(encoding='utf-8-sig')
-                if p in SNAPSHOTS: text=json.dumps(scrub(json.loads(text)),ensure_ascii=False,separators=(',',':'))
-                return self._json(200,{'text':text,'lines':max(1,text.count('\n')+1),'eof':True})
+                etag=None
+                if p in SNAPSHOTS:
+                    text=json.dumps(scrub(json.loads(text)),ensure_ascii=False,separators=(',',':'))
+                    # Exact already-authorized scrubbed content, never an mtime-only shortcut;
+                    # re-read each request so tampering, permission and parse failures are not hidden.
+                    etag='"'+hashlib.sha256(text.encode('utf-8')).hexdigest()+'"'
+                    if self.headers.get('If-None-Match')==etag:return self._send(304,b'',etag=etag)
+                return self._json(200,{'text':text,'lines':max(1,text.count('\n')+1),'eof':True},etag=etag)
             except PermissionError:return self._json(403,{'error':'Not allowed'})
             except FileNotFoundError:return self._json(404,{'error':'File unavailable'})
             except (ValueError,UnicodeError):return self._json(400,{'error':'Invalid or incomplete data'})

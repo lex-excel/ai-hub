@@ -5,7 +5,7 @@ when: [новости моделей, обновления, новая моде�
 tags: [research, models, pricing, subscriptions, providers]
 level: L0
 cost: free
-agents: [model-watch]
+agents: [technician]
 ---
 
 # ИИ-модели: модели, цены и подписки

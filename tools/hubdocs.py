@@ -59,7 +59,7 @@ CHECKED_VERSIONS = {"litellm": VERSION_RE}
 _LOOKS_LIKE_COMMAND = re.compile(r"^[a-z][a-z0-9-]*$")
 BROKEN_REF_CHARS = set("<>*$%{}")
 
-# Ссылки на решения и планы сверяются с docs/DECISIONS.md и plans/ (T-0172).
+# Ссылки на решения и планы сверяются с docs/DECISIONS.md и plans/ (T-9000).
 # docs/DECISIONS.md и docs/AUDIT-LOG.md — исторические (HISTORICAL): там
 # намеренно упомянуты утраченные номера. Раздел «История» документов и планов
 # тоже не проверяется: это запись о том, что было, включая пропавшие карточки.
@@ -137,7 +137,7 @@ def _drop_history(text: str) -> str:
 
 
 def _cross_ref_problems(root: Path) -> list[str]:
-    """Ссылки D-XXX и P-XXXX на отсутствующие записи (T-0172)."""
+    """Ссылки D-XXX и P-XXXX на отсутствующие записи (T-9000)."""
     known = {
         "решение": (_defined_decisions(root), "docs/DECISIONS.md", DECISION_RE),
         "план": (_defined_plans(root), "plans/", PLAN_RE),

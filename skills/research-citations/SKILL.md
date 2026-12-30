@@ -5,7 +5,7 @@ when: [исследовать, найти информацию, источник
 tags: [research, sources, citations, verification]
 level: L0
 cost: free
-agents: [analyst, model-watch]
+agents: [analyst, technician]
 ---
 
 # Исследование с доказательствами

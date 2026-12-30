@@ -44,3 +44,10 @@
 ## Чего не делает
 - Не пишет производственный код.
 - Не отправляет L2+ данные (коммерческие названия, суммы, клиенты) облачным моделям — только токены/агрегаты (tools/tokenize.py).
+
+
+## Основные навыки по роли
+
+- Постановка и декомпозиция: `skills/task-intake/SKILL.md`, `skills/task-decomposition/SKILL.md`.
+- Источники, расчёты и отчёты: `skills/research-citations/SKILL.md`, `skills/analytical-report/SKILL.md`; по формату результата `skills/excel-power-query/SKILL.md`, `skills/sql-server-2016-pbirs/SKILL.md`, `skills/pdf-report/SKILL.md`, `skills/presentation-storytelling/SKILL.md`.
+- SQL и данными пользоваться в согласованных границах, анализ read-only по умолчанию; отдавать разработку Разработчику и проверку Аудитору. Никаких новых прав и запуска/изменения производственных расчётов из одного аналитического запроса.

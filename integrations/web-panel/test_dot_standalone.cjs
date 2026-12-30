@@ -25,18 +25,18 @@ const mixed=M.resolveDotObservation(w([live,other]),now,[card(a)],true,true);
 assert.deepEqual(mixed.roles.dot.links.map(x=>x.target?.id||null),[a,null]);
 assert.equal(M.resolveDotObservation(w([live]),now,[],true,true,[card(a,'COMPLETED').task]).roles.dot,null);
 const old=M.resolveDotObservation(w([stale]),now,[card(a)],true,true);
-assert.equal(old.roles.dot,null);assert.equal(old.observation.state,'expired');assert.deepEqual(old.staleNotice,{count:1,at:stale.heartbeat});
+assert.equal(old.roles.dot.savedStatus,true);assert.deepEqual(old.roles.dot.streams,[a]);assert.ok(old.roles.dot.links.every(x=>x.saved));assert.equal(old.observation.state,'active');assert.equal(old.staleNotice,null);assert.equal(M.dotObservationState(w([stale]),now,true).state,'expired');assert.match(render(React.createElement(M.Core,{dotJson:JSON.stringify(old.roles.dot)})),/статус сохранён/i);
 assert.equal(M.resolveDotObservation(w([stale,live]),now,[card(a)],true,true).staleNotice,null);
 assert.equal(M.resolveDotObservation(w([stale]),now,[card(a,'REVIEW')],true,true).staleNotice,null);
 assert.equal(M.resolveDotObservation(w([stale]),now,[card(a,'RUNNING',{kind:'event',reason:'night'})],true,true).staleNotice,null);
 assert.equal(M.resolveDotObservation(w([stale]),now,[card(a)],true,false).staleNotice,null);
 assert.equal(M.resolveDotObservation(w([{...stale,phase:'done',freshness:'terminal'}]),now,[card(a)],true,true).staleNotice,null);
-console.log('PASS actual fresh standalone Dot with incomplete cards, exact linked/owner/wait/invalid gating, stale quiet notice only open actual attempt, SSR no opaque identity or clickable stale links');
+console.log('PASS actual fresh standalone Dot with incomplete cards, exact linked/owner/wait/invalid gating, saved exact RUNNING survives expired freshness; missing or terminal remains non-live, SSR no opaque identity or clickable stale links');
 
 // Confirmed exact role activity uses the same active visual state as a provider run.
 const graph={tasksFresh:true,sourceFresh:false};
 const branch={...card(a),agentRuns:[],runs:[]};
-assert.equal(M.mapTaskState(branch,graph,false),'unknown');
+assert.equal(M.mapTaskState(branch,graph,false),'active');
 assert.equal(M.mapTaskState(branch,graph,true),'active');
 assert.equal(M.mapTaskState(branch,{...graph,tasksFresh:false},true),'snapshot');
 assert.equal(M.mapTaskState({...branch,task:card(a,'RUNNING',{kind:'event',reason:'night'}).task},graph,true),'wait');
@@ -58,7 +58,7 @@ for(const [status,state] of [['COMPLETED','stale'],['QUEUED','wait'],['PLANNING'
  assert.doesNotMatch(markup,/data-agent-state="active"/);
 }
 const unknownRole=render(React.createElement(M.RoleView,{data:w([live]),tick:now,fresh:true,knownTasks:[]}));
-assert.match(unknownRole,/data-agent-state="active"/);
+assert.match(unknownRole,/data-agent-state="stale"/);assert.doesNotMatch(unknownRole,/data-agent-state="active"/);
 
 // Unlinked personal work and exact task work are different visual states.
 const own={...live,task_id:null,plan_id:null};
@@ -68,16 +68,16 @@ assert.equal(actual.roles.dot.links.length,1);
 const living=render(React.createElement(M.Core,{dotJson:JSON.stringify(actual.roles.dot)}));
 assert.match(living,/data-dot-independent="yes"/);
 assert.match(living,/dotLivingSphere/);
-assert.equal((living.match(/class="dotFilamentPulse"/g)||[]).length,25);
-assert.match(living,/dotCrossMesh/);
-assert.match(living,/Работает · отдельно/);
-assert.doesNotMatch(living,/ahpc-core-energized/);
+assert.match(living,/dotFlowerArt/);
+assert.match(living,/dotFlowerEyes/);assert.match(living,/dotFlowerSparkles/);
+assert.match(living,/Подключён к AI-Hub/);assert.match(living,/data-dot-streams=""/);
+assert.match(living,/ahpc-core-energized/);
 const attached=render(React.createElement(M.Core,{dotJson:JSON.stringify(linked.roles.dot)}));
 assert.match(attached,/ahpc-core-energized/);
 assert.doesNotMatch(attached,/data-dot-independent/);
-console.log('PASS standalone spherical entity independent from Coordinator; exact links energize the core');
+console.log('PASS standalone flower has session-only connection; exact linked work remains separately identifiable');
 
-assert.equal(old.unconfirmedAt,stale.heartbeat);
+assert.equal(old.unconfirmedAt,null);assert.equal(old.roles.dot.savedStatus,true);
 assert.equal(M.resolveDotObservation(w([{...stale,phase:"done",freshness:"terminal"}]),now,[card(a)],true,true).unconfirmedAt,null);
 assert.equal(M.resolveDotObservation(w([stale]),now,[card(a,"REVIEW")],true,true).unconfirmedAt,null);
 

@@ -160,7 +160,7 @@ class AdviseTests(unittest.TestCase):
         entries = [entry(f"T-{i}", "code-change", "fast", i < 3, 0.1) for i in range(4)]
         entries += [entry(f"T-{i}", "code-change", "standard", True, 0.5) for i in range(4, 8)]
         result = learn.advise("code-change", entries, min_samples=3,
-                              config={"min_samples": 3})
+                              config={"min_samples": 3}, allowed_routes={"fast", "standard"})
         self.assertEqual(result["recommended"], "standard")
         self.assertIn(result["confidence"], ("medium", "high"))
 
@@ -181,6 +181,26 @@ class AdviseTests(unittest.TestCase):
             result = learn.advise("summary", rows, config={"min_samples": 3}, allowed_routes=allowed)
             self.assertEqual(result["recommended"], expected)
             self.assertEqual(result["alternatives"], [])
+
+    def test_advice_without_verified_eligibility_or_unknown_route(self):
+        rows = [entry(f"T-{i}", "summary", route) for route in ("fast", "invented") for i in range(4)]
+        self.assertIsNone(learn.advise("summary", rows, config={"min_samples": 3})["recommended"])
+        result = learn.advise("summary", rows, config={"min_samples": 3}, allowed_routes={"invented"})
+        self.assertIsNone(result["recommended"])
+        result = learn.advise("summary", rows, config={"min_samples": 3}, allowed_routes={"fast", "invented"})
+        self.assertEqual(result["recommended"], "fast")
+        self.assertEqual(result["alternatives"], [])
+
+    def test_standalone_cli_never_recommends_without_task_eligibility(self):
+        import contextlib, io, json
+        from unittest.mock import patch
+        import dispatch
+        rows = [entry(f"T-{i}", "summary", "fast") for i in range(4)]
+        for main in (learn.main, dispatch.main):
+            buf = io.StringIO()
+            with patch.object(learn, "load_ledger", return_value=rows), contextlib.redirect_stdout(buf):
+                self.assertEqual(main(["advise", "--type", "summary", "--json"]), 0)
+            self.assertIsNone(json.loads(buf.getvalue())["recommended"])
 
     def test_unknown_type(self):
         result = learn.advise("unknown", [], config={"min_samples": 3})
@@ -297,6 +317,208 @@ class SyncTests(unittest.TestCase):
         learn.sync(**kwargs)
         learn.sync(**kwargs)
         self.assertEqual(len(learn.load_ledger(self.ledger)), 2)
+
+
+
+class ModelEvidenceTests(unittest.TestCase):
+    def sample(self, task, model="m1", effort="low", weight="light", accepted=True, run=None):
+        return dict(entry(task, "code-change", "standard", accepted, 1), source="delegate-run",
+                    run_id=run or task+"-run", confirmed_model=model, requested_effort=effort,
+                    weight=weight, scope="a"*64, minutes=5)
+
+    def card(self, weight="light", status="COMPLETED", scope="a"*64):
+        return dict(status=status, type="code-change", weight=weight, approved_scope=scope)
+
+    def test_comparable_requires_distinct_variants_and_weight(self):
+        rows = [self.sample(f"T-{i:04}", model="m1" if i < 4 else "m2") for i in range(8)]
+        cards = {r["task"]: self.card() for r in rows}
+        out = learn.model_statistics(rows, cards)
+        self.assertEqual(len(out["rows"]), 2)
+        self.assertTrue(all(r["comparison_ready"] and r["n"] == 4 and r["median_minutes"] == 5 for r in out["rows"]))
+        self.assertFalse(learn.model_statistics(rows[:4], cards)["rows"][0]["comparison_ready"])
+        rows[-1]["weight"] = "heavy"; cards[rows[-1]["task"]] = self.card("heavy")
+        self.assertFalse(any(r["comparison_ready"] for r in learn.model_statistics(rows, cards)["rows"]))
+        self.assertTrue(out["advisory_only"])
+
+    def test_no_requested_model_as_confirmed_and_no_mixed_handoff(self):
+        a = self.sample("T-1000"); b = self.sample("T-1001"); b.pop("confirmed_model")
+        c = self.sample("T-1002"); d = self.sample("T-1002", "m2", run="next")
+        cards = {r["task"]: self.card() for r in (a,b,c,d)}
+        out=learn.model_statistics([a,b,c,d], cards)
+        self.assertEqual([r["n"] for r in out["rows"]],[1]);self.assertEqual(out["excluded_tasks"],{"unconfirmed_model_effort_or_scope":1,"mixed_run":1})
+        self.assertFalse(out["rows"][0]["comparison_ready"])
+
+    def test_reopen_scope_and_spend_mixed_and_duplicate_never_count(self):
+        rows=[self.sample(f"T-{i:04}") for i in range(5)]
+        cards={r["task"]:self.card() for r in rows}
+        cards[rows[0]["task"]]=self.card(status="RUNNING")
+        cards[rows[1]["task"]]=self.card(scope="b"*64)
+        rows.append(dict(rows[2], source="spend-sync", route="mixed", run_id=None))
+        rows.append(dict(rows[3]))
+        self.assertEqual(learn.model_statistics(rows,cards)["rows"][0]["n"],1)
+
+    def test_pending_last_run_and_bad_metrics_are_unknown(self):
+        a=self.sample("T-1000"); b=self.sample("T-1000",accepted=None,run="next")
+        c=self.sample("T-1001"); c.update(cost=-1,minutes=float("nan"),attempts=None)
+        cards={"T-1000":self.card(),"T-1001":self.card()}
+        out=learn.model_statistics([a,b,c],cards)
+        self.assertEqual(out["rows"][0]["n"],1)
+        self.assertIsNone(out["rows"][0]["cost_per_success"])
+        self.assertIsNone(out["rows"][0]["median_minutes"])
+        self.assertIsNone(out["rows"][0]["first_pass_rate"])
+        with self.assertRaises(learn.LearnError):learn.model_statistics([c],cards,min_samples=2)
+
+    def test_current_cards_require_exact_approved_scope_and_unique_identity(self):
+        import hub
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/"T-1000-demo.md"
+            body="## Цель\nДемонстрация\n"
+            meta={"id":"T-1000","status":"COMPLETED","type":"code-change","weight":"light","scope_version":"2","title":"Demo","project":"demo","level":"L0"}
+            meta["approved_scope"]=hub.scope_digest(meta,body)
+            raw="---\n"+"\n".join(f"{k}: {v}" for k,v in meta.items())+"\n---\n"+body
+            p.write_text(raw,encoding="utf-8")
+            self.assertIn("T-1000",learn.current_model_cards(Path(t)))
+            p.write_text(raw.replace("Демонстрация","Изменённая цель"),encoding="utf-8")
+            self.assertNotIn("T-1000",learn.current_model_cards(Path(t)))
+            p.write_text(raw,encoding="utf-8")
+            (Path(t)/"T-1000-other.md").write_text(raw,encoding="utf-8")
+            self.assertNotIn("T-1000",learn.current_model_cards(Path(t)))
+
+    def test_unknown_literals_and_numeric_overflow_are_not_evidence(self):
+        a=self.sample("T-1000",model="unknown"); b=self.sample("T-1001"); b["provider"]="unknown"
+        c=self.sample("T-1002"); c.update(cost=10**400,minutes=10**400)
+        cards={r["task"]:self.card() for r in (a,b,c)}
+        rows=learn.model_statistics([a,b,c],cards)["rows"]
+        self.assertEqual(len(rows),1);self.assertEqual(rows[0]["n"],1)
+        self.assertIsNone(rows[0]["cost_per_success"]);self.assertIsNone(rows[0]["median_minutes"])
+        self.assertIsNone(learn.aggregate([dict(c,model="model")])[0]["cost_per_success"])
+
+    def test_large_attempt_count_and_median_are_finite(self):
+        a=self.sample("T-1000"); b=self.sample("T-1001")
+        a.update(attempts=10**400,minutes=1e308); b.update(attempts=1,minutes=1e308)
+        result=learn.model_statistics([a,b],{r["task"]:self.card() for r in (a,b)})
+        row=result["rows"][0]
+        self.assertEqual(row["median_minutes"],1e308)
+        self.assertEqual(row["known_attempt_count_tasks"],1)
+        self.assertEqual(row["avg_attempts"],1)
+        json.dumps(result,allow_nan=False)
+
+    def test_confirmed_run_provider_route_and_requested_model_are_immutable(self):
+        with tempfile.TemporaryDirectory() as t:
+            ledger=Path(t)/"ledger.jsonl"
+            opts=dict(run_id="r",ledger=ledger,source="delegate-run",model="requested",provider="provider1",confirmed_model="actual",effort="low",weight="light",scope="a"*64,evidence_checked=True,minutes=4)
+            learn.record("T-1000","code-change","standard",**opts)
+            for changes in ({"provider":"provider2"},{"model":"other"},{"minutes":5}):
+                with self.assertRaises(learn.LearnError):learn.record("T-1000","code-change","standard",accepted=True,**dict(opts,**changes))
+            with self.assertRaises(learn.LearnError):learn.record("T-1000","code-change","fast",accepted=True,**opts)
+            with self.assertRaises(learn.LearnError):learn.record("T-1000","summary","standard",accepted=True,**opts)
+            row=learn.record("T-1000","code-change","standard",accepted=True,**opts)
+            self.assertTrue(row["accepted"]);self.assertEqual(row["provider"],"provider1")
+
+    def test_no_credential_shaped_model_metadata(self):
+        synthetic="sk-"+"Z9"*20
+        self.assertFalse(learn.known_identifier(synthetic))
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaises(learn.LearnError):learn.record("T-1000","code-change","standard",model=synthetic,ledger=Path(t)/"ledger.jsonl")
+
+    def test_record_attestation_metadata_survives_reacceptance(self):
+        with tempfile.TemporaryDirectory() as t:
+            ledger=Path(t)/"ledger.jsonl"; opts=dict(run_id="r",ledger=ledger,source="delegate-run")
+            learn.record("T-1000","code-change","standard",confirmed_model="actual",effort="low",weight="light",scope="a"*64,minutes=3,**opts)
+            row=learn.record("T-1000","code-change","standard",accepted=True,**opts)
+            self.assertEqual((row["confirmed_model"],row["requested_effort"],row["minutes"]),("actual","low",3))
+            with self.assertRaises(learn.LearnError):learn.record("T-1000","code-change","standard",confirmed_model="different",**opts)
+            with self.assertRaises(learn.LearnError):learn.record("T-1000","code-change","standard",accepted=True,evidence_checked=True,**opts)
+            with self.assertRaises(learn.LearnError):learn.record("T-1000","code-change","standard",cost=False,**opts)
+            with self.assertRaises(learn.LearnError):learn.record("T-1000","code-change","standard",confirmed_model="fake",ledger=ledger)
+
+class WeeklyScorecardTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timedelta
+        from budget import MSK
+        self.now = datetime(2026, 12, 30, 12, tzinfo=MSK)
+        self.scope = "a" * 64
+        self.cards = {f"T-{i:04}": {"status": ("COMPLETED" if i <= 5 else "FAILED"),
+                                    "ended_at": self.now - timedelta(hours=1),
+                                    "agreed_at": self.now - timedelta(hours=3),
+                                    "scope": self.scope} for i in range(1, 11)}
+        self.run = {"task": "T-0001", "source": "delegate-run", "run_id": "run-one",
+                    "ts": (self.now - timedelta(hours=2)).isoformat(),
+                    "scope": self.scope, "accepted": True, "cost": 2.5,
+                    "currency": "USD", "attempts": 1, "minutes": 12}
+
+    def test_five_of_ten_current_only(self):
+        from datetime import timedelta
+        self.cards["T-0011"] = {"status": "RUNNING", "ended_at": self.now, "scope": self.scope}
+        self.cards["T-0012"] = {"status": "COMPLETED", "ended_at": self.now - timedelta(days=7), "scope": self.scope}
+        self.cards["T-0013"] = {"status": "COMPLETED", "ended_at": self.now + timedelta(hours=1), "scope": self.scope}
+        result = learn.weekly_scorecard([self.run, dict(self.run)], self.cards, moment=self.now)
+        self.assertEqual((result["accepted"], result["failed"], result["terminal"]), (5, 5, 10))
+        self.assertEqual(result["acceptance_rate"], .5)
+        self.assertEqual(result["week_start"], "2026-12-28")
+        self.assertEqual(result["week_end_exclusive"], "2027-01-04")
+        self.assertEqual(result["accepted_metrics"]["minutes"], {"known_tasks": 1, "unknown_tasks": 4, "median": 12})
+        self.assertEqual(result["accepted_metrics"]["api_cost"]["by_currency"]["USD"]["total"], 2.5)
+        self.assertFalse(result["automatic_action"])
+
+    def test_empty_and_unknown_cost_are_not_zero(self):
+        result = learn.weekly_scorecard([], {}, moment=self.now, ledger_available=False)
+        self.assertIsNone(result["acceptance_rate"])
+        self.assertIsNone(result["accepted_metrics"]["minutes"]["median"])
+        self.assertFalse(result["ledger_available"])
+        self.assertEqual(result["accepted_metrics"]["api_cost"]["by_currency"], {})
+
+    def test_conflicting_or_stale_metrics_rejected(self):
+        from datetime import timedelta
+        for rows in (
+            [self.run, {**self.run, "cost": 1}],
+            [self.run, {**self.run, "task": "T-0002"}],
+            [{**self.run, "ts": (self.now - timedelta(days=1)).isoformat()}],
+            [{**self.run, "accepted": None}],
+            [{**self.run, "scope": "b" * 64}],
+            [{**self.run, "source": "spend-sync"}],
+        ):
+            result = learn.weekly_scorecard(rows, self.cards, moment=self.now)
+            self.assertEqual(result["accepted_metrics"]["minutes"]["known_tasks"], 0)
+            self.assertEqual(result["accepted_metrics"]["api_cost"]["known_tasks"], 0)
+            self.assertEqual(result["accepted"], 5)
+
+    def test_missing_invalid_metrics_and_currency_unknown(self):
+        bad = {**self.run, "minutes": float("nan"), "attempts": True, "cost": 0, "currency": ""}
+        result = learn.weekly_scorecard([bad], self.cards, moment=self.now)
+        self.assertIsNone(result["accepted_metrics"]["minutes"]["median"])
+        self.assertIsNone(result["accepted_metrics"]["attempts"]["median"])
+        self.assertEqual(result["accepted_metrics"]["api_cost"]["known_tasks"], 0)
+
+    def test_card_reader_excludes_reopened_duplicate_and_unconfirmed(self):
+        from hub import scope_digest
+        from hubio import format_card
+        from datetime import timedelta
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def make(task, status, history, suffix=""):
+                meta = {"id": task, "status": status, "scope_version": "2", "type": "summary"}
+                body = "## Цель\nSynthetic\n## История\n" + history + "\n"
+                meta["approved_scope"] = scope_digest(meta, body)
+                (root / (task + suffix + ".md")).write_text(format_card(meta, body), encoding="utf-8")
+            # History generated in canonical local host wall time.
+            stamp = (self.now - timedelta(hours=1)).astimezone().strftime("%Y-%m-%d %H:%M")
+            previous = (self.now - timedelta(hours=2)).astimezone().strftime("%Y-%m-%d %H:%M")
+            history = f"- {previous} — постановка согласована — fixture (tester)\n- {stamp} — завершена — критерии готовности сверены (tester)"
+            make("T-0001", "COMPLETED", history)
+            make("T-0002", "RUNNING", history)
+            make("T-0003", "COMPLETED", history)
+            make("T-0003", "COMPLETED", history, "-dup")
+            make("T-0004", "COMPLETED", f"- {stamp} — завершена (tester)")
+            make("T-0005", "FAILED", f"- {stamp} — завершена с ошибкой — fixture (tester)")
+            cards, excluded = learn.current_outcome_cards(root)
+            result = learn.weekly_scorecard([], cards, moment=self.now, excluded=excluded)
+            self.assertEqual((result["accepted"], result["failed"]), (1, 1))
+            self.assertEqual(result["excluded"]["ambiguous_card"], 1)
+            self.assertEqual(result["excluded"]["missing_terminal_history"], 1)
+            self.assertNotIn("Synthetic", json.dumps(result))
+            self.assertNotIn("tester", json.dumps(result))
+            self.assertNotIn("T-0001", json.dumps(result))
 
 
 if __name__ == "__main__":

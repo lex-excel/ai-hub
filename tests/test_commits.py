@@ -85,14 +85,16 @@ class GitTestCase(unittest.TestCase):
 
 class CommitsTest(GitTestCase):
     def test_local_only_paths_are_hard_blocked_without_changing_index(self):
-        names = ("input/T-fixture/advice.json", "config/auto-reserve.json")
+        names = ("input/T-fixture/advice.json", "config/auto-reserve.json",
+                 "knowledge/facts/owner-format.md", "knowledge/facts/owner-format.lock",
+                 "knowledge/facts/owner-format.fixture.tmp")
         # Actual ignore rules: only synthetic data in this repository.
         ignore = self.root / ".gitignore"
         ignore.write_text((TOOLS.parent / ".gitignore").read_text(encoding="utf-8"), encoding="utf-8")
         self.git("add", ".gitignore")
         self.git("commit", "-q", "-m", "T-0000: fixture ignore rules")
         config = self.root / "config/commits.json"
-        config.write_text(json.dumps({"blocked_paths": [], "allow_paths": ["input/", "config/"],
+        config.write_text(json.dumps({"blocked_paths": [], "allow_paths": ["input/", "config/", "knowledge/"],
                                       "prefer_staged": False}), encoding="utf-8")
         files = [self.root / name for name in names]
         for path in files:

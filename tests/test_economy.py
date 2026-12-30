@@ -86,9 +86,9 @@ class SnapshotTests(unittest.TestCase):
         }}
         self.spend.write_text(json.dumps(data), encoding="utf-8")
 
-    def write_budget(self, amount: float = 85.0) -> None:
+    def write_budget(self, amount: float = 0.0) -> None:
         state = {"week": budget.week_key(NOW), "entries": [
-            {"id": "x", "amount": amount, "status": "spent", "task": "T-1", "included_in_spend": True},
+            {"id": "x", "amount": amount, "actual": amount, "status": "spent", "task": "T-1"},
         ]}
         self.budget_state.write_text(json.dumps(state), encoding="utf-8")
 
@@ -273,9 +273,9 @@ class SnapshotTests(unittest.TestCase):
         self.write_spend(week=1.0)
         self.budget_state.write_text(json.dumps({
             "week": budget.week_key(NOW),
-            "entries": [{"status": "spent", "actual": 25, "included_in_spend": True},
-                        {"status": "spent", "actual": 10}, {"status": "reserved", "amount": 5}],
-            "archive": [{"status": "reserved", "amount": 3}],
+            "entries": [{"id": "a", "task": "T-1", "status": "spent", "amount": 10, "actual": 10},
+                        {"id": "b", "task": "T-1", "status": "reserved", "amount": 5}],
+            "archive": [{"id": "c", "task": "T-2", "status": "reserved", "amount": 3}],
         }), encoding="utf-8")
         result = economy.snapshot(now=NOW, config_path=self.config,
                                   balances_path=self.balances, spend_path=self.spend,
@@ -289,6 +289,25 @@ class SnapshotTests(unittest.TestCase):
                                     report=result)
             self.assertEqual(decision["left"], box["available_rub"])
             self.assertEqual(decision["allow"], expected)
+
+    def test_budget_display_denies_unverified_overlap(self):
+        self.write_balances(NOW.isoformat())
+        self.write_spend(week=1.0)
+        self.budget_state.write_text(json.dumps({
+            "week": budget.week_key(NOW), "entries": [
+                {"id": "x", "task": "T-1", "amount": 25, "actual": 25,
+                 "status": "spent", "included_in_spend": True}]
+        }), encoding="utf-8")
+        result = economy.snapshot(now=NOW, config_path=self.config,
+                                  balances_path=self.balances, spend_path=self.spend,
+                                  budget_state_path=self.budget_state, budget_config_path=self.budget_config,
+                                  subscriptions_path=self.subscriptions, daily_rates_path=self.rates_daily)
+        box = result["control"]["budget"]
+        self.assertIsNone(box["available_rub"])
+        self.assertTrue(any(w["code"] == "budget-unreadable" and "reconciliation required" in w["message"]
+                            for w in result["warnings"]))
+        self.assertFalse(budget.check(1, path=self.budget_state, cap=100, moment=NOW,
+                                      aggregate=True, report=result)["allow"])
 
     def test_weekly_budget_uses_official_rate_of_each_day(self):
         self.write_balances(NOW.isoformat())
@@ -340,6 +359,38 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(control["budget"]["days_left"], 2)
         self.assertEqual(control["budget"]["spent_rub"], 30.0)
         self.assertEqual(control["api"]["money"], {"USD": 3.0})
+        self.assertEqual(control["api"]["rub"], 90.0)
+
+    def test_malformed_daily_spend_never_counts_as_zero(self):
+        self.write_balances(NOW.isoformat())
+        self.write_budget()
+        for rows in ([{"day": "2026-12-02", "money": {"USD": "12"}}],
+                     [{"day": "2026-12-02", "money": {"USD": -12}}], []):
+            self.write_spend_days(rows, week=12)
+            result = economy.snapshot(now=NOW, config_path=self.config,
+                                      balances_path=self.balances, spend_path=self.spend,
+                                      budget_state_path=self.budget_state,
+                                      budget_config_path=self.budget_config,
+                                      subscriptions_path=self.subscriptions,
+                                      daily_rates_path=self.rates_daily)
+            self.assertIsNone(result["control"]["budget"]["spent_rub"])
+            self.assertIsNone(result["control"]["budget"]["available_rub"])
+            self.assertIsNone(result["control"]["api"]["rub"])
+
+    def test_unknown_cap_never_shows_available_cash(self):
+        self.write_balances(NOW.isoformat(), deepseek=100)
+        self.write_spend()
+        self.write_budget()
+        self.budget_config.unlink()
+        result = economy.snapshot(now=NOW, config_path=self.config,
+                                  balances_path=self.balances, spend_path=self.spend,
+                                  budget_state_path=self.budget_state,
+                                  budget_config_path=self.budget_config,
+                                  subscriptions_path=self.subscriptions,
+                                  daily_rates_path=self.rates_daily)
+        self.assertIsNone(result["control"]["budget"]["cap"])
+        self.assertIsNone(result["control"]["budget"]["left_rub"])
+        self.assertIn("budget-cap-unavailable", [w["code"] for w in result["warnings"]])
 
     def test_week_budget_resets_on_monday(self):
         monday = datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc)  # 12:00 МСК, Пн

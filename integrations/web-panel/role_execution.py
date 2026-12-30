@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import time
 from pathlib import Path
 from signal_io import bounded, checked, exclusive, pinned, replace_event
@@ -44,7 +45,30 @@ def parse(raw):
     return json.loads(raw, object_pairs_hook=unique)
 
 
-def roles(root):
+MERGED_CAPABILITIES = ("technician", "model-watch", "backup")
+MERGED_LEGACY = ("model-watch", "backup")
+
+
+def merged_technician(profiles):
+    """Exact, opt-in compatibility declaration. No arbitrary role alias or privilege."""
+    if not isinstance(profiles, list) or any(not isinstance(p, dict) for p in profiles):
+        raise ValueError("invalid role registry")
+    owners = [p for p in profiles if isinstance(p, dict)
+              and ("legacy_roles" in p or "capabilities" in p)]
+    if not owners:
+        return False
+    if len(owners) != 1:
+        raise ValueError("ambiguous role compatibility")
+    owner = owners[0]
+    if (owner.get("id") != "technician" or owner.get("source") != "role"
+            or owner.get("legacy_roles") != list(MERGED_LEGACY)
+            or owner.get("capabilities") != list(MERGED_CAPABILITIES)
+            or any(p.get("id") in MERGED_LEGACY for p in profiles)):
+        raise ValueError("invalid role compatibility")
+    return True
+
+
+def role_registry(root):
     profiles = parse(bounded(root, root/'agents/office.json', 65536))
     if not isinstance(profiles, list):
         raise ValueError('invalid role registry')
@@ -56,7 +80,16 @@ def roles(root):
         if not ROLE.fullmatch(role) or role in result:
             raise ValueError('ambiguous role registry')
         result[role] = profile.get('source')
-    return {key for key, source in result.items() if source == 'role' and key != 'dot-work'}
+    current = {key for key, source in result.items() if source == 'role' and key != 'dot-work'}
+    merged = merged_technician(profiles)
+    # Backup has never been an explicit coordinator-execution role. Only its
+    # separate local-copy source is retained, not an explicit execution alias.
+    accepted = current | ({"model-watch"} if merged else set())
+    return current, accepted, merged
+
+
+def roles(root):
+    return role_registry(root)[0]
 
 
 def card_fields(root, folder, identifier):
@@ -81,6 +114,10 @@ def card_fields(root, folder, identifier):
     data = bounded(root, candidates[0], 2*1024*1024).decode('utf-8-sig')
     if not os.path.samestat(before, checked(directory, True)) or matches() != candidates:
         raise OSError('card registry changed')
+    return parse_card_fields(data, identifier)
+
+
+def parse_card_fields(data, identifier):
     lines = data.splitlines()
     if not lines or lines[0] != '---' or '---' not in lines[1:]:
         raise ValueError('invalid card')
@@ -98,14 +135,137 @@ def card_fields(root, folder, identifier):
     return fields
 
 
-def validate_links(root, task, plan):
+def _same_version(a, b):
+    return (os.path.samestat(a, b) and a.st_size == b.st_size
+            and a.st_mtime_ns == b.st_mtime_ns)
+
+
+def _read_indexed_card(path, limit=2*1024*1024):
+    """Bounded exact file read; enclosing CardIndex verifies directory paths.
+
+    checked rejects non-ordinary/reparse/hard-linked files, fstat pins the
+    opened identity, size and mtime across read, and the caller revalidates
+    the path at request end. Avoid repeatedly re-statting the same directory.
+    """
+    before = checked(path)
+    if before.st_size > limit:
+        raise ValueError("card too large")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        def verify_fd():
+            current = os.fstat(fd)
+            if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+                    or not _same_version(before, current)):
+                raise OSError("card changed")
+        verify_fd()
+        raw = os.read(fd, limit)
+        verify_fd()
+        if len(raw) != before.st_size:
+            raise ValueError("bad card length")
+        return raw.decode("utf-8-sig"), before
+    finally:
+        os.close(fd)
+
+
+class CardIndex:
+    """One bounded index per requested card folder, one exact read per card.
+
+    The final bounded rescan detects duplicate/new/removed names even on
+    filesystems with coarse directory timestamps. No entries survive a request.
+    """
+    def __init__(self, root):
+        self.root = root
+        self.directories = {}
+        self.cards = {}
+        self.invalid_cards = set()
+        self.failed = set()
+        self.unstable = False
+
+    def _scan(self, folder):
+        directory = self.root / folder
+        names = {}
+        pattern = TASK if folder == "tasks" else PLAN
+        with os.scandir(directory) as listing:
+            for i, entry in enumerate(listing):
+                if i >= MAX_SCAN * 4:
+                    raise ValueError("card registry exceeds bound")
+                path = Path(entry.name)
+                if path.suffix.casefold() != ".md":
+                    continue
+                # Exact prefix semantics of card_fields, including casefold.
+                identifier = path.stem.split("-", 2)
+                if len(identifier) < 2:
+                    continue
+                key = "-".join(identifier[:2]).upper()
+                if pattern.fullmatch(key):
+                    names.setdefault(key.casefold(), []).append(entry.name)
+        return {key: tuple(sorted(value)) for key, value in names.items()}
+
+    def _directory(self, folder):
+        if folder in self.failed:
+            raise ValueError("card registry unavailable")
+        if folder not in self.directories:
+            path = self.root / folder
+            try:
+                before = checked(path, True)
+                names = self._scan(folder)
+                if not _same_version(before, checked(path, True)):
+                    self.unstable = True
+                    raise OSError("card registry changed")
+                self.directories[folder] = (before, names)
+            except (OSError, ValueError, TypeError):
+                self.failed.add(folder)
+                raise
+        return self.directories[folder]
+
+    def fields(self, folder, identifier):
+        before, names = self._directory(folder)
+        candidates = names.get(identifier.casefold(), ())
+        if len(candidates) != 1:
+            raise ValueError("unknown or ambiguous card")
+        key = (folder, identifier)
+        if key in self.invalid_cards:
+            raise ValueError("invalid card")
+        if key not in self.cards:
+            path = self.root / folder / candidates[0]
+            try:
+                data, stamp = _read_indexed_card(path)
+                fields = parse_card_fields(data, identifier)
+            except (OSError, ValueError, UnicodeError):
+                self.invalid_cards.add(key)
+                raise
+            self.cards[key] = (path, stamp, fields)
+        return self.cards[key][2]
+
+    def verify(self):
+        if self.unstable:
+            raise OSError("card registry changed")
+        # Revalidate only the scanned folders and exact successfully read cards.
+        # A concurrent edit invalidates the entire request rather than reporting
+        # a mixed snapshot. No retry/spin or persistent cache.
+        for folder, (before, names) in self.directories.items():
+            path = self.root / folder
+            if (not _same_version(before, checked(path, True)) or self._scan(folder) != names
+                    or not _same_version(before, checked(path, True))):
+                raise OSError("card registry changed")
+        for path, stamp, _ in self.cards.values():
+            if not _same_version(stamp, checked(path)):
+                raise OSError("card changed")
+        for folder, (before, _) in self.directories.items():
+            if not _same_version(before, checked(self.root / folder, True)):
+                raise OSError("card registry changed")
+
+
+def validate_links(root, task, plan, index=None):
     if not isinstance(task, str) or not TASK.fullmatch(task):
         raise ValueError('task required')
-    card_fields(root, 'tasks', task)
+    fields_for = index.fields if index is not None else lambda folder, identifier: card_fields(root, folder, identifier)
+    fields_for('tasks', task)
     if plan is not None:
         if not isinstance(plan, str) or not PLAN.fullmatch(plan):
             raise ValueError('plan')
-        fields = card_fields(root, 'plans', plan)
+        fields = fields_for('plans', plan)
         if task not in re.split(r'[,\s]+', fields.get('tasks', '')):
             raise ValueError('task not linked to plan')
 
@@ -176,7 +336,7 @@ def attest(root, phase, *, evidence, observed_at, execution=None, role=None, tas
         raise ValueError('actual observation or callback required')
     if type(observed_at) is not int or not 0 < observed_at <= now or now-observed_at > OBSERVATION_LIMIT_MS:
         raise ValueError('observation is not fresh')
-    allowed = roles(root)
+    allowed, historical, _ = role_registry(root)
     if phase == 'start':
         if execution is not None or role not in allowed or client not in CLIENTS:
             raise ValueError('invalid start metadata')
@@ -184,6 +344,8 @@ def attest(root, phase, *, evidence, observed_at, execution=None, role=None, tas
         execution = secrets.token_hex(16)
         path = event_path(root, execution)
         with pinned(root, path), exclusive(path.parent/'execution-index.lock'):
+            if role not in roles(root):
+                raise ValueError('role changed before start')
             existing, malformed = inventory(root)
             if malformed or len(existing) >= MAX_FILES:
                 raise ValueError('observation namespace malformed/capacity reached; explicit administrative review needed')
@@ -202,7 +364,7 @@ def attest(root, phase, *, evidence, observed_at, execution=None, role=None, tas
         raise ValueError('immutable execution metadata')
     path = event_path(root, execution)
     with pinned(root, path), exclusive(path.with_suffix('.lock')):
-        old = validate(parse(bounded(root, path, 1024)), execution, allowed, now)
+        old = validate(parse(bounded(root, path, 1024)), execution, role_registry(root)[1], now)
         if old['phase'] not in ACTIVE or observed_at < old['heartbeat'] or (phase in ('heartbeat', 'reobserve') and observed_at == old['heartbeat']):
             raise ValueError('terminal or stale/replayed event')
         if phase in ('heartbeat', 'reobserve'):
@@ -228,7 +390,8 @@ def read_executions(root, allowed, now=None):
     rows = {role: [] for role in allowed}
     folder = root/'storage/role-signals'
     try:
-        if set(allowed) != roles(root):
+        current, historical, merged = role_registry(root)
+        if set(allowed) != current:
             raise ValueError('role registry mismatch')
         identifiers, malformed = inventory(root)
     except MissingStore:
@@ -243,10 +406,11 @@ def read_executions(root, allowed, now=None):
         return rows, 'unavailable'
     status = 'partial' if malformed else 'ok'
     links = {}
+    index = CardIndex(root)
     latest = {}
     for execution in identifiers:
         try:
-            event = validate(parse(bounded(root, event_path(root, execution), 1024)), execution, allowed, now)
+            event = validate(parse(bounded(root, event_path(root, execution), 1024)), execution, historical, now)
             key=(event['role'],event['task_id'],event['plan_id'],event['client'])
             rank=(event['started'],event['heartbeat'],event['phase'] in TERMINAL)
             previous=latest.get(key)
@@ -257,7 +421,7 @@ def read_executions(root, allowed, now=None):
             link = (event['task_id'], event['plan_id'])
             if link not in links:
                 try:
-                    validate_links(root, *link)
+                    validate_links(root, *link, index=index)
                     links[link] = True
                 except (OSError, ValueError, TypeError, UnicodeError):
                     links[link] = False
@@ -267,18 +431,27 @@ def read_executions(root, allowed, now=None):
             public['execution_id'] = hashlib.sha256(('role-execution:'+execution).encode('ascii')).hexdigest()
             public['freshness'] = ('terminal' if event['phase'] in TERMINAL else
                                    'fresh' if now-event['heartbeat'] < TTL_MS else 'stale')
-            rows[event['role']].append(public)
+            if merged and event['role'] in ("technician", "model-watch"):
+                public['source_role'] = event['role']
+                public['role'] = 'technician'
+            rows[public['role']].append(public)
         except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
             status = 'partial'
     for values in rows.values():
         # Explicit work status and freshness are distinct. Keep the latest
         # terminal decision even after its receipt has aged out of the projection.
         for row in values:
-            key=(row['role'],row['task_id'],row['plan_id'],row['client'])
+            key=(row.get('source_role',row['role']),row['task_id'],row['plan_id'],row['client'])
             winner=latest.get(key,(None,None))[1]
             row['reported_active']=bool(winner and row['phase'] in ACTIVE and
                      row['execution_id']==hashlib.sha256(('role-execution:'+winner).encode('ascii')).hexdigest())
         values.sort(key=lambda r: (r['heartbeat'],r['execution_id']), reverse=True)
+    try:
+        index.verify()
+        if role_registry(root) != (current, historical, merged):
+            return {role: [] for role in allowed}, 'unavailable'
+    except (OSError, ValueError, TypeError, KeyError):
+        return {role: [] for role in allowed}, 'unavailable'
     return rows, status
 
 
@@ -324,12 +497,13 @@ def dot_inventory(root):
     return files, malformed
 
 
-def dot_links(root, task, plan):
+def dot_links(root, task, plan, index=None):
     if task is not None:
-        validate_links(root,task,plan)
+        validate_links(root,task,plan,index=index)
     elif plan is not None:
         if not isinstance(plan,str) or not PLAN.fullmatch(plan):raise ValueError('plan')
-        card_fields(root,'plans',plan)
+        if index is None:card_fields(root,'plans',plan)
+        else:index.fields('plans',plan)
 
 
 def validate_dot(event,path,now):
@@ -407,6 +581,7 @@ def read_dot_attempts(root,now=None):
     except MissingStore:return [],'ok'
     except (OSError,ValueError,TypeError,KeyError):return [],'unavailable'
     rows=[]; known=set(); status='partial' if malformed else 'ok'; links={}; latest={}
+    index=CardIndex(root)
     for path in files:
         try:
             e=validate_dot(parse(bounded(root,path,1024)),path,now)
@@ -423,7 +598,7 @@ def read_dot_attempts(root,now=None):
             # card/plan link was later archived. A current observation must
             # always validate the current link (as does explicit reobserve).
             if e['phase'] in ACTIVE and now-e['heartbeat']<TTL_MS and link not in links:
-                dot_links(root,*link);links[link]=True
+                dot_links(root,*link,index=index);links[link]=True
             row={k:v for k,v in e.items() if k!='execution'}
             row['execution_id']=hashlib.sha256(('dot-work:'+e['execution']).encode('ascii')).hexdigest()
             row['freshness']='terminal' if e['phase'] in TERMINAL else 'fresh' if now-e['heartbeat']<TTL_MS else 'stale'
@@ -438,6 +613,8 @@ def read_dot_attempts(root,now=None):
     # Duplicate fresh task links are ambiguous rather than two actual streams.
     live=[(x['task_id'],None if x['task_id'] else x['plan_id']) for x in rows if x['freshness']=='fresh']
     if len(live)!=len(set(live)):status='partial'
+    try:index.verify()
+    except (OSError,ValueError,TypeError,KeyError):return [],'unavailable'
     return rows,status
 
 def main():

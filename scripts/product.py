@@ -7,12 +7,17 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from secret_scan import find_secrets
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = "artifacts/product-installed.json"
 INDEX = "product-manifest.json"
 # Explicit portable standalone panel paths only. Do not broaden to all integrations,
 # runtime caches, user data or snapshots; existing DLP and symlink checks still apply.
+RETIRED_HARNESS_PANEL_DIRS = frozenset({"balances-panel", "attention-panel", "rightbar-autoshow"})
 PRODUCT_DOC_FILES = frozenset({"docs/ROLE_EXECUTION.md", "docs/PRODUCT_GOALS.md"})
 WEB_PANEL_PRODUCT_FILES = frozenset("integrations/web-panel/" + name for name in (
     "panel.js", "coordination.js", "entry.jsx", "build.mjs", "package.json", "server.py",
@@ -34,9 +39,16 @@ def checked(root, name):
 def allowed(root):
     data = json.loads(checked(root, "config/product-files.json").read_text(encoding="utf-8"))
     names = data["files"]
-    if data["schema"] != 1 or not names or len({s.casefold() for s in names}) != len(names):
+    if (data["schema"] != 1 or not isinstance(names, list) or not names
+            or not all(isinstance(name, str) and name for name in names)
+            or len({s.casefold() for s in names}) != len(names)):
         raise ValueError("Некорректный список поставки")
     for name in names:
+        if find_secrets(name):
+            raise ValueError("Список поставки содержит признак секрета в имени файла")
+        parts = name.casefold().split("/")
+        if len(parts) >= 3 and parts[0] == "plugins" and parts[1] in RETIRED_HARNESS_PANEL_DIRS:
+            raise ValueError("Retired Harness panel plugin is not transferable")
         if name in WEB_PANEL_PRODUCT_FILES or name in PRODUCT_DOC_FILES:
             continue
         if not re.fullmatch(r"(tools|plugins|harness/desktop|scripts)/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+", name):
@@ -56,16 +68,28 @@ def encode(content):
     return (json.dumps(content, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
 
+def guard_text(name, text):
+    if find_secrets(text):
+        raise ValueError(f"Проверьте секреты: {name}")
+    if re.search(r"(?i)(?:[a-z]:[\\/]+users[\\/]+[^%<>\\/]+|"
+                 r"[\w.+-]+@[\w-]+\.[a-z]{2,}\b)", text):
+        raise ValueError(f"Проверьте личные данные: {name}")
+
+
+def package_version(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d+(?:\.\d+){0,2}", value):
+        raise ValueError("Некорректная версия пакета")
+    return value
+
+
 def export(root, out):
     files = {}
     for name in allowed(root):
         data = checked(root, name).read_bytes()
         text = data.decode("utf-8-sig")
-        if re.search(r"(?i)(?:[a-z]:[\\/]+users[\\/]+[^%<>\\/]+|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
-                     r"[\w.+-]+@[\w-]+\.[a-z]{2,}\b)", text):
-            raise ValueError(f"Проверьте личные данные: {name}")
+        guard_text(name, text)
         files[name] = data
-    manifest = {"schema": 1, "version": checked(root, "VERSION").read_text(encoding="utf-8").strip(),
+    manifest = {"schema": 1, "version": package_version(checked(root, "VERSION").read_text(encoding="utf-8").strip()),
                 "files": {n: digest(v) for n, v in files.items()}}
     out.mkdir(parents=True, exist_ok=False)
     for name, data in files.items():
@@ -98,6 +122,7 @@ def update(root, package, apply=False):
     installed = json.loads(prior.decode("utf-8")) if prior is not None else {"files": {}}
     previous = installed["files"]
     manifest = json.loads(checked(package, INDEX).read_text(encoding="utf-8"))
+    package_version(manifest["version"])
     if manifest["schema"] != 1 or set(manifest["files"]) != set(names):
         raise ValueError("Состав пакета отличается от локального списка поставки")
     changes = []
@@ -105,6 +130,7 @@ def update(root, package, apply=False):
         data = checked(package, name).read_bytes()
         if digest(data) != manifest["files"][name]:
             raise ValueError(f"Ошибка SHA-256: {name}")
+        guard_text(name, data.decode("utf-8-sig"))
         path = checked(root, name)
         old = path.read_bytes() if path.exists() else None
         if old == data:

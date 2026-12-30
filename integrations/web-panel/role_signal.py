@@ -1,5 +1,5 @@
 from signal_io import bounded
-from role_execution import read_executions,read_dot_attempts
+from role_execution import read_executions,read_dot_attempts,role_registry,MERGED_CAPABILITIES
 """One explicit execution per office role. No inference from provider or task stage."""
 import json,os,re,time,secrets,argparse
 from pathlib import Path
@@ -15,9 +15,21 @@ def read_one(path,role):
     if any(type(r[k])!=int for k in ('started','heartbeat')) or not 0<r['started']<=r['heartbeat']<=int(time.time()*1000):raise ValueError()
     if r['phase']=='heartbeat' and r['heartbeat']<=r['started']:raise ValueError()
     return r
+def scheduled_source(root,role):
+    try:
+        r=read_one(root/'storage/role-signals'/(role+'.json'),role)
+        del r['execution']
+    except FileNotFoundError:r={'role':role,'phase':'unknown'}
+    except Exception:r={'role':role,'phase':'unavailable'}
+    return r
+
+
 def snapshot(root,include_dot=True):
     out=[]
-    try: roles=profiles(root)
+    try:
+        roles=profiles(root)
+        current,_,merged=role_registry(root)
+        if current!=set(roles):return None
     except Exception:return None
     executions,coverage=read_executions(root,set(roles))
     if include_dot: roles['dot-work']='Dot · личный помощник'
@@ -29,16 +41,22 @@ def snapshot(root,include_dot=True):
             r={k:v for k,v in best.items() if k not in ('execution_id','freshness')} if status=='ok' and best else {'role':role,'phase':'unknown' if status=='ok' else 'unavailable'}
             out.append(dict(r,name=name,dot_status=status,dot_attempts=attempts if status=='ok' else []))
             continue
-        try:
-            r=read_one(root/'storage/role-signals'/(role+'.json'),role)
-            del r['execution']
-        except FileNotFoundError:r={'role':role,'phase':'unknown'}
-        except Exception:r={'role':role,'phase':'unavailable'}
-        if role!='dot-work':
-            r.update(executions=executions.get(role,[]),executions_status=coverage)
+        r=scheduled_source(root,role)
+        r.update(executions=executions.get(role,[]),executions_status=coverage)
+        if merged and role=="technician":
+            from backup_run import backup
+            # Independent sources. No scheduled phase or local-copy evidence
+            # is converted into an explicit coordinator execution.
+            r['capabilities']=[
+                dict(scheduled_source(root,"technician"),source_role="technician"),
+                dict(scheduled_source(root,"model-watch"),source_role="model-watch"),
+                dict(backup(root),source_role="backup"),
+            ]
         out.append(dict(r,name=name))
+    if merged:return out
     from backup_run import backup
     return out+[backup(root)]
+
 
 
 def dot_snapshot(root):

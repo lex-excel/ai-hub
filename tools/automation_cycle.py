@@ -105,9 +105,51 @@ def finish(root,job,period,state,evidence,now=None,*,attempt=None):
     if job=='model-watch' and 'observation_id' in value:
         watch_signal(root,value,'done' if state=='completed' else 'error')
     return value
+RECHECK_JOBS = frozenset(("docs", "agents-audit", "github-snapshot"))
+
+def recheck_path(root,job,period):
+    return record_path(root,job,period).with_suffix(".recheck.json")
+
+def record_recheck(root,job,period,executor,evidence,now=None):
+    """Record an actually completed manual verification, preserving the failed/partial receipt.
+    Never starts a job, permits a paid call, or changes the one-claim-per-period guard.
+    """
+    if job not in RECHECK_JOBS or period != due(job,now):
+        raise ValueError("recheck only supported for current read-only audit/snapshot period")
+    if not executor.strip() or not evidence.strip():
+        raise ValueError("executor and actual evidence required")
+    source=record_path(root,job,period)
+    raw=source.read_bytes()
+    original=json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(original,dict) or original.get("period")!=period or original.get("id")!=job or original.get("state") not in ("failed","partial"):
+        raise ValueError("recheck needs an original failed or partial receipt")
+    value={"id":job,"period":period,"state":"completed","executor":executor,
+           "finished_at":moment(now).isoformat(),"evidence":evidence[:1200],
+           "original_sha256":hashlib.sha256(raw).hexdigest()}
+    path=recheck_path(root,job,period)
+    with path.open("x",encoding="utf-8") as f:json.dump(value,f,ensure_ascii=False,indent=2)
+    return value
+
 def status(root,job,now=None):
     period=due(job,now)
-    return read(record_path(root,job,period)) if period else None
+    if not period:return None
+    path=record_path(root,job,period)
+    original=read(path)
+    if not isinstance(original,dict) or job not in RECHECK_JOBS or original.get("state") not in ("failed","partial"):
+        return original
+    try:
+        checked=read(recheck_path(root,job,period))
+        if (isinstance(checked,dict) and checked.get("id")==job and checked.get("period")==period
+            and checked.get("state")=="completed" and checked.get("original_sha256")==hashlib.sha256(path.read_bytes()).hexdigest()
+            and isinstance(checked.get("evidence"),str) and checked["evidence"].strip()
+            and isinstance(checked.get("executor"),str) and checked["executor"].strip()
+            and isinstance(checked.get("finished_at"),str)
+            and dt.datetime.fromisoformat(checked["finished_at"])>=dt.datetime.fromisoformat(original["finished_at"])
+            and dt.datetime.fromisoformat(checked["finished_at"])<=moment(now)):
+            return dict(original, state="completed", rechecked=True, initial_state=original["state"],
+                        finished_at=checked["finished_at"], evidence=checked["evidence"])
+    except (OSError,ValueError,TypeError,KeyError):pass
+    return original
 def github(root,period):
     # Build only in our own generated directory; never reuse the owner's release checkout.
     if not (root/"scripts/github-snapshot.py").is_file() or not (root/"scripts/build-github-release.py").is_file():
@@ -138,10 +180,11 @@ def github(root,period):
     return rc==0,("Локальный снимок и проверка; без push. " if rc==0 else "Сборка/лик-скан не прошли. ")+str(log.relative_to(root))+"; "+str(checkout)
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__);s=p.add_subparsers(dest="cmd",required=True)
-    for name in ("due","claim","finish","status","github"):
+    for name in ("due","claim","finish","status","github","recheck"):
         q=s.add_parser(name);q.add_argument("id",choices=JOBS)
-        if name in ("claim","finish"):q.add_argument("--period")
-        if name=="claim":q.add_argument("--executor",required=True)
+        if name in ("claim","finish","recheck"):q.add_argument("--period",required=name=="recheck")
+        if name in ("claim","recheck"):q.add_argument("--executor",required=True)
+        if name=="recheck":q.add_argument("--evidence",required=True)
         if name=="finish":
             q.add_argument("--attempt")
             q.add_argument("--state",choices=["completed","partial","failed"],required=True);q.add_argument("--evidence",required=True)
@@ -149,6 +192,8 @@ def main(argv=None):
     if a.cmd=="due":out={"id":a.id,"period":period}
     elif a.cmd=="status":out={"id":a.id,"period":period,"run":status(ROOT,a.id)}
     elif not period:out={"id":a.id,"period":None,"claimed":False}
+    elif a.cmd=="recheck":
+        out=record_recheck(ROOT,a.id,period,a.executor,a.evidence)
     elif a.cmd=="claim":
         ok,value=claim(ROOT,a.id,period,a.executor);out={"claimed":ok,"run":value}
     elif a.cmd=="finish":

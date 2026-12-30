@@ -12,9 +12,9 @@ class Element{
  contains(x){return this===x||this.children.some(c=>c.contains(x))}
  get cls(){return this.attrs.class||''}
  all(){return this.children.flatMap(x=>[x,...x.all()])}
- querySelectorAll(q){const cs=this.all();if(q==='.mapPlan[data-plan]')return cs.filter(x=>x.cls.includes('mapPlan')&&x.dataset.plan);if(q==='.mapGroup')return cs.filter(x=>x.cls.includes('mapGroup'));if(q==='.mapNode[data-id]')return cs.filter(x=>x.cls.includes('mapNode')&&x.dataset.id);return []}
+ querySelectorAll(q){const cs=this.all();if(q==='.mapGroup .mapPlan[data-plan]'||q==='.mapPlan[data-plan]')return cs.filter(x=>x.cls.includes('mapPlan')&&x.dataset.plan);if(q==='.mapGroup')return cs.filter(x=>x.cls.includes('mapGroup'));if(q==='.mapGroup .mapNode[data-id]'||q==='.mapNode[data-id]')return cs.filter(x=>x.cls.includes('mapNode')&&x.dataset.id);return []}
  querySelector(q){if(q==='.ahpc-core canvas')return this.all().find(x=>x.tag==='canvas');if(q==='.ahpc-core svg')return this.all().find(x=>x.attrs.core==='yes');if(q==='.threads')return this.all().find(x=>x.cls==='threads');if(q==='.coreDotDock')return this.all().find(x=>x.cls==='coreDotDock');if(q==='.ahpc-branch')return this.all().find(x=>x.cls==='ahpc-branch');return null}
- closest(q){if(q==='.mapNode,.mapPlan')return this.cls.includes('mapNode')||this.cls.includes('mapPlan')?this:this.parentNode?.closest(q);return q==='.side0'&&this.side===-1?this:null}
+ closest(q){if(q==='.coreDotSlot')return this.cls.includes('coreDotSlot')?this:this.parentNode?.closest(q);if(q==='.mapNode,.mapPlan')return this.cls.includes('mapNode')||this.cls.includes('mapPlan')?this:this.parentNode?.closest(q);return q==='.side0'&&this.side===-1?this:null}
 }
 const root=new Element('div'),head=new Element('head'),scene=new Element('div','mapScene',{x:0,y:0,width:1280,height:600});scene.dataset.motionReady='yes'
 const core=new Element('svg','',{x:490,y:160,width:300,height:260});core.attrs.core='yes';scene.append(core);root.append(scene)
@@ -34,35 +34,39 @@ const mutation=()=>{[...callbacks.entries()].filter(([k])=>k.startsWith('mutatio
 const rays=()=>scene.querySelector('.threads').all().filter(x=>x.cls==='beamEdge')
 const pulse=e=>e.all().find(x=>x.cls==='signal')
 // two independently confirmed task-linked Dot streams, one orb
-const dock=new Element('div','coreDotDock',{x:585,y:70,width:110,height:40}); dock.dataset.dotStreams='T-0001,T-0003';dock.dataset.dotStreamEpochs='T-0001:10,T-0003:20';scene.append(dock);scene.dataset.dotObservation='active';scene.dataset.dotProof='10:active,20:active';
+const dock=new Element('div','coreDotDock',{x:585,y:70,width:110,height:40}); dock.dataset.dotStreams='T-0001,T-0003';dock.dataset.dotStreamEpochs='T-0001:10,T-0003:20';const slot=new Element('div','coreDotSlot');slot.dataset.dotEpoch='10';slot.append(dock);scene.append(slot);scene.dataset.dotObservation='active';scene.dataset.dotProof='10:active,20:active';
 a.node.dataset.state='active';a.node.dataset.dotTask='yes';a.node.dataset.dotPlans='P-0001';a.node.dataset.plans='P-0001,P-0002';
 const c=mk('T-0003','active',1000,350,'P-0001,P-0002');c.node.dataset.dotTask='yes';c.node.dataset.dotPlans='P-0002';
-const addPlan=(group,id,x,y)=>{const p=new Element('button','mapPlan',{x,y,width:120,height:55});p.dataset.plan=id;p.dataset.state='wait';p.dataset.dotPlan='yes';group.prepend(p);return p}
+const addPlan=(group,id,x,y)=>{const p=new Element('button','mapPlan',{x,y,width:120,height:55});p.dataset.plan=id;p.dataset.state='event-wait';p.dataset.dotPlan='yes';group.prepend(p);return p}
 addPlan(a.group,'P-0001',330,190);addPlan(c.group,'P-0002',820,350);tick();
 let dr=()=>rays().filter(e=>e.attrs['data-dot-edge']==='yes');let lit=()=>rays().filter(e=>pulse(e).style.display==='');
-assert.equal(dr().length,2);assert.equal(lit().length,6);assert.notEqual(dr()[0].all().find(x=>x.cls.includes('beamMain')).attrs.d,dr()[1].all().find(x=>x.cls.includes('beamMain')).attrs.d);
+assert.equal(dr().length,2);assert.equal(lit().length,4); // two exact incoming, two working task rays
+assert(!lit().some(e=>e.attrs['data-edge-target']==='T-0002'||e.attrs['data-edge-target']==='P-0001'||e.attrs['data-edge-target']==='P-0002'||e.attrs['data-edge-parent']==='P-0001'||e.attrs['data-edge-parent']==='P-0002'));
+;assert.notEqual(dr()[0].all().find(x=>x.cls.includes('beamMain')).attrs.d,dr()[1].all().find(x=>x.cls.includes('beamMain')).attrs.d);
 const first=dr()[0],second=dr()[1];mutation();assert.deepEqual(dr(),[first,second]);
-// Same task and edge key, but an actual new public attempt must extinguish and replay only its beam.
-dock.dataset.dotStreamEpochs='T-0001:11,T-0003:20';scene.dataset.dotProof='10:terminal,11:active,20:active';mutation();
-assert.deepEqual(dr(),[first,second]);assert.equal(first.attrs['data-enter'],'yes');assert.equal(first.attrs['data-dot-cycle'],'alt');assert.equal(second.attrs['data-enter'],undefined);mutation();assert.equal(first.attrs['data-dot-cycle'],'alt');
-assert.equal(a.node.dataset.dotStage,'waiting');assert.equal(c.node.dataset.dotStage,undefined);assert.equal(b.node.dataset.dotStage,undefined);
-now+=1500;mutation();assert.equal(a.node.dataset.dotStage,undefined);
-
-dock.dataset.dotStreams='T-0003';dock.dataset.dotStreamEpochs='T-0003:20';scene.dataset.dotProof='11:terminal,20:active';delete a.node.dataset.dotTask;delete a.node.dataset.dotPlans;mutation();assert.deepEqual(dr(),[first,second]);assert.equal(first.attrs['data-leave'],'yes');assert.equal(pulse(first).style.display,'none');assert.equal(pulse(second).style.display,'');
-// Loss of this precise terminator clears the ghost even while unrelated history remains.
-scene.dataset.dotProof='99:terminal,20:active';mutation();assert.deepEqual(dr(),[second]);
-
-// Missing observation zeroes Dot rays immediately, no fake leave or moving flow.
-scene.dataset.dotObservation='terminal';scene.dataset.dotProof='99:terminal';dock.remove();delete c.node.dataset.dotTask;delete c.node.dataset.dotPlans;mutation();assert.equal(dr().length,0);
-// Actual fresh later restart, then explicitly expired own identity, retracts only that epoch.
-scene.dataset.dotObservation='active';scene.dataset.dotProof='21:active';dock.dataset.dotStreams='T-0003';dock.dataset.dotStreamEpochs='T-0003:21';scene.append(dock);c.node.dataset.dotTask='yes';mutation();const restartRay=dr()[0];assert.equal(dr().length,1);
-scene.dataset.dotObservation='expired';scene.dataset.dotProof='21:expired';dock.remove();delete c.node.dataset.dotTask;mutation();assert.equal(restartRay.attrs['data-leave'],'yes');assert.equal(pulse(restartRay).style.display,'none');
+// Root lane is stable while the second exact task restarts.
+assert.equal(first.attrs['data-orchestrator-root'],'dot');assert.equal(second.attrs['data-orchestrator-root'],undefined);
+dock.dataset.dotStreamEpochs='T-0001:10,T-0003:21';scene.dataset.dotProof='10:active,20:terminal,21:active';mutation();
+assert.deepEqual(dr(),[first,second]);assert.equal(second.attrs['data-enter'],'yes');assert.equal(second.attrs['data-dot-cycle'],'alt');assert.equal(first.attrs['data-enter'],undefined);
+assert.equal(c.node.dataset.dotStage,'waiting');assert.equal(a.node.dataset.dotStage,undefined);assert.equal(b.node.dataset.dotStage,undefined);
+now+=1500;mutation();assert.equal(c.node.dataset.dotStage,undefined);
+// Removing the precise second attempt retracts its lane, not the primary session.
+dock.dataset.dotStreams='T-0001';dock.dataset.dotStreamEpochs='T-0001:10';scene.dataset.dotProof='10:active,21:terminal';
+delete c.node.dataset.dotTask;delete c.node.dataset.dotPlans;mutation();
+assert.deepEqual(dr(),[first,second]);assert.equal(second.attrs['data-leave'],'yes');assert.equal(pulse(second).style.display,'none');assert.equal(pulse(first).style.display,'');
+scene.dataset.dotProof='10:active,99:terminal';mutation();assert.deepEqual(dr(),[first]);
+// A missing source must immediately discard every incoming lane.
+scene.dataset.dotObservation='unknown';scene.dataset.dotProof='99:terminal';dock.remove();delete a.node.dataset.dotTask;delete a.node.dataset.dotPlans;mutation();assert.equal(dr().length,0);
+// Actual new standalone session and exact expiry retract the primary lane.
+scene.dataset.dotObservation='active';scene.dataset.dotProof='31:active';slot.dataset.dotEpoch='31';dock.dataset.dotStreams='';dock.dataset.dotStreamEpochs='';slot.append(dock);mutation();
+const restartRay=dr()[0];assert.equal(dr().length,1);assert.equal(restartRay.attrs['data-orchestrator-root'],'dot');
+scene.dataset.dotObservation='expired';scene.dataset.dotProof='31:expired';dock.remove();mutation();assert.equal(restartRay.attrs['data-leave'],'yes');assert.equal(pulse(restartRay).style.display,'none');
 scene.dataset.dotObservation='unknown';scene.dataset.dotProof='99:terminal';mutation();assert.equal(dr().length,0);
 
 // A real role remains visible independent of incomplete task-card metadata.
 // Only its inbound Dot ray is active; every outgoing task/plan ray is off.
 scene.dataset.motionReady='no';scene.dataset.dotObservation='active';scene.dataset.dotProof='31:active';
-dock.dataset.dotStreams='T-0003';dock.dataset.dotStreamEpochs='T-0003:31';scene.append(dock);mutation();
+dock.dataset.dotStreams='T-0003';dock.dataset.dotStreamEpochs='T-0003:31';slot.append(dock);mutation();
 assert.equal(dr().length,1);assert.equal(pulse(dr()[0]).style.display,'');assert(lit().every(e=>e.attrs['data-dot-edge']==='yes'));
 const independent=dr()[0];scene.dataset.motionReady='yes';mutation();assert.equal(dr()[0],independent);
 scene.dataset.motionReady='no';scene.dataset.dotObservation='expired';scene.dataset.dotProof='31:expired';dock.remove();mutation();assert.equal(independent.attrs['data-leave'],'yes');assert.equal(pulse(independent).style.display,'none');
@@ -73,12 +77,12 @@ console.log('PASS real core pulse with partial task snapshot, all task/plan puls
 reduced=true;listeners.get('media:change')();tick();assert(!rays().some(e=>e.attrs['data-enter']||e.attrs['data-leave']));
 console.log('PASS real SVG renderer: two distinct incoming paths, exact scoped plan branches, waiting dim, stable identity, one terminal leaves other, unknown removes, reduced motion');
 
-// Genuine standalone personal work is visible but does not feed coordinator/task rays.
+// Genuine standalone personal work has a root session beam, but never a task ray.
 scene.dataset.dotObservation='active';
 scene.dataset.dotProof='40:active';
 dock.dataset.dotStreams='';
 dock.dataset.dotStreamEpochs='';
 dock.dataset.dotIndependent='yes';
-scene.append(dock);mutation();
-assert.equal(dr().length,0);
-console.log('PASS independent Dot has no false incoming coordinator ray');
+slot.append(dock);mutation();
+assert.equal(dr().length,1);assert.equal(dr()[0].attrs['data-orchestrator-root'],'dot');assert(lit().every(e=>e.attrs['data-dot-edge']==='yes'));
+console.log('PASS independent Dot has one session beam, no false task rays');

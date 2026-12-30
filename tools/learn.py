@@ -14,7 +14,7 @@ AI-Hub уже знает цену задачи (`storage/spend.json`) и её с
     py -3 -B tools/learn.py sync
     py -3 -B tools/learn.py stats
     py -3 -B tools/learn.py advise --type code-change
-    py -3 -B tools/learn.py record --task T-0040 --type code-change \
+    py -3 -B tools/learn.py record --task T-9000 --type code-change \
         --route standard --model gpt-6.2-sol --cost 0 --currency USD --accepted
 
 Код возврата: 0 — успех, 3 — нет данных/ошибка входа.
@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from statistics import median
 import os
 import re
 import sys
@@ -39,6 +38,7 @@ sys.path.insert(0, str(HUB / "tools"))
 import balances as balances_tool  # noqa: E402
 import hubio  # noqa: E402
 import route as route_tool  # noqa: E402
+from secret_scan import find_secrets  # noqa: E402
 
 CONFIG = HUB / "config" / "learning.yaml"
 LEDGER = HUB / "storage" / "learning.jsonl"
@@ -49,6 +49,26 @@ TASK_RE = re.compile(r"\bT-\d{4}\b")
 
 class LearnError(RuntimeError):
     """Журнал или конфигурация обучения не читаются."""
+
+
+def finite_nonnegative(value) -> bool:
+    if type(value) not in (int,float): return False
+    try: return value >= 0 and math.isfinite(value)
+    except (OverflowError, TypeError, ValueError): return False
+
+
+def safe_median(values):
+    if not values: return None
+    ordered=sorted(values); mid=len(ordered)//2
+    if len(ordered)%2: return ordered[mid]
+    a,b=ordered[mid-1],ordered[mid]
+    return a+(b-a)/2
+
+
+def known_identifier(value) -> bool:
+    return (isinstance(value,str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}",value))
+            and value.lower() not in ("unknown","none","null","n/a","unconfirmed","mixed","other","local")
+            and not find_secrets(value,context=True))
 
 
 def _split_list(value) -> list[str]:
@@ -155,15 +175,32 @@ def record(task: str, task_type: str, route: str, *, model: str = "", provider: 
            cost: float | None = None, currency: str = "", accepted: bool | None = None,
            attempts: int | None = None, minutes: float | None = None, note: str = "",
            source: str = "manual", ledger: Path = LEDGER,
-           moment: datetime | None = None, run_id: str = "") -> dict:
+           moment: datetime | None = None, run_id: str = "", confirmed_model: str = "",
+           effort: str = "", weight: str = "", scope: str = "", evidence_checked: bool = False) -> dict:
     if not re.fullmatch(r"T-\d{4,}", task or ""):
         raise LearnError(f"task должен быть вида T-XXXX: {task!r}")
     if not task_type.strip():
         raise LearnError("type пуст")
     if not route.strip():
         raise LearnError("route пуст")
-    if cost is not None and (cost < 0 or not math.isfinite(cost)):
+    if cost is not None and not finite_nonnegative(cost):
         raise LearnError("cost не может быть отрицательным")
+    if minutes is not None and not finite_nonnegative(minutes):
+        raise LearnError("minutes должен быть конечным неотрицательным числом")
+    if any(not isinstance(v,str) or find_secrets(v, context=True) for v in (model,provider,note,task_type,route)):
+        raise LearnError("некорректные или запрещённые метаданные обучения")
+    if confirmed_model and not known_identifier(confirmed_model):
+        raise LearnError("некорректное имя подтверждённой модели")
+    if attempts is not None and (type(attempts) is not int or attempts < 1 or not finite_nonnegative(attempts)):
+        raise LearnError("attempts должен быть положительным целым числом")
+    if effort and effort not in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+        raise LearnError("неизвестная настройка effort")
+    if confirmed_model and (not run_id or source != "delegate-run"):
+        raise LearnError("подтверждённая модель требует отчёта фактического запуска")
+    if weight and weight not in ("light", "heavy"):
+        raise LearnError("неизвестная сложность задачи")
+    if scope and not re.fullmatch(r"[0-9a-f]{64}", scope):
+        raise LearnError("некорректный отпечаток постановки")
     entry = {
         "ts": (moment or datetime.now(timezone.utc)).isoformat(),
         "task": task,
@@ -179,6 +216,11 @@ def record(task: str, task_type: str, route: str, *, model: str = "", provider: 
         "note": note.strip(),
         "source": source,
     }
+    # These are optional metadata, not fabricated from a route or model request.
+    if confirmed_model: entry["confirmed_model"] = confirmed_model
+    if effort: entry["requested_effort"] = effort
+    if weight: entry["weight"] = weight
+    if scope: entry["scope"] = scope
     from budget import budget_lock
     ledger.parent.mkdir(parents=True, exist_ok=True)
     with budget_lock(ledger):
@@ -192,6 +234,21 @@ def record(task: str, task_type: str, route: str, *, model: str = "", provider: 
                 first_index, first = matches[0]
                 previous = matches[-1][1]
                 entry["ts"] = first.get("ts") or entry["ts"]
+                if evidence_checked and previous.get("confirmed_model"):
+                    if not all(entry.get(field) for field in ("confirmed_model", "requested_effort", "weight", "scope", "model", "provider")):
+                        raise LearnError("текущий отчёт запуска не подтверждает прежнюю модель или параметры; итог не перезаписан")
+                    for field in ("type", "route", "model", "provider"):
+                        if entry.get(field) != previous.get(field):
+                            raise LearnError(f"поле {field} противоречит фактической квитанции запуска")
+                    if minutes is not None and previous.get("minutes") is not None and entry["minutes"] != previous["minutes"]:
+                        raise LearnError("продолжительность противоречит фактической квитанции запуска")
+                for field in ("confirmed_model", "requested_effort", "weight", "scope"):
+                    if previous.get(field):
+                        if entry.get(field) and entry[field] != previous[field]:
+                            raise LearnError(f"поле {field} расходится с предыдущим отчётом запуска")
+                        entry.setdefault(field, previous[field])
+                if minutes is None and previous.get("minutes") is not None:
+                    entry["minutes"] = previous["minutes"]
                 if attempts is None:
                     entry["attempts"] = previous.get("attempts", 1)
                 if accepted is None and type(previous.get("accepted")) is bool:
@@ -258,21 +315,25 @@ def aggregate(entries: list[dict]) -> list[dict]:
         bucket["accepted"] += 1 if entry.get("accepted") else 0
         # Сессия из финансовой сводки не равна исполнению этапа или его попытке.
         counts = [attempt.get("attempts") for attempt in history]
-        if all(type(n) is int and n >= 1 for n in counts):
+        if all(type(n) is int and n >= 1 and finite_nonnegative(n) for n in counts):
             attempts = sum(counts)
-            bucket["attempts"] += attempts
-            bucket["known_attempts"] += 1
-            if entry["accepted"] and attempts == 1:
-                bucket["first_pass"] += 1
-        if all(isinstance(a.get("minutes"), (int, float)) for a in history):
-            bucket["durations"].append(sum(a["minutes"] for a in history))
+            total = attempts+bucket["attempts"]
+            if finite_nonnegative(total):
+                bucket["attempts"] = total
+                bucket["known_attempts"] += 1
+                if entry["accepted"] and attempts == 1:
+                    bucket["first_pass"] += 1
+        if all(finite_nonnegative(a.get("minutes")) for a in history):
+            duration = sum(a["minutes"] for a in history)
+            if finite_nonnegative(duration): bucket["durations"].append(duration)
         for attempt in history:
             currency = str(attempt.get("currency") or "?").upper()
-            if attempt.get("cost") is None or currency == "?":
+            if not finite_nonnegative(attempt.get("cost")) or not re.fullmatch(r"[A-Z]{3}",currency):
                 bucket["unknown"] += 1
             else:
-                bucket["cost"][currency] = round(bucket["cost"].get(currency, 0.0)
-                                                 + float(attempt["cost"]), 6)
+                total = bucket["cost"].get(currency, 0.0) + float(attempt["cost"])
+                if finite_nonnegative(total): bucket["cost"][currency] = round(total, 6)
+                else: bucket["unknown"] += 1
         stamp = str(entry.get("ts") or "")
         if stamp and (bucket["last"] is None or stamp > bucket["last"]):
             bucket["last"] = stamp
@@ -302,7 +363,7 @@ def aggregate(entries: list[dict]) -> list[dict]:
             "unknown_cost_count": bucket["unknown"],
             "first_pass_rate": (round(bucket["first_pass"] / bucket["known_attempts"], 3)
                                 if bucket["known_attempts"] else None),
-            "median_minutes": median(bucket["durations"]) if bucket["durations"] else None,
+            "median_minutes": safe_median(bucket["durations"]),
             "timed_tasks": len(bucket["durations"]),
             "currency": currency,
             "last": bucket["last"],
@@ -311,15 +372,301 @@ def aggregate(entries: list[dict]) -> list[dict]:
     return result
 
 
+def model_statistics(entries: list[dict], cards: dict[str, dict], *, min_samples: int = 4) -> dict:
+    """Only current, accepted/failed, comparable, single confirmed model tasks.
+
+    Effort is explicitly the requested setting of an observed run, not a claim
+    about the provider's actual internal reasoning. No routing changes here.
+    """
+    if type(min_samples) is not int or min_samples < 4:
+        raise LearnError("для сравнения моделей нужно минимум 4 исхода на вариант")
+    by_task, by_run, excluded, buckets = {}, {}, {}, {}
+    def skip(reason): excluded[reason] = excluded.get(reason, 0) + 1
+    for row in entries:
+        if not isinstance(row, dict) or not isinstance(row.get("task"), str):
+            skip("invalid_record"); continue
+        by_task.setdefault(row["task"], []).append(row)
+        if isinstance(row.get("run_id"), str) and row["run_id"]:
+            by_run.setdefault(row["run_id"], []).append(row)
+    for task, group in by_task.items():
+        card = cards.get(task) or {}
+        status = card.get("status")
+        if status not in ("COMPLETED", "FAILED"):
+            skip("not_current_terminal"); continue
+        raw = [r for r in group if r.get("source") != "spend-sync"]
+        if not raw or any(r.get("source") != "delegate-run" or not isinstance(r.get("run_id"), str)
+                          or not r["run_id"] or len(by_run[r["run_id"]]) != 1 for r in raw):
+            skip("missing_or_ambiguous_run"); continue
+        required = ("type", "route", "provider", "confirmed_model", "requested_effort", "weight", "scope")
+        if any(not all(isinstance(r.get(k), str) and r[k].strip() for k in required) for r in raw):
+            skip("unconfirmed_model_effort_or_scope"); continue
+        dimensions = {tuple(r[k] for k in required) for r in raw}
+        if (len(dimensions) != 1 or any(r.get("route") in ("mixed", "unknown")
+                or not known_identifier(r["confirmed_model"]) or not known_identifier(r["provider"])
+                or r["requested_effort"] not in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra") for r in raw)):
+            skip("mixed_run"); continue
+        kind, route, provider, model, effort, weight, scope = next(iter(dimensions))
+        if (card.get("type") != kind or card.get("weight") != weight or weight not in ("light", "heavy")
+                or not re.fullmatch(r"[0-9a-f]{64}", scope) or card.get("approved_scope") != scope):
+            skip("scope_or_complexity_changed"); continue
+        # A mixed spending snapshot marks work not represented by this single
+        # model. A conflicting observed model cannot be silently attributed.
+        if any(r.get("route") == "mixed" or (r.get("model") and r["model"] != model)
+               for r in group if r.get("source") == "spend-sync"):
+            skip("mixed_spend"); continue
+        last = raw[-1]
+        if type(last.get("accepted")) is not bool or last["accepted"] != (status == "COMPLETED"):
+            skip("unaccepted_or_reopened"); continue
+        normalized = []
+        for r in raw:
+            item = dict(r)
+            # Unknown/invalid metrics remain unknown, never silently zero.
+            for k in ("cost", "minutes"):
+                v = item.get(k)
+                if not finite_nonnegative(v):
+                    item[k] = None
+            if not isinstance(item.get("currency"), str): item["currency"] = ""
+            if type(item.get("attempts")) is not int or item["attempts"] < 1 or not finite_nonnegative(item["attempts"]): item["attempts"] = None
+            normalized.append(item)
+        key = (kind, weight, provider, model, effort, route)
+        buckets.setdefault(key, []).extend(normalized)
+    rows = []
+    for (kind, weight, provider, model, effort, route), group in buckets.items():
+        metric = aggregate(group)
+        if len(metric) != 1: continue
+        rows.append({**metric[0], "weight": weight, "provider": provider, "confirmed_model": model,
+                     "requested_effort": effort, "effort_basis": "requested-setting",
+                     "enough_samples": metric[0]["n"] >= min_samples})
+    rows.sort(key=lambda r: (r["type"], r["weight"], r["provider"], r["confirmed_model"], r["requested_effort"], r["route"]))
+    comparable = {}
+    for row in rows:
+        if row["enough_samples"]:
+            comparable.setdefault((row["type"], row["weight"]), set()).add((row["provider"],row["confirmed_model"],row["requested_effort"]))
+    for row in rows:
+        row["comparison_ready"] = row["enough_samples"] and len(comparable.get((row["type"],row["weight"]), set())) >= 2
+    return {"rows": rows, "excluded_tasks": excluded, "min_samples": min_samples,
+            "advisory_only": True, "scope": "confirmed model, requested effort, current terminal scope and task weight"}
+
+
+def current_model_cards(tasks_dir: Path = TASKS) -> dict[str, dict]:
+    from hub import scope_digest
+    found, ambiguous, seen = {}, set(), set()
+    for path in tasks_dir.glob("T-*.md"):
+        try: meta, body = read_card(path)
+        except (OSError, ValueError): continue
+        key = meta.get("id")
+        if key:
+            if key in seen: ambiguous.add(key)
+            seen.add(key)
+            if str(meta.get("scope_version")) == "2" and meta.get("approved_scope") == scope_digest(meta, body):
+                found[key] = meta
+    return {key: meta for key, meta in found.items() if key not in ambiguous}
+
+
+def current_outcome_cards(tasks_dir: Path = TASKS) -> tuple[dict[str, dict], dict[str, int]]:
+    """Current terminal, scope-verified cards and canonical terminal history only.
+
+    Read local cards in memory; emit no title, result, actor, history or task ID.
+    The history date is local-wall time written by hub.now(), interpreted in
+    the host timezone and then converted to Moscow calendar weeks.
+    """
+    from hub import scope_digest
+    from budget import to_msk
+
+    seen, ambiguous, cards, excluded = set(), set(), {}, {}
+    def skip(reason):
+        excluded[reason] = excluded.get(reason, 0) + 1
+    for path in tasks_dir.glob("T-*.md"):
+        try:
+            meta, body = read_card(path)
+        except (OSError, ValueError):
+            skip("unreadable_card")
+            continue
+        task = meta.get("id")
+        if not isinstance(task, str) or not re.fullmatch(r"T-\d{4,}", task):
+            skip("invalid_card")
+            continue
+        if task in seen:
+            ambiguous.add(task)
+            continue
+        seen.add(task)
+        status = meta.get("status")
+        if status not in ("COMPLETED", "FAILED"):
+            continue
+        if (str(meta.get("scope_version")) != "2" or
+                meta.get("approved_scope") != scope_digest(meta, body)):
+            skip("unverified_scope")
+            continue
+        sections = re.findall(r"^## История[ \t]*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+        events = []
+        agreement = None
+        if len(sections) == 1:
+            for line in sections[0].splitlines():
+                match = re.match(r"^- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) — (завершена с ошибкой|завершена|постановка согласована)(?= — | \()", line)
+                if not match:
+                    continue
+                stamp, action = match.groups()
+                if action == "завершена" and " — критерии готовности сверены" not in line:
+                    # Legacy/unproven closure is not a confirmed acceptance.
+                    continue
+                try:
+                    time = to_msk(datetime.strptime(stamp, "%Y-%m-%d %H:%M").astimezone())
+                except ValueError:
+                    continue
+                if action == "постановка согласована":
+                    agreement = time
+                    continue
+                events.append((time, "FAILED" if action.endswith("ошибкой") else "COMPLETED"))
+        if not events or events[-1][1] != status:
+            skip("missing_terminal_history")
+            continue
+        cards[task] = {"status": status, "ended_at": events[-1][0], "agreed_at": agreement, "scope": meta["approved_scope"]}
+    for task in ambiguous:
+        cards.pop(task, None)
+        skip("ambiguous_card")
+    return cards, excluded
+
+
+def weekly_scorecard(entries: list[dict], cards: dict[str, dict], *, moment: datetime | None = None,
+                     excluded: dict[str, int] | None = None, ledger_available: bool = True) -> dict:
+    """Read-only observed outcomes; no automatic model/route recommendations.
+
+    A task counts only once, by its current canonical terminal event, not by
+    the ingestion timestamp of learning.jsonl. Metrics apply only to accepted
+    tasks with complete scope-bound delegate-run evidence. Ambiguity is unknown.
+    """
+    from budget import to_msk, week_bounds
+    from datetime import timedelta
+    now = to_msk(moment)
+    start, end = week_bounds(now)
+    accepted, failed = [], 0
+    missing = dict(excluded or {})
+    def skip(reason):
+        missing[reason] = missing.get(reason, 0) + 1
+    for task, card in cards.items():
+        stamp = card.get("ended_at")
+        if not isinstance(stamp, datetime) or stamp.tzinfo is None:
+            skip("missing_terminal_history")
+            continue
+        if stamp > now:
+            skip("future_terminal")
+            continue
+        if not start <= stamp < end:
+            continue
+        if card.get("status") == "COMPLETED":
+            accepted.append(task)
+        elif card.get("status") == "FAILED":
+            failed += 1
+
+    # Exact duplicate records for one run count once; conflicting replays or
+    # reused run IDs never create known metrics for the affected tasks.
+    grouped, runs, conflicts = {}, {}, set()
+    for row in entries:
+        if not isinstance(row, dict) or not isinstance(row.get("task"), str):
+            continue
+        if row.get("source") != "delegate-run":
+            continue
+        task, run = row["task"], row.get("run_id")
+        if not isinstance(run, str) or not run:
+            conflicts.add(task)
+            continue
+        prev = runs.get(run)
+        if prev is not None:
+            if prev != row:
+                conflicts.update((prev["task"], task))
+            continue
+        runs[run] = row
+        grouped.setdefault(task, []).append(row)
+
+    metrics = {"minutes": [], "attempts": []}
+    costs = {}
+    cost_tasks = 0
+    for task in accepted:
+        group = grouped.get(task, [])
+        scope = cards[task].get("scope")
+        # Timestamp is run evidence time, not acceptance time. Only current
+        # agreement's observations, at or before terminal minute, can qualify.
+        agreement, terminal_time = cards[task].get("agreed_at"), cards[task]["ended_at"]
+        def current_run(row):
+            try:
+                stamp = datetime.fromisoformat(row["ts"])
+                return (stamp.tzinfo is not None and isinstance(agreement, datetime)
+                        and agreement <= stamp < terminal_time + timedelta(minutes=1))
+            except (KeyError, ValueError, TypeError):
+                return False
+        if (not ledger_available or task in conflicts or not group or
+                not isinstance(scope, str) or not re.fullmatch(r"[0-9a-f]{64}", scope) or
+                any(row.get("scope") != scope or not current_run(row) for row in group) or
+                group[-1].get("accepted") is not True or
+                any(type(row.get("accepted")) is not bool for row in group)):
+            continue
+        for key, values in metrics.items():
+            raw = [row.get(key) for row in group]
+            if all(finite_nonnegative(v) and (key != "attempts" or type(v) is int and v >= 1)
+                   for v in raw):
+                # Attempts are explicitly recorded counts, not session counts.
+                total = sum(raw)
+                if finite_nonnegative(total):
+                    values.append(total)
+        raw = [row.get("cost") for row in group]
+        currencies = {row.get("currency") for row in group if isinstance(row.get("currency"), str)}
+        if (len(currencies) == 1 and all(isinstance(row.get("currency"), str) and row.get("currency") in currencies for row in group)
+                and all(finite_nonnegative(v) for v in raw)):
+            currency = next(iter(currencies))
+            total = sum(raw)
+            # Model/route subscription zero is not actual money saving.
+            if finite_nonnegative(total) and re.fullmatch(r"[A-Z]{3}", currency):
+                costs.setdefault(currency, []).append(total)
+                cost_tasks += 1
+
+    n = len(accepted)
+    terminal = n + failed
+    return {
+        "period": "calendar-week-msk",
+        "week_start": start.date().isoformat(),
+        "week_end_exclusive": end.date().isoformat(),
+        "as_of": now.isoformat(),
+        "accepted": n,
+        "failed": failed,
+        "terminal": terminal,
+        "acceptance_rate": round(n / terminal, 4) if terminal else None,
+        "coverage_basis": "current-confirmed-terminal-cards",
+        "rate_basis": "eligible-confirmed-subset-only",
+        "card_exclusions_scope": "registry-wide (not a weekly denominator)",
+        "ledger_available": ledger_available,
+        "excluded": dict(sorted(missing.items())),
+        "accepted_metrics": {
+            **{key: {"known_tasks": len(values), "unknown_tasks": n - len(values),
+                     "median": safe_median(values) if values else None} for key, values in metrics.items()},
+            "api_cost": {"known_tasks": cost_tasks, "unknown_tasks": n - cost_tasks,
+                         "by_currency": {currency: {"known_tasks": len(values),
+                                       "total": sum(values) if finite_nonnegative(sum(values)) else None}
+                                         for currency, values in sorted(costs.items())}},
+        },
+        "automatic_action": False,
+    }
+
+
 def advise(task_type: str, entries: list[dict] | None = None, *,
            min_samples: int | None = None, config: dict | None = None,
            allowed_routes: set[str] | None = None) -> dict:
     cfg = config or load_config()
+    # Historical outcomes do not authorize a route. Only a caller that has
+    # already evaluated the actual task policy/availability may supply eligible routes.
+    if allowed_routes is None:
+        return {"type": (task_type or "").strip().lower(), "recommended": None,
+                "confidence": "none", "reason": "No verified task route eligibility; use brief or stats",
+                "alternatives": []}
+    try:
+        known_routes = set(route_tool.load_config()["routes"])
+    except (OSError, ValueError, KeyError, TypeError, route_tool.RoutesError) as error:
+        raise LearnError("Current route configuration unavailable") from error
+    allowed_routes = set(allowed_routes) & known_routes
     minimum = int(min_samples if min_samples is not None else cfg.get("min_samples", 3))
     rows = [row for row in aggregate(entries if entries is not None else load_ledger())
             if row["type"] == (task_type or "").strip().lower() and row["n"] >= minimum
             and row["accepted"] and row["route"] not in ("unknown", "mixed")
-            and (allowed_routes is None or row["route"] in allowed_routes)]
+            and row["route"] in allowed_routes]
     if not rows:
         return {
             "type": (task_type or "").strip().lower(),
@@ -363,11 +710,8 @@ def _money_of(item: dict) -> tuple[float | None, str]:
     if not isinstance(money, dict) or len(money) != 1:
         return None, ""
     currency = next(iter(money))
-    try:
-        value = float(money[currency])
-        return (round(value, 4), str(currency)) if math.isfinite(value) and value >= 0 else (None, "")
-    except (TypeError, ValueError):
-        return None, ""
+    value = money[currency]
+    return (round(float(value),4), str(currency)) if finite_nonnegative(value) and re.fullmatch(r"[A-Z]{3}",str(currency).upper()) else (None, "")
 
 
 def _model_of(item: dict) -> str:
@@ -509,6 +853,13 @@ def main(argv: list[str] | None = None) -> int:
     stats_cmd.add_argument("--ledger", default=None)
     stats_cmd.add_argument("--json", action="store_true")
 
+    model_stats_cmd = sub.add_parser("model-stats", help="сопоставимые исходы по подтверждённой модели и настройке effort; только наблюдение")
+    model_stats_cmd.add_argument("--ledger", default=None)
+    model_stats_cmd.add_argument("--tasks", default=None)
+    model_stats_cmd.add_argument("--min-samples", type=int, default=4)
+    weekly = sub.add_parser("weekly-scorecard", help="локальный итог текущей недели, без изменения правил")
+    weekly.add_argument("--ledger", default=None)
+    weekly.add_argument("--tasks", default=None)
     advice = sub.add_parser("advise", help="совет по маршруту для типа задачи")
     advice.add_argument("--type", dest="task_type", required=True)
     advice.add_argument("--ledger", default=None)
@@ -534,7 +885,33 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False))
             return 0
 
+        if args.command == "weekly-scorecard":
+            tasks_dir = Path(args.tasks) if args.tasks else TASKS
+            if not tasks_dir.is_dir():
+                raise LearnError("реестр задач недоступен; итог недели неизвестен")
+            cards, excluded = current_outcome_cards(tasks_dir)
+            def unique_object(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("duplicate ledger key")
+                    result[key] = value
+                return result
+            try:
+                raw = [json.loads(line, object_pairs_hook=unique_object)
+                       for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+                available = all(isinstance(row, dict) for row in raw)
+            except (OSError, ValueError):
+                raw, available = [], False
+            result = weekly_scorecard(raw if available else [], cards, excluded=excluded, ledger_available=available)
+            print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+            return 0
+
         entries = load_ledger(ledger)
+        if args.command == "model-stats":
+            result = model_statistics(entries, current_model_cards(Path(args.tasks) if args.tasks else TASKS), min_samples=args.min_samples)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         if args.command == "stats":
             rows = aggregate(entries)
             if args.json:

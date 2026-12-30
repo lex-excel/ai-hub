@@ -17,9 +17,9 @@
 бриф готов.
 
 Использование:
-    py -3 -B tools/delegate.py plan T-0040 --route fast --type code-change --money 40
-    py -3 -B tools/delegate.py run T-0040 --route fast --type code-change --money 40 --execute
-    py -3 -B tools/delegate.py run T-0040 --route standard --type code-change
+    py -3 -B tools/delegate.py plan T-9000 --route fast --type code-change --money 40
+    py -3 -B tools/delegate.py run T-9000 --route fast --type code-change --money 40 --execute
+    py -3 -B tools/delegate.py run T-9000 --route standard --type code-change
 
 Платный запуск проверяет свежий баланс и резервирует оценку до старта.
 Если подтверждённая стоимость недоступна, run.json содержит ID для сверки
@@ -40,6 +40,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -54,6 +55,7 @@ import budget as budget_tool  # noqa: E402
 import catalog as catalog_tool  # noqa: E402
 import economy  # noqa: E402
 import hubio  # noqa: E402
+import gate as confidentiality_gate  # noqa: E402
 import preflight  # noqa: E402
 import rates  # noqa: E402
 import route as route_tool  # noqa: E402
@@ -223,13 +225,17 @@ def current_card_changes(before: dict[str, bytes], after: dict[str, bytes],
     return sorted(changed)
 
 
-# No installation-specific context window in the portable distribution.
-# A caller may supply an explicitly verified, advisory effective window. This never
-# proves runtime usage, grants budget, launches a process, or replaces compaction.
+# Provider catalog observation 2026-12-25. Advisory conservative effective
+# windows, not quota, not an override for the provider's native compaction.
+CODEX_CONTEXT = {"gpt-6.2-sol": 500000 * 95 // 100,
+                 "gpt-6.3-astra": 272000 * 95 // 100, "gpt-6-luna": 272000 * 95 // 100}
+
+
 def context_advice(worker, model, *, measured=None, checkpoint=False,
                    boundary=False, uncertain=False, distinct_stage=False,
                    output_reserve=16384, tool_reserve=32768, cache=None, effective_window=None):
-    capacity = effective_window if type(effective_window) is int and effective_window > 0 else None
+    catalog = CODEX_CONTEXT.get(model) if worker == "codex" else None
+    capacity = catalog if effective_window is None else (effective_window if type(effective_window) is int and effective_window > 0 else None)
     known = (type(measured) is int and measured >= 0 and capacity is not None
              and type(output_reserve) is int and type(tool_reserve) is int
              and 0 <= output_reserve + tool_reserve < capacity
@@ -253,7 +259,7 @@ def context_advice(worker, model, *, measured=None, checkpoint=False,
     return {"action": action, "effective_window": capacity, "measured_context": measured if known else None,
             "usable_context": usable, "ratio": ratio, "output_reserve": output_reserve,
             "tool_reserve": tool_reserve, "cache": cache, "automatic_launch": False,
-            "source": "explicit advisory effective window; runtime window not proven" if capacity else "unknown transport capacity"}
+            "source": "Observed model catalog 2026-12-25; runtime window not proven" if capacity and effective_window is None else "explicit advisory effective window; runtime window not proven" if capacity else "unknown transport capacity"}
 
 
 def _checkpoint(task_id, meta, body, part, part_id, required=False):
@@ -364,7 +370,7 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
     if money is not None and (not math.isfinite(money) or money < 0):
         raise DelegateError("стоимость должна быть конечным неотрицательным числом")
 
-    # Вес задачи (P-0026): карточка важнее типа, неизвестный — heavy.
+    # Вес задачи (P-9000): карточка важнее типа, неизвестный — heavy.
     resolved_weight = resolve_weight(weight, meta, resolved_type)
     selection = catalog_tool.launch_choice(resolved_type, resolved_level, key, resolved_weight,
                                            effort=None if worker_attempt else effort,
@@ -421,6 +427,9 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
     prompt = prompt_for(task_id, meta, body, route_name=key,
                         task_type=resolved_type, level=resolved_level, target=target, part=part,
                         part_id=part_id, checkpoint=checkpoint)
+    allowed_context, reason = confidentiality_gate.direct_context(resolved_level, prompt)
+    if not allowed_context:
+        raise DelegateError(reason)
     if selected_worker == "codex":
         executable = codexbin.find_codex()
         if not executable:
@@ -439,12 +448,12 @@ def build_plan(task_id: str, *, route_name: str, task_type: str | None = None,
                    f"{selected_model}#{variant}" if variant else selected_model,
                    "--format", "json", prompt]
     else:
-        # http-воркер (T-0151): один OpenAI-совместимый исполнитель для Polza и
+        # http-воркер (T-9000): один OpenAI-совместимый исполнитель для Polza и
         # Polza. Промпт идёт через stdin, ключ воркер читает из .env сам.
         provider = str(PROVIDERS.get(key) or "")
         command = [sys.executable, "-B", str(HUB / "tools" / "worker_http.py"),
                    "--provider", provider, "--model", selected_model,
-                   "--timeout", str(int(timeout))]
+                   "--timeout", str(int(timeout)), "--level", resolved_level]
 
     return {
         "task": task_id,
@@ -576,15 +585,37 @@ def _claim_checkpoint(plan, run_id):
         raise DelegateError("checkpoint already claimed; reconcile previous run and commit a fresh checkpoint") from error
 
 
+def public_plan(plan):
+    # Keep bounded machine metadata, never duplicate the task text or argv prompt.
+    omit = {"prompt", "_launch_validated", "title", "part", "command", "effort_reason", "cwd"}
+    def safe(value):
+        if isinstance(value, str):
+            return confidentiality_gate.redact_output(value)
+        if isinstance(value, dict):
+            return {key: safe(item) for key, item in value.items()
+                    if isinstance(key, str) and not confidentiality_gate.has_credential(key)}
+        if isinstance(value, (tuple, list)):
+            return [safe(item) for item in value]
+        return value
+    return safe({k: v for k, v in plan.items() if k not in omit})
+
+
 def execute(plan: dict, *, execute: bool = False) -> dict:
     if not execute:
-        return {**{k: v for k, v in plan.items() if k != "prompt"},
+        return {**public_plan(plan),
                 "executed": False, "reason": "сухой прогон: добавьте --execute"}
     meta, body = hub.read_task(hub.get_task_path(plan["task"]))
     scope = hub.scope_digest(meta, body)
     if (meta.get("status") not in ("QUEUED", "RUNNING")
             or meta.get("approved_scope") != scope or plan.get("scope") != scope):
         raise DelegateError("запуск требует согласованной карточки в QUEUED или RUNNING")
+    card_level = str(meta.get("level") or "").strip().upper()
+    if (card_level not in ("L0", "L1") or plan.get("level") not in ("L0", "L1")
+            or LEVEL_RANK[plan["level"]] < LEVEL_RANK[card_level]):
+        raise DelegateError("direct external execution requires current L0/L1 scope")
+    allowed_context, reason = confidentiality_gate.direct_context(plan["level"], plan.get("prompt"))
+    if not allowed_context:
+        raise DelegateError(reason)
     _revalidate_checkpoint(plan, meta, body)
     claim_path = _checkpoint_claim_path(plan)
     if claim_path is not None and claim_path.exists():
@@ -653,42 +684,55 @@ def _find_number(node, keys, current=None):
     return found
 
 
+MAX_CAPTURE_CHARS = 8 * 1024 * 1024
+
+def _read_capture(source):
+    if hasattr(source, "read"):
+        source.seek(0)
+        text = source.read(MAX_CAPTURE_CHARS + 1)
+    else:
+        with source.open(encoding="utf-8", errors="replace") as stream:
+            text = stream.read(MAX_CAPTURE_CHARS + 1)
+    if len(text) > MAX_CAPTURE_CHARS:
+        raise ValueError("worker output exceeds bounded capture")
+    return text
+
+
 def _opencode_cost_usd(path: Path) -> float | None:
     """Сумма по завершённым шагам одного полностью отчитавшегося сеанса."""
     steps: dict[str, tuple[float, str]] = {}
     session_id = None
     try:
-        with path.open(encoding="utf-8", errors="replace") as stream:
-            for line in stream:
-                if not line.lstrip().startswith("{"):
-                    continue
-                event = json.loads(line)
-                if event.get("type") == "error":
-                    return None
-                if event.get("type") not in ("step_start", "step_finish"):
-                    continue
-                event_session = event.get("sessionID")
-                if not isinstance(event_session, str) or not event_session:
-                    return None
-                if session_id is None:
-                    session_id = event_session
-                if event_session != session_id:
-                    return None
-                if event["type"] == "step_start":
-                    last_event = "step_start"
-                    continue
-                part = event.get("part")
-                if not isinstance(part, dict):
-                    return None
-                step_id, cost, reason = part.get("id"), part.get("cost"), part.get("reason")
-                if (part.get("type") != "step-finish" or not isinstance(step_id, str) or not step_id
-                        or type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0):
-                    return None
-                step = (cost, reason)
-                if step_id in steps and steps[step_id] != step:
-                    return None
-                steps[step_id] = step
-                last_event = reason
+        for line in _read_capture(path).splitlines():
+            if not line.lstrip().startswith("{"):
+                continue
+            event = json.loads(line)
+            if event.get("type") == "error":
+                return None
+            if event.get("type") not in ("step_start", "step_finish"):
+                continue
+            event_session = event.get("sessionID")
+            if not isinstance(event_session, str) or not event_session:
+                return None
+            if session_id is None:
+                session_id = event_session
+            if event_session != session_id:
+                return None
+            if event["type"] == "step_start":
+                last_event = "step_start"
+                continue
+            part = event.get("part")
+            if not isinstance(part, dict):
+                return None
+            step_id, cost, reason = part.get("id"), part.get("cost"), part.get("reason")
+            if (part.get("type") != "step-finish" or not isinstance(step_id, str) or not step_id
+                    or type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0):
+                return None
+            step = (cost, reason)
+            if step_id in steps and steps[step_id] != step:
+                return None
+            steps[step_id] = step
+            last_event = reason
         if not steps or last_event != "stop":
             return None
         total = math.fsum(step[0] for step in steps.values())
@@ -737,11 +781,11 @@ def cache_comparison(remaining_input, hit_tokens, replacement_input, hit_price, 
             "fresh_input": replacement_input * miss_price/1e6, "input_only": True}
 
 
-def summarize_stdout(path: Path, worker: str = "") -> dict:
+def summarize_stdout(path: Path, worker: str = "", expected_provider: str | None = None) -> dict:
     """Сводка JSON-вывода исполнителя: финальное сообщение, токены, цена."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text = _read_capture(path)
+    except (OSError, ValueError):
         return {"final": "", "tokens": None, "cost": None, "events": 0, "suspicious": True,
                 "cache_usage": None, "last_step_cache_usage": None}
     final, tokens, cost, events = "", None, None, 0
@@ -750,22 +794,36 @@ def summarize_stdout(path: Path, worker: str = "") -> dict:
     cache_session = None
     cache_ambiguous = False
     http_events = 0
+    confirmed_model = None
+    structured_events = 0
+    malformed_output = False
     for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
         if not line.startswith(("{", "[")):
+            malformed_output = True
             cache_ambiguous = True
             continue
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
+            malformed_output = True
             cache_ambiguous = True
             continue
         events += 1
+        structured_events += 1
         typed = typed_cache_usage(event, worker)
         if worker == "http":
             http_events += 1
+            if (isinstance(event, dict)
+                    and set(event) == {"provider", "model", "confirmed_model", "text", "usage"}
+                    and event["provider"] in ("polza", "zai")
+                    and (expected_provider is None or event["provider"] == expected_provider)
+                    and isinstance(event["text"], str) and event["text"].strip()
+                    and isinstance(event["usage"], dict)
+                    and event["model"] == event["confirmed_model"]):
+                confirmed_model = confidentiality_gate.safe_reported_model(event["confirmed_model"])
             if (isinstance(event, dict) and not event.get("error")
                     and all(isinstance(event.get(k), str) and event[k] for k in ("provider", "model", "text"))
                     and typed is not None):
@@ -799,9 +857,10 @@ def summarize_stdout(path: Path, worker: str = "") -> dict:
         cost = _find_number(event, {"cost", "total_cost", "cost_usd"}, cost)
     if not final:
         tail = [line.strip() for line in text.splitlines() if line.strip()]
-        final = tail[-1][:2000] if tail else ""
-    return {"final": final, "tokens": tokens, "cost": cost, "events": events,
+        final = tail[-1] if tail else ""
+    return {"final": confidentiality_gate.redact_output(final), "tokens": tokens, "cost": cost, "events": events,
             "suspicious": not final.strip(),
+            "confirmed_model": confirmed_model if worker == "http" and structured_events == 1 and not malformed_output else None,
             "cache_usage": cache_records[0] if worker == "http" and http_events == 1 and len(cache_records) == 1 and not cache_ambiguous else None,
             "last_step_cache_usage": cache_records[-1] if worker == "opencode" and cache_records and not cache_ambiguous else None}
 
@@ -818,7 +877,7 @@ def _note_card(plan: dict, result: dict) -> None:
                     f"exit {result.get('exit')}")
             hub._mutate(plan["task"], "прогон", reference=reference, note=note)
     except (SystemExit, OSError, Exception) as error:  # noqa: BLE001 — прогон уже состоялся
-        result.setdefault("note_card_error", str(error))
+        result.setdefault("note_card_error", confidentiality_gate.redact_output(error))
 
 
 def _child_env() -> dict:
@@ -836,17 +895,27 @@ def _child_env() -> dict:
 
 
 def _execute(plan: dict) -> dict:
+    # Worker streams are transient delete-on-close files. Never store raw tool
+    # output in the durable run folder; typed accounting is parsed before close.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out, \
+            tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as err:
+        return _execute_captured(plan, out, err)
+
+
+def _execute_captured(plan: dict, out, err) -> dict:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     part_id = plan.get("part_id", "")
     suffix = "-" + re.sub(r"[^\w-]", "_", part_id)[:48] if part_id else ""
     run_id = f"{stamp}-{plan['route']}{suffix}-{uuid.uuid4().hex[:12]}"
     run_dir = ARTIFACTS / plan["task"] / run_id
     run_dir.mkdir(parents=True)
-    hubio.write_text_atomic(run_dir / "prompt.md", plan["prompt"])
-    meta = {k: v for k, v in plan.items() if k not in ("prompt", "_launch_validated")}
+    hubio.write_text_atomic(run_dir / "prompt.md", "Raw prompt not retained. See approved task and checkpoint.\n")
+    meta = public_plan(plan)
     hubio.write_json_atomic(run_dir / "meta.json", meta)
     stdout_path = run_dir / "stdout.log"
     stderr_path = run_dir / "stderr.log"
+    hubio.write_text_atomic(stdout_path, "Raw worker output not retained; see bounded summary and typed metrics in run.json.\n")
+    hubio.write_text_atomic(stderr_path, "Raw worker error output not retained; see run status in run.json.\n")
     result = {**meta, "run_id": run_id, "run_dir": str(run_dir), "executed": True}
     cards_before = snapshot_cards(HUB)
     violation: list[str] = []
@@ -857,64 +926,62 @@ def _execute(plan: dict) -> dict:
     launch_attempted = False
     started = time.perf_counter()
     try:
-        with stdout_path.open("w", encoding="utf-8", errors="replace") as out, \
-                stderr_path.open("w", encoding="utf-8", errors="replace") as err:
-            if budget:
-                verdict = budget_tool.reserve(
-                    budget["amount"], plan["task"], plan["route"],
-                    cap=budget["cap"], path=budget_tool.STATE, part_id=part_id, run_id=run_id,
-                    aggregate=True,
-                )
-                if not verdict["allow"]:
-                    result.update({"executed": False, "ok": False,
-                                   "error": "бюджет: " + verdict["reason"]})
-                    result["next_context_advice"] = context_advice(plan["worker"], plan.get("model"), uncertain=True)
-                    hubio.write_json_atomic(run_dir / "run.json", result)
-                    observation.emit('blocked', receipt_written=True, ok=False)
-                    return result
-                reservation = verdict["entry"]
-            stdin = subprocess.PIPE if plan["worker"] in ("codex", "http") else None
-            input_text = plan["prompt"] if stdin is not None else None
-            # Recheck after any budget reservation, under cooperative card lock.
-            # Release it as soon as Popen returns; never lock during model work.
-            with ExitStack() as launch_lock:
-                if plan.get("_launch_validated"):
-                    try:
-                        launch_lock.enter_context(hub.task_write_lock())
-                    except SystemExit as error:
-                        # hub.task_write_lock CLI timeout is SystemExit, before Popen.
-                        raise DelegateError("checkpoint launch lock unavailable") from error
-                    _revalidate_checkpoint(plan)
-                    # Guard duplicate continuation launches even across provider routes.
-                    # This durable claim is written while the card lock is held.
-                    _claim_checkpoint(plan, run_id)
-                launch_attempted = True
-                child = subprocess.Popen(plan["command"], cwd=plan["cwd"], text=True,
-                                         encoding="utf-8", errors="replace", stdin=stdin,
-                                         stdout=out, stderr=err, env=_child_env())
-                # Successful Popen is the billing boundary, before lock cleanup.
-                process_started = True
+        if budget:
+            verdict = budget_tool.reserve(
+                budget["amount"], plan["task"], plan["route"],
+                cap=budget["cap"], path=budget_tool.STATE, part_id=part_id, run_id=run_id,
+                aggregate=True,
+            )
+            if not verdict["allow"]:
+                result.update({"executed": False, "ok": False,
+                               "error": "бюджет: " + verdict["reason"]})
+                result["next_context_advice"] = context_advice(plan["worker"], plan.get("model"), uncertain=True)
+                hubio.write_json_atomic(run_dir / "run.json", result)
+                observation.emit('blocked', receipt_written=True, ok=False)
+                return result
+            reservation = verdict["entry"]
+        stdin = subprocess.PIPE if plan["worker"] in ("codex", "http") else None
+        input_text = plan["prompt"] if stdin is not None else None
+        # Recheck after any budget reservation, under cooperative card lock.
+        # Release it as soon as Popen returns; never lock during model work.
+        with ExitStack() as launch_lock:
+            if plan.get("_launch_validated"):
                 try:
-                    launch_lock.close()
-                except OSError:
-                    # Already launched: drain the child normally, no retry/zero release.
-                    result["launch_lock_warning"] = "checkpoint launch lock close failed"
-            with child:
-                observation.start()
-                try:
-                    child.communicate(input_text, timeout=plan["timeout"])
-                except BaseException:
-                    child.kill()
-                    raise
-                finally:
-                    observation.stop()
+                    launch_lock.enter_context(hub.task_write_lock())
+                except SystemExit as error:
+                    # hub.task_write_lock CLI timeout is SystemExit, before Popen.
+                    raise DelegateError("checkpoint launch lock unavailable") from error
+                _revalidate_checkpoint(plan)
+                # Guard duplicate continuation launches even across provider routes.
+                # This durable claim is written while the card lock is held.
+                _claim_checkpoint(plan, run_id)
+            launch_attempted = True
+            child = subprocess.Popen(plan["command"], cwd=plan["cwd"], text=True,
+                                     encoding="utf-8", errors="replace", stdin=stdin,
+                                     stdout=out, stderr=err, env=_child_env())
+            # Successful Popen is the billing boundary, before lock cleanup.
+            process_started = True
+            try:
+                launch_lock.close()
+            except OSError:
+                # Already launched: drain the child normally, no retry/zero release.
+                result["launch_lock_warning"] = "checkpoint launch lock close failed"
+        with child:
+            observation.start()
+            try:
+                child.communicate(input_text, timeout=plan["timeout"])
+            except BaseException:
+                child.kill()
+                raise
+            finally:
+                observation.stop()
         result.update({"exit": child.returncode,
                        "ok": child.returncode == 0 and not result.get("launch_lock_warning"),
                        "stdout": str(stdout_path), "stderr": str(stderr_path)})
     except subprocess.TimeoutExpired:
         result.update({"exit": None, "ok": False, "error": f"таймаут {plan['timeout']} с"})
     except (OSError, DelegateError) as error:
-        result.update({"exit": None, "ok": False, "error": str(error),
+        result.update({"exit": None, "ok": False, "error": confidentiality_gate.redact_output(error),
                        "executed": process_started})
     finally:
         result["duration_sec"] = round(time.perf_counter() - started, 1)
@@ -932,8 +999,12 @@ def _execute(plan: dict) -> dict:
             )
             if other_changes:
                 result["card_warnings"] = other_changes
-    summary = summarize_stdout(stdout_path, plan["worker"])
+    out.flush()
+    summary = summarize_stdout(out, plan["worker"], expected_provider=plan.get("provider"))
     result["summary"] = summary
+    result["confirmed_model"] = summary.get("confirmed_model") if result.get("exit") == 0 and plan.get("provider") in ("polza", "zai") else None
+    result["model_evidence"] = "worker-response" if result["confirmed_model"] else None
+    summary["confirmed_model"] = result["confirmed_model"]
     result["suspicious"] = bool(summary["suspicious"])
     if summary["suspicious"]:
         result["ok"] = False
@@ -951,7 +1022,7 @@ def _execute(plan: dict) -> dict:
         actual = None if process_started else 0.0
         balance = plan["preflight"].get("balance") or {}
         if result.get("exit") == 0 and balance.get("usd_rub"):
-            cost = _opencode_cost_usd(stdout_path)
+            cost = _opencode_cost_usd(out)
             if cost is not None:
                 actual = economy.rub_amount(cost, "USD", {"USD": balance["usd_rub"]})
                 accounting["cost_usd"] = cost
@@ -1031,10 +1102,10 @@ def main(argv: list[str] | None = None) -> int:
                           continuation=args.continue_checkpoint)
         plan["note_card"] = bool(getattr(args, "note_card", False))
         if args.command == "plan":
-            output = {k: v for k, v in plan.items() if k != "prompt"}
-            output["prompt_preview"] = plan["prompt"][:1200]
+            output = public_plan(plan)
+            output["prompt_preview"] = "Raw context omitted; use the approved task and checkpoint."
             print(json.dumps(output, ensure_ascii=False, indent=2) if args.json
-                  else plan["prompt"])
+                  else output["prompt_preview"])
             return 0
 
         result = execute(plan, execute=args.execute)

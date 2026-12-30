@@ -686,7 +686,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "find":
         found = find_skills(args.query, skills, limit=args.limit, min_score=args.min_score)
         if args.json:
-            print(json.dumps(found, ensure_ascii=False, indent=2))
+            print(json.dumps([_public(item) for item in found], ensure_ascii=False, indent=2))
         elif not found:
             print(f"Навыков по запросу {args.query!r} не найдено. Уточните запрос или добавьте навык.")
             print(f"Внешний каталог: py -3 -B tools/skills.py discover {args.query!r} --limit 5")

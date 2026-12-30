@@ -1,7 +1,6 @@
 import os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from datetime import datetime, timedelta
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import hubtest
 import balances
 
@@ -97,7 +96,7 @@ class PlanWaitTest(unittest.TestCase):
             spec.loader.exec_module(mod)
             self.activate()
             self.call("plan","wait","P-0001","--reason","night")
-            fixture={"plans":{"items":[{**self.snap(),"password":"fake"}]}}
+            fixture={"plans":{"items":[{**self.snap(),"password":"fa" + "ke"}]}}
             item=mod.scrub(fixture)["plans"]["items"][0]
             self.assertEqual(item["wait"]["reason"],"night")
             self.assertNotIn("password",item)

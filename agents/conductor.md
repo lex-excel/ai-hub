@@ -68,7 +68,7 @@
 вызывает `python tools/delegate.py run T-XXXX --route standard --type ... --execute`,
 проверяет `run.json` и принимает артефакт. Собственные правки координатора — только
 карточки, планы, документация и мелкие проверки. Исключение — явное решение
-владельца, записанное в карточке (пилот T-0115, 06.12.2026).
+владельца, записанное в карточке (пилот T-9000, 06.12.2026).
 
 `task complete` для `code-change`/`infra` уровня L0/L1 требует успешный `run.json`
 Codex по текущей постановке. Без него закрытие отклоняется; `--force` — только
@@ -115,4 +115,11 @@ Codex по текущей постановке. Без него закрытие
 ## Связанные файлы
 
 `docs/WORKFLOW.md`, `docs/AGENT_PROTOCOL.md`, `docs/MODEL_ROUTING.md`,
-`docs/ECONOMY.md`, `docs/LEARNING.md`, `agents/analyst.md`, `agents/backup.md`.
+`docs/ECONOMY.md`, `docs/LEARNING.md`, `agents/analyst.md`, `agents/technician.md`.
+
+
+## Основные навыки по роли
+
+- Ведение согласованного поручения: `skills/orchestrator/SKILL.md`, `skills/ai-hub-conductor/SKILL.md` (если фактически Dot), `skills/task-decomposition/SKILL.md`, `skills/delegation-brief/SKILL.md`.
+- Передача между сессиями: `skills/context-handoff/SKILL.md`; экономический допуск: `skills/budget-guard/SKILL.md`; критерии и независимая проверка: `skills/verification-loop/SKILL.md`.
+- Приём и формулировку поручения передавай Аналитику, реализацию Разработчику, дизайн Дизайнеру, техническую эксплуатацию Сисадмину, независимую приёмку Аудитору. Роль и ссылки не заменяют разрешения, фактическое исполнение или доказательство работы модели.

@@ -3,8 +3,7 @@ import {parseLocalBackup} from './local-backups';
 import {copyEvidence} from './backup-run';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { HubProfile } from './ai-hub';
-import type { Office } from './model/office';
+import type { AgentStatus } from '../shared/types';
 import { localBackupPath, localBackupView, readLocalBackup } from './local-backups';
 
 interface Run { id: string; kind: string; status: string; started: number; finished?: number }
@@ -89,74 +88,40 @@ const OFFLINE_AFTER_MS = 90_000;
 // Последняя успешная копия старше 36 часов — карточка предупреждает, как прежняя роль Backup.
 const STALE_BACKUP_MS = 36 * 3_600_000;
 
-export function observePublishedBackups(office: Office, path: string, cwd = process.env.HABBLAUD_AI_HUB ?? '', profile?: HubProfile, roomId?: string): void {
-  const id = backupAgentId;
-  const local = localBackupPath(cwd);
-  office.addMain({ id, displayName: profile?.name ?? 'Бэкапы', account: 'office', sessionId: id,
-    cwd, roomId, role: profile?.role ?? 'Резервное копирование', startedAt: 0, status: 'offline',
-    journaled: true, hubProfile: true, schedule: local ? undefined : profile?.schedule });
-  const seen = new Set<string>();
-  let previous = '';
-  let last: Snapshot | undefined;
-  let problemSince: number | undefined = 0;  // первое состояние применяется сразу
-  function refresh() {
-    if (local) {
+export type BackupObservation = { status: AgentStatus; title:string; lastRun?:number; key:string; health?:string };
+
+// Independent backup observer remains the owner of lock/health observation, never an avatar writer.
+export function observePublishedBackups(path:string,cwd=process.env.HABBLAUD_AI_HUB??''):{ current:()=>BackupObservation; stop:()=>void } {
+  const local=localBackupPath(cwd);
+  let view:BackupObservation={status:'offline',title:'Резервные копии · нет данных',key:'backup:unknown'};
+  let last:Snapshot|undefined;
+  let problemSince:number|undefined=0;
+  function refresh(){
+    try{
+    if(local){
       let previousRun;
       try{previousRun=parseLocalBackup(JSON.parse(bounded(cwd,['storage','backup-status.json'],262144)))}catch{}
-      const view = copyEvidence(cwd) ?? localBackupView(previousRun);
-      office.setStatus(id, view.status, view.status === 'waiting' ? view.title : undefined);
-      const agent = office.get(id);
-      if (!agent) return;
-      office.applyTranscript(id, { title: view.title, stats: agent.stats, tasks: [], lastAt: view.lastRun });
-      if (view.title !== previous) {
-        previous = view.title;
-        office.addActivity(id, { id: 'local-backup-state-' + Date.now(), kind: 'other', icon: '💾',
-          text: view.title, at: Date.now() }, true, { feed: true });
-      }
+      const health=localBackupView(previousRun);
+      const observed=copyEvidence(cwd)??health;
+      view={...observed,health:health.title,key:`backup:${observed.status}:${observed.lastRun??0}:${observed.title}`};
       return;
     }
-    try { last = JSON.parse(readFileSync(path, 'utf8')); } catch { /* файл не читается — решаем по последнему удачному снимку */ }
-    const snapshot = last;
-    const now = Date.now();
-    const runs = [...(snapshot?.runs ?? []), ...readAgentsRuns(), ...readFullRuns()].sort((a, b) => b.started - a.started);
-    const heartbeat = snapshot?.heartbeat ?? 0;
-    const signal = heartbeat ? new Date(heartbeat).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' }) : '';
-    // задача публикации молчит — ПК выключен или спит; она пишет, а агент не сигналит — агент не запущен
-    const problem = now - (snapshot?.publishedAt ?? 0) >= SNAPSHOT_STALE_MS ? 'pc'
-      : now - heartbeat >= HEARTBEAT_STALE_MS ? 'agent' : null;
-    if (!problem) problemSince = undefined;
-    else if (problemSince === undefined) problemSince = now;
-    const offline = !!problem && problemSince !== undefined && now - problemSince >= OFFLINE_AFTER_MS;
-    const running = !problem && runs.find(run => run.status === 'running' && !run.finished && run.started<=now && now-run.started<120000);
-    const latestDone = runs
-      .filter(run => run.status === 'done' && Number.isFinite(run.finished))
-      .sort((left, right) => (right.finished ?? 0) - (left.finished ?? 0))[0];
-    const stale = !!latestDone && now - (latestDone.finished ?? 0) > STALE_BACKUP_MS;
-    const staleTitle = latestDone
-      ? `Резервные копии · ${Math.round((now - (latestDone.finished ?? 0)) / 3_600_000)} ч назад`
-      : 'Резервные копии · нет данных';
-    const status = offline ? 'offline' : running ? 'working' : stale ? 'waiting' : 'idle';
-    const title = !offline ? (running ? 'Копирование · №' + running.id : stale ? staleTitle : 'На связи · задач нет')
-      : problem === 'pc' ? 'Нет свежего снимка рабочего контура' + (signal ? ' · снимок ' + signal : '')
-      : 'Агент бэкапов не на связи · последний сигнал ' + (signal || 'неизвестно');
-    office.setStatus(id, status);
-    const agent = office.get(id);
-    if (!agent) return;
-    office.applyTranscript(id, { title, stats: agent.stats, tasks: [], lastAt: heartbeat || undefined });
-    for (const run of [...runs].reverse()) {
-      const key = run.id + ':' + run.status;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const text = runTitle(run) + ' · ' + (stages[run.status] ?? run.status);
-      office.addActivity(id, { id: key, kind: run.status === 'error' ? 'error' : 'other', icon: '💾',
-        text, at: run.finished ?? run.started, durationMs: run.finished ? run.finished - run.started : undefined }, false, { feed: true });
-    }
-    if (title !== previous) {
-      previous = title;
-      office.addActivity(id, { id: 'backup-state-' + Date.now(), kind: 'other', icon: '💾', text: title,
-        at: Date.now(), detail: signal ? 'Последний сигнал: ' + signal : undefined }, true, { feed: true });
-    }
+    try{last=JSON.parse(readFileSync(path,'utf8'));}catch{/* prior snapshot is only usable while fresh */}
+    const snapshot=last,now=Date.now();
+    const heartbeat=snapshot?.heartbeat??0;
+    const problem=now-(snapshot?.publishedAt??0)>=SNAPSHOT_STALE_MS?'pc':now-heartbeat>=HEARTBEAT_STALE_MS?'agent':null;
+    if(!problem)problemSince=undefined;else if(problemSince===undefined)problemSince=now;
+    const offline=!!problem&&problemSince!==undefined&&now-problemSince>=OFFLINE_AFTER_MS;
+    const runs=[...(snapshot?.runs??[]),...readAgentsRuns(),...readFullRuns()].sort((a,b)=>b.started-a.started);
+    const running=!problem&&runs.find(r=>r.status==='running'&&!r.finished&&r.started<=now&&now-r.started<120000);
+    const latestDone=runs.filter(r=>r.status==='done'&&Number.isFinite(r.finished)).sort((a,b)=>(b.finished??0)-(a.finished??0))[0];
+    const stale=!!latestDone&&now-(latestDone.finished??0)>STALE_BACKUP_MS;
+    const status:AgentStatus=offline||problem?'offline':running?'working':stale||!latestDone?'waiting':'idle';
+    const title=status==='working'?'Выполняется резервное копирование':status==='offline'?'Резервные копии · нет свежего сигнала':status==='waiting'?'Резервные копии · требуется проверка':'Резервные копии · успешная копия';
+    const lastRun=running?running.started:latestDone?.finished;
+    view={status,title,lastRun,key:`backup:${status}:${lastRun??0}`};
+    }catch{view={status:'offline',title:'Резервные копии · нет данных',key:'backup:unknown'};}
   }
-  refresh();
-  setInterval(refresh, 5_000).unref();
+  refresh();const timer=setInterval(refresh,5000).unref();
+  return {current:()=>view,stop:()=>clearInterval(timer)};
 }

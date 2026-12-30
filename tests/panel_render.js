@@ -34,9 +34,18 @@ const React = {
     }
     return [store.hooks[index], set]
   },
+  // The real React provider is scoped to its rendered subtree. Keep the same
+  // value for descendant useContext and restore it after leaving that subtree.
+  createContext(value) { const ctx = { current: value }; ctx.Provider = { testContext: ctx }; return ctx },
+  useContext: ctx => ctx.current,
   useRef: value => React.useState(() => ({ current: value }))[0],
-  useMemo: factory => factory(),
-  useCallback: fn => fn,
+  useMemo(factory, deps) {
+    const store = hooksFor(currentPath), index=store.cursor++;
+    const prev=store.hooks[index];
+    if(!prev || !deps || deps.length!==prev.deps?.length || deps.some((x,i)=>!Object.is(x,prev.deps[i]))) store.hooks[index]={value:factory(),deps};
+    return store.hooks[index].value;
+  },
+  useCallback: (fn,deps) => React.useMemo(()=>fn,deps),
   useDeferredValue: value => value,
   useEffect: (fn, deps) => queueEffect(fn, deps),
   useLayoutEffect: (fn, deps) => queueEffect(fn, deps),
@@ -102,6 +111,7 @@ function render(node, key) {
   if (node.props.role === 'tab' && tabsByGroup.has(group)) {
     tabsByGroup.get(group).set(node.children.find(child => typeof child === 'string'), node.props)
   }
+  if (node.type?.testContext) { const ctx=node.type.testContext, prior=ctx.current; ctx.current=node.props.value; try { render(node.children,key) } finally { ctx.current=prior }; return }
   if (node.type === 'fragment') { render(node.children, key); return }
   if (typeof node.type !== 'function') { render(node.children, key); return }
   const nextKey = `${key}<${node.type.name}>`
@@ -119,10 +129,10 @@ const flush = () => new Promise(resolve => setTimeout(resolve, 30))
 async function main() {
   const source = fs.readFileSync(clientPath, 'utf8').replace(/^import .*$/gm, '').replace(/^\s*export\s*\{[^}]+\};?\s*$/gm, '').replace(/^([ \t]*)export\s+(?=(?:function|const|let|class)\b)/gm, '$1')
   const coordinationSource = fs.readFileSync(path.join(path.dirname(clientPath), 'coordination.js'), 'utf8').replace(/^import .*$/gm, '').replace(/^export /gm, '')
-  const workflow = vm.runInNewContext(coordinationSource + '\n;({partitionPlanCards,taskWorkflowState,planWorkflowState,workflowColor,workflowLabel,workflowCardLabel,WORKFLOW_PALETTE,workflowBucket})', {React: {...React,memo: fn => fn}})
+  const workflow = vm.runInNewContext(coordinationSource + '\n;({partitionPlanCards,taskWorkflowState,planWorkflowState,workflowColor,workflowLabel,workflowCardLabel,WORKFLOW_PALETTE,workflowBucket,TASK_SNAPSHOT_TTL,validTaskSnapshot,taskSnapshotFresh,lastKnownTaskSnapshot})', {React: {...React,memo: fn => fn}})
   const Balances = vm.runInNewContext(source + '\nBalancesPanel', {
-    React, Coordination: () => null, RoleStrip: () => null, ...workflow, window: {}, console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
-    document: { hidden: true, addEventListener() {}, removeEventListener() {} }, navigator: { clipboard: { writeText: async value => { clipboard = value } } }, Intl, Date, Math, JSON,
+    React, Coordination: () => null, RoleStrip: () => null, ...workflow, window: {}, console, setTimeout: (fn,ms)=>{const timer=setTimeout(fn,ms);timer.unref();return timer}, clearTimeout, setInterval: () => 0, clearInterval() {},
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} }, navigator: { clipboard: { writeText: async value => { clipboard = value } } }, Intl, Date, Math, JSON,
     TextDecoder, TextEncoder, location: { href: 'http://127.0.0.1/', origin: 'http://127.0.0.1' },
     localStorage: { getItem: () => null, setItem() {} }, URL, Blob,
   }, { filename: clientPath })
@@ -149,6 +159,7 @@ async function main() {
   }
   await paint()
   const topTabs = tabsByGroup.get('Разделы рабочей панели')
+  if (!topTabs) throw new Error('Panel navigation not rendered: ' + problems.join('; '))
   const tabLabels = ['Ядро', 'Пульт', 'Проекты', 'Возможности', 'Правила']
   if ([...topTabs.keys()].join('|') !== tabLabels.join('|')) problems.push('изменился состав вкладок')
   if (topTabs.get('Ядро')?.['aria-selected'] !== 'true') problems.push('Ядро не выбрана по умолчанию')

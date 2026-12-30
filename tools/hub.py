@@ -6,16 +6,16 @@
   python tools/hub.py doctor
   python tools/hub.py task new "Название задачи" --project general --level L1 --goal "Цель" --criteria "Проверяемый результат" --rationale "Основание выбора"
   python tools/hub.py task list
-  python tools/hub.py task show T-0001
-  python tools/hub.py task show T-0001 --ref-only
-  python tools/hub.py task approve T-0001 --ref <ссылка> --note "Владелец согласовал эту постановку"
-  python tools/hub.py task status T-0001 RUNNING --ref <ссылка>
-  python tools/hub.py task note T-0001 "промежуточный итог" --ref <ссылка>
-  python tools/hub.py task complete T-0001 --ref <ссылка> --criteria-checked --result "что сделано"
+  python tools/hub.py task show T-9000
+  python tools/hub.py task show T-9000 --ref-only
+  python tools/hub.py task approve T-9000 --ref <ссылка> --note "Владелец согласовал эту постановку"
+  python tools/hub.py task status T-9000 RUNNING --ref <ссылка>
+  python tools/hub.py task note T-9000 "промежуточный итог" --ref <ссылка>
+  python tools/hub.py task complete T-9000 --ref <ссылка> --criteria-checked --result "что сделано"
   python tools/hub.py plan add "Мысль или крупный результат" --why "зачем" --step "шаг 1"
   python tools/hub.py plan list --status DRAFT
-  python tools/hub.py plan status P-0007 ACTIVE --note "согласовано"
-  python tools/hub.py plan link P-0007 T-0001
+  python tools/hub.py plan status P-9000 ACTIVE --note "согласовано"
+  python tools/hub.py plan link P-9000 T-9000
   python tools/hub.py project new myproj
   python tools/hub.py setup --yes
   python tools/hub.py setup --answers answers.json
@@ -26,7 +26,7 @@
 Состояние задач хранится в Markdown (tasks/) — переносимо и читается любым агентом.
 storage/journal.jsonl — журнал команд хаба (в Git не попадает): охватывает ТОЛЬКО
 действия через hub.py; действия агентов вне hub.py и сетевые вызовы не входят
-(DLP-блокировки — storage/gateway-dlp-events.jsonl; п.4 обзора Codex, T-0011).
+(DLP-блокировки — storage/gateway-dlp-events.jsonl; п.4 обзора Codex, T-9000).
 """
 import argparse
 import datetime as dt
@@ -39,6 +39,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -48,6 +49,7 @@ import hubdocs
 import codexbin
 import task_acceptance
 import harness_profile
+from secret_scan import find_secrets
 
 HUB = Path(os.environ.get("AI_HUB_ROOT") or Path(__file__).resolve().parent.parent)
 TASKS_DIR = HUB / "tasks"
@@ -56,7 +58,7 @@ JOURNAL_FILE = STORAGE_DIR / "journal.jsonl"
 TEMPLATE_DOC = HUB / "docs" / "TEMPLATE.md"
 MANIFEST_RE = re.compile(r"```json template-manifest\s*\n(.*?)\n```", re.DOTALL)
 TEXT_SUFFIXES = {".md", ".txt", ".yaml", ".yml", ".json", ".py", ".ps1", ".sh",
-                 ".cmd", ".bat", ".example"}
+                 ".cmd", ".bat", ".example", ".js", ".jsx", ".ts", ".mjs", ".cjs", ".css", ".html", ".svg", ".vbs"}
 TEXT_NAMES = {".gitignore", ".gitattributes", ".env.example"}
 
 REQUIRED_DIRS = ["agents", "config", "docs", "knowledge", "plans",
@@ -68,7 +70,7 @@ STATUSES = ("QUEUED", "PLANNING", "RUNNING", "REVIEW", "WAITING_APPROVAL", "DEFE
 # чтобы бриф и обучение не угадывали его регулярками (I-0009).
 TASK_TYPES = ("code-change", "code-review", "summary", "plan", "data-query", "infra",
               "acceptance")
-# Вес задачи для окна подписки Codex (P-0026): light уходит на дешёвый API
+# Вес задачи для окна подписки Codex (P-9000): light уходит на дешёвый API
 # при 70% пятичасового или 90% недельного окна. Хранится в карточке (поле weight);
 # по умолчанию берётся из типа в config/routes.yaml.
 TASK_WEIGHTS = ("light", "heavy")
@@ -77,7 +79,7 @@ TRANSITIONS = {
     "PLANNING": {"QUEUED", "WAITING_APPROVAL", "CANCELLED"},
     "QUEUED": {"PLANNING", "WAITING_APPROVAL", "RUNNING", "FAILED", "CANCELLED"},
     # RUNNING отсюда допустим: работа возобновляется после замечаний владельца
-    # или его проверки, и карточка обязана показывать, что работа идёт (T-0134).
+    # или его проверки, и карточка обязана показывать, что работа идёт (T-9000).
     # Изменённую постановку по-прежнему пропускает только task approve.
     "WAITING_APPROVAL": {"PLANNING", "QUEUED", "RUNNING", "CANCELLED"},
     "RUNNING": {"PLANNING", "REVIEW", "BLOCKED", "FAILED", "WAITING_APPROVAL", "COMPLETED",
@@ -286,17 +288,30 @@ def _iter_manifest_files(man, entries):
     """Пути из манифеста → список реальных файлов (каталоги раскрываются рекурсивно).
 
     Мусорные артефакты (__pycache__, *.pyc, служебные файлы ОС) не попадают
-    в экспорт в любом случае — находка drill T-0012.
+    в экспорт в любом случае — находка drill T-9000.
     """
-    junk = {"__pycache__", ".DS_Store", "Thumbs.db", "desktop.ini"}
+    junk = {"__pycache__", ".DS_Store", "Thumbs.db", "desktop.ini", ".git", "node_modules", "storage", "backups", "artifacts", "sessions", "cache", ".venv"}
+    def forbidden(p):
+        name = p.name.lower()
+        return (bool(junk & set(p.relative_to(HUB).parts)) or
+                (name.startswith(".env") and name != ".env.example") or
+                name in {"auth.json", ".credentials.yaml", ".token_salt", "state.db"} or
+                p.suffix.lower() in {".pyc", ".db", ".sqlite", ".log", ".zip"})
     for entry in entries:
-        p = HUB / entry
+        rel = Path(entry)
+        if rel.is_absolute() or rel.drive or ".." in rel.parts:
+            raise ValueError("Invalid template source path")
+        p = HUB / rel
+        if p.resolve() != p.absolute() or p.is_symlink():
+            raise ValueError("Linked template source refused")
         if p.is_dir():
             yield from sorted(
                 x for x in p.rglob("*")
-                if x.is_file() and not (junk & set(x.parts))
+                if x.is_file() and not forbidden(x) and x.resolve() == x.absolute() and not x.is_symlink()
             )
         elif p.exists():
+            if forbidden(p):
+                raise ValueError("Prohibited template source file")
             yield p
         else:
             sys.exit(f"Из манифеста исчез файл: {entry} — обновите docs/TEMPLATE.md")
@@ -336,6 +351,8 @@ def apply_transform(text, spec):
     app = spec.get("append", "")
     if app and not text.endswith("\n"):
         text += "\n"
+    for old, new in spec.get("replace", {}).items():
+        text = text.replace(old, new)
     return text + app
 
 
@@ -343,12 +360,20 @@ def leak_scan(root, man):
     """Поиск запрещённых строк во всех текстовых файлах дерева. Список (файл, причина)."""
     bad = []
     for p in sorted(root.rglob("*")):
-        if not p.is_file() or not _is_text_file(p):
+        if not p.is_file():
+            continue
+        if find_secrets(p.relative_to(root).as_posix()):
+            bad.append((root / "[redacted-file]", "Potential secret in file name"))
+            continue
+        if not _is_text_file(p):
             continue
         try:
             t = p.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             bad.append((p, "файл не читается как UTF-8 — не должен попадать в шаблон"))
+            continue
+        if find_secrets(t):
+            bad.append((p, "Potential secret (value withheld)"))
             continue
         for pat in man["leak_patterns"]:
             hit = next((i for i, ln in enumerate(t.splitlines(), 1) if pat in ln), None)
@@ -407,7 +432,9 @@ def cmd_template_list(a):
 
 
 def template_smoke(root):
-    env = {**os.environ, "AI_HUB_ROOT": str(root), "PYTHONIOENCODING": "utf-8"}
+    env = {k: v for k, v in os.environ.items() if not any(
+        token in k.upper() for token in ("API_KEY", "ACCESS_TOKEN", "AUTH_TOKEN", "PASSWORD", "PYTHONPATH", "PROXY"))}
+    env.update(AI_HUB_ROOT=str(root), PYTHONIOENCODING="utf-8")
     commands = [(path.name, "--help") for path in sorted((root / "tools").glob("*.py"))]
     commands += [
         ("route.py", "--type", "code-change", "--level", "L1"),
@@ -429,19 +456,64 @@ def template_smoke(root):
     return []
 
 
+def _template_target(requested, force, make_zip=False):
+    """No recursive deletion or overwrite of existing user data, even with --force."""
+    raw = Path(requested).expanduser()
+    if not raw.is_absolute():
+        raw = Path.cwd() / raw
+    target = Path(os.path.abspath(raw))
+    root = HUB.resolve()
+    if target.resolve() != target or target.is_symlink():
+        raise ValueError("Template destination must not be a symlink or junction")
+    if target == Path(target.anchor) or target == Path.home().resolve() or target == root or target in root.parents:
+        raise ValueError("Template destination must not be a root, home, source or ancestor")
+    if target.is_relative_to(root) and target.parent != root / "backups":
+        raise ValueError("Use a new destination outside the source, or a named export in backups")
+    if os.path.lexists(target):
+        if not force or not target.is_dir() or any(target.iterdir()):
+            raise ValueError("Destination exists; --force only permits an empty ordinary directory")
+    archive = target.with_name(target.name + ".zip")
+    if make_zip and os.path.lexists(archive):
+        raise ValueError("Archive already exists; refusing overwrite")
+    return target
+
+
 def cmd_template_export(a):
     man = load_template_manifest()
     if man.get("export_enabled") is False:
-        sys.exit("Экспорт предназначен для эталона шаблона. Рабочий экземпляр поддерживает template list.")
+        sys.exit("Template export is only available from the source repository")
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
-    out = Path(a.out) if a.out else HUB / "backups" / f"ai-hub-template-{stamp}"
-    out = out if out.is_absolute() else Path.cwd() / out
-    if out.exists():
-        if not a.force:
-            sys.exit(f"Каталог уже существует: {out} (удалите его или добавьте --force)")
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+    requested = a.out or HUB / "backups" / f"ai-hub-template-{stamp}"
+    try:
+        target = _template_target(requested, a.force, a.zip)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".aihub-template-", dir=target.parent) as temporary:
+            stage = Path(temporary) / "payload"
+            stage.mkdir()
+            _build_template(man, stage)
+            archive = None
+            if a.zip:
+                archive = Path(shutil.make_archive(str(Path(temporary) / "payload-archive"), "zip", root_dir=stage))
+            target = _template_target(target, a.force, a.zip)
+            if target.exists():
+                target.rmdir()  # empty only; race with newly added data fails safely
+            stage.rename(target)
+            if archive is not None:
+                destination = target.with_name(target.name + ".zip")
+                with destination.open("xb") as output, archive.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+                print(f"  zip: {destination}")
+        print(f"Template exported: {target}")
+        log_action("template.export", detail=str(target))
+    except (OSError, ValueError) as exc:
+        sys.exit(f"Template export refused: {exc}")
 
+
+def _build_template(man, out):
+    for name in [*man["include"], *man["transform"], *man.get("skeleton_dirs", []), *man.get("defaults", {})]:
+        rel = Path(name)
+        if rel.is_absolute() or rel.drive or ".." in rel.parts:
+            raise ValueError("Invalid template manifest path")
     copied = 0
     for src in _iter_manifest_files(man, man["include"]):
         rel = src.relative_to(HUB)
@@ -453,6 +525,8 @@ def cmd_template_export(a):
     cleaned = 0
     for name, spec in man["transform"].items():
         src = HUB / name
+        if src.resolve() != src.absolute() or src.is_symlink():
+            raise ValueError("Linked transform source refused")
         if not src.exists():
             sys.exit(f"Для transform не найден файл: {name}")
         dst = out / name
@@ -494,16 +568,12 @@ def cmd_template_export(a):
         print("ПРОВЕРКА ШАБЛОНА ПРОВАЛЕНА:")
         for p, why in bad:
             print(f"  !! {p.relative_to(out)} — {why}")
-        shutil.rmtree(out)
-        sys.exit("Экспорт отменён, каталог результата удалён. Исправьте источник и повторите.")
+        sys.exit("Template validation failed; private stage discarded, destination unchanged")
 
     nfiles = sum(1 for x in out.rglob("*") if x.is_file())
     print(f"Шаблон собран: {out}")
     print(f"  файлов: {nfiles} (скопировано {copied}, почищено {cleaned}), лик-проверка пройдена")
-    if a.zip:
-        zp = shutil.make_archive(str(out), "zip", root_dir=out)
-        print(f"  zip: {zp}")
-    log_action("template.export", detail=str(out))
+    return nfiles
 
 
 # ---------------- команды ----------------
@@ -534,6 +604,8 @@ def cmd_task_new(a):
         meta["weight"] = a.weight
     if getattr(a, "acceptance", None) is not None:
         meta["acceptance"] = a.acceptance
+    if project.casefold() == "ai-hub":
+        meta["baseline_policy"] = task_acceptance.BASELINE_POLICY
     try:
         task_acceptance.mode(meta)
     except ValueError as error:
@@ -606,9 +678,6 @@ def cmd_task_set_weight(a):
 
 
 def cmd_task_launch(a):
-    workspace = Path(__file__).resolve().parent.parent
-    if HUB.resolve() != workspace:
-        sys.exit("Запустите tools/hub.py из установки, указанной в AI_HUB_ROOT.")
     # Reserve the card under the same lock as assignment and status changes.
     with task_write_lock():
         path = get_task_path(a.task_id)
@@ -630,8 +699,8 @@ def cmd_task_launch(a):
             sys.exit("Codex CLI не найден.")
         # Send the identifier and local entry point. The task body is read in the executor.
         prompt = (
-            f"Рабочая карточка {a.task_id} в AI-Hub по адресу {workspace}. "
-            f"В локальной оболочке открой task context {a.task_id} через {workspace / 'tools' / 'hub.py'}. "
+            f"Рабочая карточка {a.task_id} в AI-Hub по адресу {HUB}. "
+            f"В локальной оболочке открой task context {a.task_id} через {HUB / 'tools' / 'hub.py'}. "
             "Начни с указанных инструкций и паспорта проекта. Полная карточка доступна по запросу. "
             f"Работай в согласованных границах. Для команд записи CLI используй --ref {a.reference}."
         )
@@ -639,11 +708,12 @@ def cmd_task_launch(a):
         _mutate(a.task_id, "статус → RUNNING", reference=a.reference,
                 note="запуск отдельной сессии codex", new_status="RUNNING", codex_launch_attempt=attempt)
     try:
-        command = [codex, "--cd", str(workspace),
-                   *catalog.codex_args(launch["model"], launch["effort"])]
-        if a.no_daemon:
-            command.append("--no-daemon")
-        result = subprocess.run([*command, prompt], cwd=workspace, check=False)
+        with tempfile.TemporaryDirectory(prefix="ai-hub-codex-") as session_dir:
+            command = [codex, "--cd", session_dir,
+                       *catalog.codex_args(launch["model"], launch["effort"])]
+            if a.no_daemon:
+                command.append("--no-daemon")
+            result = subprocess.run([*command, prompt], cwd=session_dir, check=False)
     except OSError as exc:
         finish_launched_session(a.task_id, a.reference, "не удалось запустить codex", attempt=attempt)
         sys.exit(f"Не удалось запустить Codex: {exc}")
@@ -781,6 +851,8 @@ def scope_digest(meta, body):
         scope.extend((key, meta.get(key, "")) for key in ("type", "weight"))
     if "acceptance" in meta:
         scope.append(("acceptance", meta["acceptance"]))
+    if "baseline_policy" in meta:
+        scope.append(("baseline_policy", meta["baseline_policy"]))
     scope.extend((heading, value.strip()) for heading, value in zip(parts[1::2], parts[2::2])
                  if heading not in ("История", "Чек-лист", "Результат"))
     return hashlib.sha256(json.dumps(scope, ensure_ascii=False).encode()).hexdigest()
@@ -794,7 +866,7 @@ def legacy_scope(meta):
     """Постановка старого формата: тип, вес и режим приёмки вне отпечатка.
 
     В v1 такие поля не входят в approved_scope, поэтому замена веса не меняет
-    ref и обходит приёмку (T-0197, ревью D1). Закрывать такую карточку можно
+    ref и обходит приёмку (T-9000, ревью D1). Закрывать такую карточку можно
     только после пересогласования: task approve переводит постановку на v2.
     """
     return str(meta.get("scope_version", "")) != "2"
@@ -832,7 +904,7 @@ def _refresh_panel_tasks():
 
     Панель читает список задач из storage/tasks.json. Раньше его обновляло
     только задание Планировщика «AI-Hub tasks» раз в минуту, поэтому новый
-    статус доезжал до панели с задержкой до минуты (T-0138). Ошибка пересборки
+    статус доезжал до панели с задержкой до минуты (T-9000). Ошибка пересборки
     не должна отменять изменение карточки: сообщаем и продолжаем.
     """
     if not STORAGE_DIR.is_dir():
@@ -923,7 +995,7 @@ def _mutate(task_id, action, *, reference, note=None, new_status=None, result=No
                 sys.exit(legacy_message())
             # Карточка без approved_scope могла попасть в работу до введения
             # согласования: смену статуса ей не ломаем, но закрытие требует
-            # согласованной постановки (ревью T-0197, D5).
+            # согласованной постановки (ревью T-9000, D5).
             legacy_active = (not meta.get("approved_scope")
                              and meta.get("status") in ("RUNNING", "REVIEW")
                              and new_status != "COMPLETED")
@@ -1046,7 +1118,7 @@ def cmd_task_status(a):
 
 
 # Статусы, из которых работа возобновляется после паузы: здесь нужна заметка,
-# что именно продолжается, иначе «в работе» ничем не отличается от «ждёт» (T-0134).
+# что именно продолжается, иначе «в работе» ничем не отличается от «ждёт» (T-9000).
 START_PAUSED = ("WAITING_APPROVAL", "REVIEW", "BLOCKED", "FAILED")
 
 
@@ -1226,10 +1298,23 @@ def cmd_task_verify(a):
         result_options = {"result_files": a.result_file} if getattr(a, "result_file", None) else {}
         task_acceptance.record(root, meta, digest, checked=a.checked, artifacts=a.artifact,
                                executor=a.executor, reviewer=a.reviewer, review=a.review_artifact,
-                               **result_options)
+                               baseline_artifact=getattr(a, "baseline_artifact", None), **result_options)
     except (ValueError, OSError, RuntimeError) as error:
         sys.exit(f"Протокол не записан: {error}")
     print(f"{a.task_id}: записан протокол {root / 'acceptance.json'}.")
+
+
+def cmd_task_baseline_context(a):
+    meta, body = read_task(get_task_path(a.task_id))
+    check_task_ref(a.task_id, a.reference, meta, body)
+    digest = scope_digest(meta, body)
+    if legacy_scope(meta) or meta.get("status") not in ("RUNNING", "REVIEW") or meta.get("approved_scope") != digest:
+        sys.exit("Baseline context requires approved RUNNING or REVIEW task")
+    try:
+        root = task_acceptance.folder(HUB, a.task_id)
+        print(json.dumps(task_acceptance.baseline_context(root, meta, digest, a.result_file), ensure_ascii=False, indent=2))
+    except (ValueError, OSError, RuntimeError) as error:
+        sys.exit(f"Baseline context refused: {error}")
 
 
 def cmd_task_complete(a):
@@ -1628,7 +1713,7 @@ def cmd_project_new(a):
 
 
 def cmd_setup(a):
-    """Мастер первой настройки (T-0174): знакомство, проекты, отчёт о доступном."""
+    """Мастер первой настройки (T-9000): знакомство, проекты, отчёт о доступном."""
     import onboard
     argv = []
     for flag in ("answers", "name", "role", "brand", "language", "detail",
@@ -1734,7 +1819,7 @@ def client_instruction_problems():
 
 # Каталоги, где Windows разрешает исполнять скрипты автоматизаций: вне их
 # PowerShell работает в ConstrainedLanguage и .NET-вызовы (Add-Type) падают.
-# Проверено 09.12.2026 после блокировки ИБ (план P-0030, docs/BACKGROUND_TASKS.md).
+# Проверено 09.12.2026 после блокировки ИБ (план P-9000, docs/BACKGROUND_TASKS.md).
 SCRIPT_ROOTS = (
     r"%LOCALAPPDATA%\AI-Hub",
     r"%LOCALAPPDATA%\Programs\PowerShell",
@@ -1766,7 +1851,7 @@ def _script_path_allowed(path):
 
 
 def automation_path_problems():
-    """Скрипты автозадач должны лежать в разрешённых ИБ каталогах (P-0030)."""
+    """Скрипты автозадач должны лежать в разрешённых ИБ каталогах (P-9000)."""
     path = HUB / "config" / "autotasks.yaml"
     if not path.exists():
         # В развёрнутом из шаблона/выпуска контуре реестра автозадач ещё нет:
@@ -1930,7 +2015,7 @@ def _broken_links(path):
 
 
 def proxy_diagnostic(port: int = 10809) -> tuple[bool, str]:
-    """Глобальные прокси-переменные против живого порта Happ (T-0181).
+    """Глобальные прокси-переменные против живого порта Happ (T-9000).
 
     Happ нужен только Codex: его шим сам выдаёт прокси процессу codex.exe.
     Если HTTP(S)_PROXY заданы глобально, их наследуют DSH, шлюз и скрипты хаба
@@ -1958,7 +2043,7 @@ def proxy_diagnostic(port: int = 10809) -> tuple[bool, str]:
 
 
 def dsh_profile_checks():
-    """Сверка живого профиля DSH с эталоном harness/desktop (T-0230).
+    """Сверка живого профиля DSH с эталоном harness/desktop (T-9000).
 
     Возвращает (проверено, замечания, информационные строки). Недостающие
     зависимости и бандлы эталона — замечания; расхождения файлов подключённых
@@ -2121,7 +2206,7 @@ def cmd_now(a):
 
 
 def cmd_available(a):
-    """Доступность провайдеров и маршрутов (tools/available.py, T-0147)."""
+    """Доступность провайдеров и маршрутов (tools/available.py, T-9000)."""
     import available
     result = available.snapshot(level=a.level)
     if a.json:
@@ -2249,7 +2334,12 @@ def main():
     v.add_argument("--executor", help="кто выполнил работу")
     v.add_argument("--reviewer", help="кто провёл независимую проверку")
     v.add_argument("--review-artifact", help="отдельный отчёт ревью в каталоге артефактов задачи")
+    v.add_argument("--baseline-artifact", help="structured full offline baseline JSON in task artifacts")
     v.set_defaults(func=cmd_task_verify)
+    bc = ts.add_parser("baseline-context", help="read-only approved source/test fingerprint for full baseline")
+    bc.add_argument("task_id")
+    bc.add_argument("--result-file", required=True, action="append")
+    bc.set_defaults(func=cmd_task_baseline_context)
 
     c = ts.add_parser("complete", help="завершить задачу")
     c.add_argument("task_id")
@@ -2276,7 +2366,7 @@ def main():
     x.add_argument("--reason", default="")
     x.set_defaults(func=cmd_task_cancel)
 
-    for command in (launch, assign, approval, stype, sw, st, start, wait_event, nt, cp, v, c, f, x):
+    for command in (launch, assign, approval, stype, sw, st, start, wait_event, nt, cp, v, bc, c, f, x):
         command.add_argument("--ref", dest="reference", required=True,
                              help="ссылка на карточку и её постановку из task show --ref-only")
 

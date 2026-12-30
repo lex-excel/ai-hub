@@ -123,7 +123,7 @@ class ProductEconomicsTests(unittest.TestCase):
                 if name in added:continue
                 path=old/name; path.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(new/name,path)
             (old/"tools/catalog.py").write_text("# old synthetic catalog\n",encoding="utf-8")
-            (old/"VERSION").write_text("old",encoding="utf-8")
+            (old/"VERSION").write_text("1.0.0",encoding="utf-8")
             for dest in (old,target):
                 (dest/"config").mkdir(parents=True,exist_ok=True)
                 (dest/"config/product-files.json").write_text(json.dumps({"schema":1,"files":[n for n in names if n not in added]}),encoding="utf-8")
@@ -150,5 +150,8 @@ class ProductEconomicsTests(unittest.TestCase):
         text=(ROOT/"agents/model-watch.md").read_text(encoding="utf-8")
         for raw in ("storage/spend.json","storage/balances.json","storage/attention.json","storage/model-watch.json"):
             self.assertNotIn(raw,text)
-        for command in ("economy.py --json","learn.py stats --json","budget.py status","автономный платный резерв"):
+        for command in ("economy.py --json","learn.py stats --json","budget.py status"):
             self.assertIn(command,text)
+        self.assertIn("technician",text)
+        self.assertIn("L0",text)
+        self.assertIn("отдельное согласование",text)

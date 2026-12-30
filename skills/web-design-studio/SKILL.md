@@ -6,7 +6,7 @@ tags: [web-design, frontend, landing, art-direction]
 level: L2
 cost: free
 requires: []
-agents: [analyst, developer]
+agents: [analyst, developer, creative-producer]
 ---
 
 # Веб-дизайн: от замысла до экрана
@@ -47,3 +47,14 @@ agents: [analyst, developer]
 Проверенные принципы (23.12.2026, без установки внешних навыков): [Anthropic frontend-design](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md) — осмысленный стиль, план до реализации; [OpenAI frontend-app-builder](https://github.com/openai/plugins/blob/main/plugins/build-web-apps/skills/frontend-app-builder/SKILL.md) — верность принятой композиции и проверка рендера; [Carbon Data Table](https://www.carbondesignsystem.com/building-blocks/core/components/data-table/guidelines) — место данным, понятные заголовки, сортировка и постепенное раскрытие.
 
 Для кнопок, подсказок, ошибок и описаний применяй [ux-copy-ru](../ux-copy-ru/SKILL.md).
+
+
+### Обратная связь владельца
+
+Учитывай только подтверждённые проектные UX-предпочтения из brief. Предложения
+не являются требованиями; проверяй критерии, доступность, безопасность и
+производительность независимо. Существенную повторяемую обратную связь оформляй
+через [локальный стандарт памяти](../../docs/MEMORY_STANDARD.md) в существующей
+согласуемой задаче, без ретроспективного изменения принятого scope и без записи
+личных цитат. Не создавай отдельные задачи ради наблюдений и не подтверждай
+предпочтение автоматически: требуется явно согласованное решение владельца.

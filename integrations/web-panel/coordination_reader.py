@@ -74,6 +74,13 @@ def project(raw, run_id, now):
 
 DIRECT = {'accepted', 'running', 'checking', 'result_ready', 'unknown_status', 'completed', 'failed'}
 END = {'completed', 'failed'}
+SESSION = 'direct-session'
+SESSION_RUN = re.compile(r'session_[a-f0-9]{64}')
+SESSION_FILE = re.compile(r'session_[a-f0-9]{64}\.session')
+SESSION_FIELDS = {
+    'run_id', 'worker', 'source', 'kind', 'observed_at',
+    'accepted_at', 'requested_model', 'confirmed_model', 'evidence',
+}
 
 
 def unique(pairs):
@@ -145,6 +152,65 @@ def decode_direct(stream, size, run, now):
         return []
 
 
+def validate_session_direct(events, run, now):
+    if not SESSION_RUN.fullmatch(run) or not 1 <= len(events) <= 6:
+        raise ValueError('Идентификатор или длина истории')
+    first = events[0]
+    previous = None
+    for event in events:
+        if not isinstance(event, dict) or set(event) != SESSION_FIELDS:
+            raise ValueError('Схема')
+        if (event['run_id'] != run or event['source'] != SESSION
+                or not LABEL.fullmatch(event['worker'])):
+            raise ValueError('Источник')
+        for key in ('requested_model', 'confirmed_model'):
+            if event[key] is not None and not MODEL.fullmatch(event[key]):
+                raise ValueError('Модель')
+        kind = event['kind']
+        evidence = event['evidence']
+        if (kind not in DIRECT or evidence not in {'admission', 'read', 'callback'}
+                or (kind == 'accepted') != (previous is None)
+                or (kind == 'accepted') != (evidence == 'admission')
+                or (kind == 'accepted' and event['confirmed_model'] is not None)
+                or (evidence == 'callback' and kind not in END)):
+            raise ValueError('Подтверждение')
+        seen = timestamp(event['observed_at'])
+        if seen > now + timedelta(seconds=5) or first['accepted_at'] != first['observed_at']:
+            raise ValueError('Время')
+        if previous:
+            if (any(first[k] != event[k] for k in ('worker', 'requested_model', 'accepted_at'))
+                    or previous['kind'] in END or seen < timestamp(previous['observed_at'])
+                    or (seen == timestamp(previous['observed_at']) and kind not in END)
+                    or (previous['confirmed_model'] and previous['confirmed_model'] != event['confirmed_model'])):
+                raise ValueError('Нарушена последовательность')
+        previous = event
+    return events
+
+
+def decode_session_direct(stream, size, run, now):
+    try:
+        first = stream.readline(MAX_LINE + 1)
+        if len(first) > MAX_LINE or not first.endswith(b'\n'):
+            return []
+        position = max(len(first), size - TAIL_BYTES)
+        stream.seek(position)
+        data = stream.read(TAIL_BYTES)
+        if len(data) != size - position or (data and not data.endswith(b'\n')):
+            return []
+        lines = data.split(b'\n')[int(position > len(first)):-1]
+        if position > len(first) and not lines:
+            return []
+        history = [json.loads(first, object_pairs_hook=unique)]
+        for line in lines:
+            if len(line) > MAX_LINE:
+                return []
+            event = json.loads(line, object_pairs_hook=unique)
+            history = validate_session_direct(history[:1] + history[1:][-4:] + [event], run, now)
+        return validate_session_direct(history, run, now)
+    except (TypeError, ValueError, RecursionError):
+        return []
+
+
 
 def same_directory(path, expected):
     current = path.lstat()
@@ -162,6 +228,8 @@ def tail(path, expected, directories, run_id, now):
             raise OSError('event path changed')
         if path.suffix == '.direct':
             return decode_direct(stream, info.st_size, run_id, now)
+        if path.suffix == '.session':
+            return decode_session_direct(stream, info.st_size, run_id, now)
         offset = max(0, info.st_size - TAIL_BYTES)
         stream.seek(offset)
         lines = stream.read(TAIL_BYTES).split(b'\n')
@@ -207,7 +275,8 @@ def read_coordination(root):
                     snapshot['truncated'] = True
                     break
                 if not (entry.name.endswith('.jsonl') and RUN.fullmatch(entry.name[:-6])
-                        or re.fullmatch(r'direct_[0-9a-f]{64}\.direct', entry.name)):
+                        or re.fullmatch(r'direct_[0-9a-f]{64}\.direct', entry.name)
+                        or SESSION_FILE.fullmatch(entry.name)):
 
                     continue
                 if re.fullmatch(r'CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]', entry.name[:-6], re.I):
@@ -226,7 +295,7 @@ def read_coordination(root):
             except FileNotFoundError:
                 continue
             if events:
-                if events[-1]['source'] == 'direct':
+                if events[-1]['source'] in ('direct', SESSION):
                     snapshot['source'] = 'delegate+direct'
                 snapshot['runs'].append({'latest': events[-1], 'events': events})
             else:

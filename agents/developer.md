@@ -12,3 +12,10 @@
 ## Чего не делает
 - Не трогает security/, .gitignore, конфиги маршрутизации без прямого задания.
 - Не выполняет произвольные команды вне потребностей задачи, не обращается к сети без необходимости (см. AGENTS.md).
+
+
+## Основные навыки по роли
+
+- Реализовать и проверить согласованный результат: `skills/verification-loop/SKILL.md`, передать незавершённое состояние через `skills/context-handoff/SKILL.md`.
+- Данные/отчёты: `skills/excel-power-query/SKILL.md`, `skills/sql-server-2016-pbirs/SKILL.md`, `skills/pdf-report/SKILL.md` по нужному стеку; SQL, release и эксплуатационные изменения требуют отдельного согласованного объёма.
+- Веб: `skills/web-design-studio/SKILL.md`, `skills/web-ui-audit/SKILL.md`, `skills/ux-copy-ru/SKILL.md`. Монтаж/экспорт/графика только в рамках технической реализации согласованного сценария Дизайнера (`skills/montazh-kollazh/SKILL.md`, `skills/video-edit-delivery/SKILL.md`, `skills/visual-creative-kit/SKILL.md`). Самопроверку не выдавать за независимую приёмку.

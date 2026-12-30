@@ -1,4 +1,4 @@
-import { backupAgentId, observePublishedBackups } from './published-backups';
+import { observePublishedBackups } from './published-backups';
 import { join as officeJoin } from 'node:path';
 import { observeCurator } from './united-curator';
 import { observeAiHub, pinAiHubRooms, readHubProfiles } from './ai-hub';
@@ -334,7 +334,7 @@ late.ptyOff = ptyOff;
 const hubRoot = process.env.HABBLAUD_AI_HUB;
 const hubRoomIds = hubRoot ? pinAiHubRooms(office, hubRoot) : undefined;
 if (hubRoomIds) office.routeSessionsTo(hubRoomIds.work);
-// Лимиты Codex из снимка сборщика хаба (united, T-0203): те же проценты, что на рабочей панели. Пока снимка
+// Лимиты Codex из снимка сборщика хаба (united, T-9000): те же проценты, что на рабочей панели. Пока снимка
 // нет или сборщик не смог спросить app-server, карточка живёт на журналах ~/.codex/sessions (source 'codex').
 const hubCodex = hubRoot ? new HubCodexLimits({ hubDir: hubRoot, accounts, home: config.home }) : undefined;
 // Балансы API и история расходов (united): ключи из .env хаба, суммы в снимке офиса, история — по локальным журналам.
@@ -518,13 +518,12 @@ if (config.remote) {
 server.listen(config.port, config.host, () => {
   if (hubRoot && hubRoomIds) {
     const events = process.env.HABBLAUD_OFFICE_EVENTS ?? officeJoin(hubRoot, 'storage', 'office-events');
-    observeAiHub(office, hubRoot, hubRoomIds);
+    const backupObserver=observePublishedBackups(officeJoin(events, 'backups.json'), hubRoot);
+    observeAiHub(office, hubRoot, hubRoomIds, 5_000, backupObserver.current);
     const connectHub = () => {
       try {
         const profiles = readHubProfiles(hubRoot);
         observeCurator(office, events, profiles, hubRoomIds, join(config.home, '.codex', 'automations'));
-        const backup = profiles.find(profile => profile.id === backupAgentId && profile.source === 'backup');
-        if (backup) observePublishedBackups(office, officeJoin(events, 'backups.json'), hubRoot, backup, hubRoomIds[backup.room]);
       } catch (error) {
         log.warn('AI-Hub: реестр недоступен, повтор через 5 секунд. ' + String(error));
         setTimeout(connectHub, 5_000).unref();

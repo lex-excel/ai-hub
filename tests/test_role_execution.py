@@ -22,6 +22,64 @@ class ExecutionFixture(unittest.TestCase):
             return re.attest(self.root,phase,evidence='callback' if phase in re.TERMINAL else 'observed-running',observed_at=self.now,**kwargs)
     def read(self):return re.read_executions(self.root,{'analyst','model-watch'},self.now)
     def start(self,role='analyst',task='T-0100',**kwargs):return self.emit('start',role=role,task=task,**kwargs)
+    def merge_registry(self):
+        path=self.root/'agents/office.json'
+        path.write_text(json.dumps([
+            {'id':'analyst','name':'Analyst','source':'role'},
+            {'id':'technician','name':'Sysadmin','source':'role',
+             'legacy_roles':['model-watch','backup'],
+             'capabilities':['technician','model-watch','backup']}
+        ]),encoding='utf-8')
+
+    def test_merged_role_preserves_exact_old_execution_and_separate_streams(self):
+        old=self.start(role='model-watch',client='dot')
+        raw=re.event_path(self.root,old).read_bytes()
+        self.merge_registry()
+        self.now+=1
+        with self.assertRaises(ValueError):self.start(role='model-watch')
+        with self.assertRaises(ValueError):self.start(role='backup')
+        actual=self.start(role='technician',client='dot')
+        rows,status=re.read_executions(self.root,{'analyst','technician'},self.now)
+        self.assertEqual(status,'ok')
+        self.assertEqual({r['source_role'] for r in rows['technician']},{'model-watch','technician'})
+        self.assertTrue(all(r['role']=='technician' and r['reported_active'] for r in rows['technician']))
+        self.assertEqual(raw,re.event_path(self.root,old).read_bytes())
+        self.now+=1
+        self.emit('heartbeat',execution=old)
+        self.assertEqual(json.loads(re.event_path(self.root,old).read_text())['role'],'model-watch')
+        self.now+=1
+        self.emit('done',execution=old)
+        rows,status=re.read_executions(self.root,{'analyst','technician'},self.now)
+        self.assertEqual(status,'ok')
+        self.assertEqual({r['source_role'] for r in rows['technician'] if r['reported_active']},{'technician'})
+        with self.assertRaises(ValueError):self.emit('heartbeat',execution=old)
+
+    def test_merged_projection_source_health_independent(self):
+        self.merge_registry()
+        with patch.object(role_signal,'scheduled_source',side_effect=lambda root,role:
+            {'role':role,'phase':'start' if role=='model-watch' else 'unknown','source':'role-v1'}), \
+            patch('backup_run.backup',return_value={'role':'backup','phase':'error','source':'local-copy'}):
+            rows=role_signal.snapshot(self.root,include_dot=False)
+        self.assertEqual({r['role'] for r in rows},{'analyst','technician'})
+        row=next(r for r in rows if r['role']=='technician')
+        self.assertEqual(row['phase'],'unknown')
+        self.assertEqual({x['source_role']:x['phase'] for x in row['capabilities']},
+                         {'technician':'unknown','model-watch':'start','backup':'error'})
+        self.assertEqual(row['executions'],[])
+
+    def test_merged_invalid_aliases_reject_without_relaxing_backup(self):
+        old=self.start(role='model-watch')
+        self.merge_registry()
+        p=re.event_path(self.root,old)
+        event=json.loads(p.read_text());event['role']='backup';p.write_text(json.dumps(event))
+        rows,status=re.read_executions(self.root,{'analyst','technician'},self.now)
+        self.assertEqual(status,'partial');self.assertEqual(rows['technician'],[])
+        registry=self.root/'agents/office.json'
+        rows=json.loads(registry.read_text());rows[1]['legacy_roles']=['model-watch','danger']
+        registry.write_text(json.dumps(rows))
+        self.assertEqual(re.read_executions(self.root,{'analyst','technician'},self.now)[1],'unavailable')
+        with self.assertRaises(ValueError):self.start(role='technician')
+
     def test_role_reported_state_survives_staleness_and_terminal_view(self):
         first=self.start(client="codex")
         self.now+=re.TTL_MS+1
@@ -43,6 +101,20 @@ class ExecutionFixture(unittest.TestCase):
         self.now+=re.TTL_MS+1
         rows,status=self.read()
         self.assertEqual(status,"ok");self.assertEqual(sum(r["reported_active"] for r in rows["analyst"]),3)
+
+    def test_dot_clock_read_inside_writer_lock(self):
+        from contextlib import contextmanager
+        original=re.exclusive
+        @contextmanager
+        def delayed(path):
+            with original(path):
+                self.now+=100
+                yield
+        with patch.object(re,'clock',side_effect=lambda:self.now),patch.object(re,'exclusive',side_effect=delayed):
+            re.attest_dot(self.root,'start',task='T-0100')
+        rows,status=re.read_dot_attempts(self.root,self.now)
+        self.assertEqual(status,'ok')
+        self.assertEqual(rows[0]['heartbeat'],self.now)
 
     def test_dot_reported_status_survives_freshness_and_terminal_history(self):
         def emit(phase, **kwargs):
@@ -261,5 +333,90 @@ class ExecutionFixture(unittest.TestCase):
         with self.assertRaises(ValueError):self.emit('reobserve',execution=one)
         self.assertEqual(re.event_path(self.root,one).read_bytes(),old)
         plan.write_bytes(original);self.emit('reobserve',execution=one)
+
+    def test_request_index_scans_only_twice_per_folder_and_reads_plan_once(self):
+        for n in range(200, 637):
+            (self.root/'tasks'/f'T-{n:04}-fixture.md').write_text(
+                f'---\nid: T-{n:04}\nstatus: RUNNING\n---\n',encoding='utf-8')
+        plan=self.root/'plans/P-0100-fixture.md'
+        plan.write_text('---\nid: P-0100\ntasks: '+', '.join(f'T-{n:04}' for n in range(200,243))+'\n---\n',encoding='utf-8')
+        # 439 cards, 43 distinct links, one plan; write synthetic evidence only.
+        folder=self.root/'storage/role-signals';folder.mkdir()
+        for n in range(200,243):
+            execution=f'{n:032x}'
+            payload=dict(source=re.SOURCE,role='analyst',execution=execution,phase='start',
+                         started=self.now,heartbeat=self.now,task_id=f'T-{n:04}',plan_id='P-0100',
+                         client='codex',evidence='observed-running')
+            re.event_path(self.root,execution).write_text(json.dumps(payload),encoding='utf-8')
+        counts={'tasks':0,'plans':0};reads={'tasks':0,'plans':0}
+        scandir, indexed_read=re.os.scandir,re._read_indexed_card
+        def scan(path):
+            if Path(path).parent==self.root and Path(path).name in counts:
+                counts[Path(path).name]+=1
+            return scandir(path)
+        def read(path,*args,**kwargs):
+            if Path(path).parent.parent==self.root and Path(path).parent.name in reads:
+                reads[Path(path).parent.name]+=1
+            return indexed_read(path,*args,**kwargs)
+        with patch.object(re.os,'scandir',side_effect=scan),patch.object(re,'_read_indexed_card',side_effect=read):
+            rows,status=self.read()
+        self.assertEqual(status,'ok');self.assertEqual(len(rows['analyst']),43)
+        self.assertEqual(counts,{'tasks':2,'plans':2})
+        self.assertEqual(reads,{'tasks':43,'plans':1})
+        self.assertTrue(all(row['reported_active'] for row in rows['analyst']))
+
+    def test_hardlinked_card_withholds_only_its_link(self):
+        self.start();self.start(task='T-0101')
+        card=self.root/'tasks/T-0100-fixture.md'
+        try:os.link(card,self.root/'tasks/unrelated-copy.md')
+        except OSError:self.skipTest('hard links unavailable')
+        rows,status=self.read()
+        self.assertEqual(status,'partial')
+        self.assertEqual([r['task_id'] for r in rows['analyst']],['T-0101'])
+
+    def test_invalid_shared_plan_read_once(self):
+        self.start(plan='P-0100');self.start(task='T-0101',plan='P-0100')
+        (self.root/'plans/P-0100-fixture.md').write_text('malformed',encoding='utf-8')
+        calls=0; original=re._read_indexed_card
+        def indexed(path,*args,**kwargs):
+            nonlocal calls
+            if path.parent.name=='plans':calls+=1
+            return original(path,*args,**kwargs)
+        with patch.object(re,'_read_indexed_card',side_effect=indexed):
+            rows,status=self.read()
+        self.assertEqual(status,'partial');self.assertEqual(rows['analyst'],[]);self.assertEqual(calls,1)
+
+    def test_mutation_after_successful_read_invalidates_request(self):
+        self.start(); original=re.CardIndex.verify
+        def changed(index):
+            card=self.root/'tasks/T-0100-fixture.md'
+            card.write_text('---\nid: T-9999\n---\n',encoding='utf-8')
+            return original(index)
+        with patch.object(re.CardIndex,'verify',changed):
+            rows,status=self.read()
+        self.assertEqual(status,'unavailable');self.assertFalse(any(rows.values()))
+
+    def test_duplicate_appearing_at_final_rescan_invalidates_request(self):
+        self.start(); original=re.CardIndex.verify
+        def changed(index):
+            folder=self.root/'tasks'; stamp=folder.stat()
+            (folder/'t-0100-DUP.md').write_text('---\nid: T-0100\n---\n',encoding='utf-8')
+            # Coarse/unchanged directory timestamp must not hide a new duplicate.
+            os.utime(folder,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
+            return original(index)
+        with patch.object(re.CardIndex,'verify',changed):
+            rows,status=self.read()
+        self.assertEqual(status,'unavailable');self.assertFalse(any(rows.values()))
+
+    def test_dot_index_validates_fresh_link_after_final_mutation(self):
+        with patch.object(re,'clock',return_value=self.now):
+            re.attest_dot(self.root,'start',task='T-0100')
+        original=re.CardIndex.verify
+        def changed(index):
+            (self.root/'tasks/T-0100-fixture.md').unlink()
+            return original(index)
+        with patch.object(re.CardIndex,'verify',changed):
+            rows,status=re.read_dot_attempts(self.root,self.now)
+        self.assertEqual((rows,status),([], 'unavailable'))
 
 if __name__=='__main__':unittest.main()

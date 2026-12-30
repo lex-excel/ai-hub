@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import json
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ ROUTING = HUB / "config" / "routing.yaml"
 
 CLOUD = "cloud"
 LOCAL = "local"
+KNOWN_LEVELS = frozenset(("L0", "L1", "L2", "L3", "L4", "UNKNOWN"))
 
 T = TypeVar("T")
 
@@ -48,6 +50,7 @@ def load_levels(path: Path = ROUTING) -> dict[str, dict[str, str]]:
 
     levels: dict[str, dict[str, str]] = {}
     in_levels = False
+    seen_levels = False
     current: str | None = None
 
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -56,6 +59,10 @@ def load_levels(path: Path = ROUTING) -> dict[str, dict[str, str]]:
             continue
         if not line.startswith(" "):
             in_levels = line.strip() == "levels:"
+            if in_levels:
+                if seen_levels:
+                    raise RoutingError("duplicate classification levels section")
+                seen_levels = True
             current = None
             continue
         if not in_levels:
@@ -64,10 +71,15 @@ def load_levels(path: Path = ROUTING) -> dict[str, dict[str, str]]:
         indent = len(line) - len(line.lstrip(" "))
         if indent == 2 and stripped.endswith(":"):
             current = stripped[:-1].strip()
+            if current not in KNOWN_LEVELS or current in levels:
+                raise RoutingError("unknown or duplicate classification level")
             levels[current] = {}
         elif indent == 4 and current is not None and ":" in stripped:
             key, value = stripped.split(":", 1)
-            levels[current][key.strip()] = value.strip()
+            key = key.strip()
+            if key in levels[current]:
+                raise RoutingError("duplicate classification field")
+            levels[current][key] = value.strip()
 
     if not levels:
         raise RoutingError(f"в {path} не найдено ни одного уровня")
@@ -88,9 +100,11 @@ def decide(
     transformed: вход преобразован (токены/агрегаты/диапазоны), а не сырые данные.
     approved_provider: поставщик входит в утверждённый список для L1.
     """
+    if not isinstance(level, str) or type(transformed) is not bool or type(approved_provider) is not bool:
+        return False, "invalid classification or permission flag"
     table = levels if levels is not None else load_levels()
-    key = (level or "").strip().upper()
-    if key not in table:
+    key = level.strip().upper()
+    if not isinstance(table, dict) or key not in KNOWN_LEVELS or key not in table:
         return False, f"уровень {level!r} не классифицирован: внешняя передача запрещена"
     if route not in (CLOUD, LOCAL):
         return False, f"неизвестный маршрут {route!r}"
@@ -99,12 +113,21 @@ def decide(
     if key == "L4":
         return False, "L4 — секреты: модели недоступны, ни внешние, ни локальные"
 
+    if not isinstance(policy, dict):
+        return False, "invalid classification policy"
     if route == LOCAL:
-        if policy.get("local") == "forbidden":
+        if policy.get("local") not in ("allowed", "preferred", "required"):
             return False, f"{key}: локальная обработка запрещена правилом"
         return True, f"{key}: локальный маршрут разрешён"
 
     cloud = policy.get(CLOUD)
+    # Configuration may tighten policy, never relax the classification floor.
+    if key in ("L3", "UNKNOWN"):
+        return False, "classified local-only data"
+    if key == "L1" and cloud != "allowed-approved":
+        return False, "L1 requires approved-provider policy"
+    if key == "L2" and cloud != "transformed-only":
+        return False, "L2 requires transformed-only policy"
     if cloud == "allowed":
         return True, f"{key}: облачный маршрут разрешён"
     if cloud == "allowed-approved":
@@ -119,6 +142,53 @@ def decide(
         return False, f"{key}: внешняя передача запрещена"
     return False, f"{key}: правило облака не задано ({cloud!r}) — запрещено"
 
+
+DIRECT_CONTEXT_BYTES = 128 * 1024
+OUTPUT_PREVIEW_CHARS = 2000
+# Shared high-confidence secret scanner from product check; no semantic DLP.
+from secret_scan import find_secrets, redact_secrets
+
+def has_credential(text):
+    return isinstance(text, str) and bool(find_secrets(text, context=True))
+
+def safe_reported_model(value):
+    if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", value)
+            and not has_credential(value)):
+        return value
+    return None
+
+def direct_context(level, text):
+    if level not in ("L0", "L1"):
+        return False, "direct external execution requires L0/L1"
+    if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > DIRECT_CONTEXT_BYTES:
+        return False, "direct context empty or exceeds bounded payload"
+    if has_credential(text):
+        return False, "credential-shaped content in direct context; use a curated safe payload"
+    return True, "classified and bounded context; semantic confidentiality not verified"
+
+def redact_output(text):
+    text = str(text)
+    return redact_secrets(text, context=True)[:OUTPUT_PREVIEW_CHARS]
+
+def dictionary_status(path):
+    # Read only bounded config dictionary, return no terms, paths or exception details.
+    # This is configuration evidence, NOT proof that gateway is running or using it.
+    try:
+        with Path(path).open("rb") as stream:
+            data = stream.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            raise ValueError("oversized dictionary")
+        text = data.decode("utf-8")
+        active = any(line.strip() and not line.strip().startswith("#") for line in text.splitlines())
+        if active:
+            mode = "configured"
+        elif "# DLP-PAUSED" in text:
+            mode = "paused"
+        else:
+            mode = "unavailable"
+    except (OSError, UnicodeError, TypeError, ValueError):
+        mode = "unavailable"
+    return {"dictionary": mode, "runtime_verified": False, "direct_cli_covered": False}
 
 def guard(
     level: str,

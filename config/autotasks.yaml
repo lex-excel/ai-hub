@@ -45,7 +45,7 @@
 
 - id: backup
   name: Резервные копии
-  agent: backup
+  agent: technician
   what: Полная локальная копия хаба, панели и офиса; копии пишутся только при изменениях.
   when_text: ежедневно 09:00 и при входе
   daily_at: 09:00
@@ -112,7 +112,7 @@
 
 - id: model-watch
   name: Обзор моделей
-  agent: model-watch
+  agent: technician
   what: Сверяет модели, цены и подписки и готовит владельцу одно-два предложения.
   when_text: Пн 09:00
   weekly: MO 09:00

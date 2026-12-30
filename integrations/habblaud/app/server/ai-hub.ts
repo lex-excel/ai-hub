@@ -1,11 +1,12 @@
 import { roleState } from './role-state';
 import { executionSnapshot, summarizeExecution, dotAttributions, type DotAttribution } from './role-execution';
 import {bounded} from './signal-io';
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { appendFileSync, mkdirSync, readFileSync, type Stats } from 'node:fs';
+import { open, readdir, readFile, stat, lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ActivityKind, AgentStatus, HubTaskWorkflow } from '../shared/types';
 import type { Office } from './model/office';
+import type { BackupObservation } from './published-backups';
 
 const assignees = {
   unassigned: 'Без исполнителя',
@@ -72,6 +73,8 @@ export interface HubProfile {
   schedule?: string;
   scheduleUntil?: string;
   codexAutomation?: string;
+  legacy_roles?: string[];
+  capabilities?: string[];
 }
 
 // JSON.parse validates syntax but silently accepts duplicates; reject decoded duplicate keys
@@ -105,8 +108,13 @@ export function readHubProfiles(root: string): HubProfile[] {
       || (profile.source === 'journal' && (!profile.journal || !/^[a-z0-9-]+\.jsonl$/.test(profile.journal)))) {
       throw new Error('Invalid AI-Hub agent registry');
     }
+    const merged=profile.legacy_roles!==undefined||profile.capabilities!==undefined;
+    if(merged&&(profile.id!=='technician'||profile.source!=='role'||
+      JSON.stringify(profile.legacy_roles)!=='["model-watch","backup"]'||
+      JSON.stringify(profile.capabilities)!=='["technician","model-watch","backup"]'))throw Error('Invalid technician capability registry');
     ids.add(profile.id);
   }
+  if(profiles.some(p=>p.id==='technician'&&p.legacy_roles)&&(ids.has('model-watch')||ids.has('backup')))throw Error('Duplicate retired role');
   return profiles;
 }
 
@@ -150,18 +158,79 @@ async function readCards<T>(path: string, read: (file: string, id: string) => Pr
   return cards;
 }
 
-export async function readHubTasks(path: string) {
-  return readCards(path, async (name, id) => {
-    const file = await open(name, 'r');
+type TimedCard = { mtimeMs: number };
+const CARD_CACHE_TTL_MS = 90_000;
+const CARD_CACHE_MAX = 2_000;
+function cardFingerprint(s: Stats): string {
+  return [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs, s.birthtimeMs].join(':');
+}
+/** Cache only parsed, inactive terminal cards. Mutable/visible states are always read in full on each poll.
+ * Directory listing and fresh metadata check remain authoritative. Cache misses/errors never reuse old content. */
+export class HubCardReadCache<T extends TimedCard> {
+  private entries = new Map<string,{fingerprint:string, value:T, checkedAt:number}>();
+  readonly metrics = { metadataChecks:0, openReads:0, bytesRead:0, cacheHits:0 };
+  constructor(private readonly clock:()=>number = Date.now) {}
+  prune(visited:ReadonlySet<string>):void { for(const name of this.entries.keys())if(!visited.has(name))this.entries.delete(name); }
+  clear():void { this.entries.clear(); }
+  async read(name:string, parse:(data:string,mtimeMs:number)=>T, cacheable:(value:T,now:number)=>boolean):Promise<T> {
     try {
-      const buffer = Buffer.alloc(4096);
-      const { bytesRead } = await file.read(buffer);
-      const { mtimeMs } = await file.stat();
-      return { ...card(buffer.toString('utf8', 0, bytesRead), id), mtimeMs };
-    } finally {
-      await file.close();
-    }
-  });
+      const previous=this.entries.get(name);
+      if(previous){
+        this.metrics.metadataChecks++;
+        const metadata=await lstat(name);
+        if(!metadata.isFile())throw Error('AI-Hub card is not a regular file');
+        const now=this.clock();
+        if(now>=previous.checkedAt&&now-previous.checkedAt<CARD_CACHE_TTL_MS
+          &&previous.fingerprint===cardFingerprint(metadata)&&cacheable(previous.value,now)){
+          this.metrics.cacheHits++;
+          return previous.value;
+        }
+        this.entries.delete(name);
+      }
+      const file=await open(name,'r');
+      try {
+        const before=await file.stat();
+        if(!before.isFile())throw Error('AI-Hub card is not a regular file');
+        const buffer=Buffer.alloc(4096);
+        this.metrics.openReads++;
+        const {bytesRead}=await file.read(buffer);
+        this.metrics.bytesRead+=bytesRead;
+        const after=await file.stat();
+        if(cardFingerprint(before)!==cardFingerprint(after))throw Error('AI-Hub card changed during read');
+        const value=parse(buffer.toString('utf8',0,bytesRead),after.mtimeMs);
+        const now=this.clock();
+        if(cacheable(value,now)&&this.entries.size<CARD_CACHE_MAX){
+          this.entries.set(name,{fingerprint:cardFingerprint(after),value,checkedAt:now});
+        }
+        return value;
+      }finally{await file.close();}
+    }catch(error){this.entries.delete(name);throw error;}
+  }
+}
+
+export type TimedHubTask = HubTask & TimedCard;
+export async function readHubTasks(path: string, cache?: HubCardReadCache<TimedHubTask>) {
+  const visited=new Set<string>();
+  try{
+    return await readCards(path, async (name,id) => {
+      if(cache){
+        visited.add(name);
+        // Recent completions, failures (auditor input), reopened and all other mutable cards are not cacheable.
+        return cache.read(name,(data,mtimeMs)=>({...card(data,id),mtimeMs}),
+          (value,now)=>(value.stage==='COMPLETED'||value.stage==='CANCELLED')&&now-value.mtimeMs>=HUB_TASK_IDLE_MS);
+      }
+      const file = await open(name, 'r');
+      try {
+        const buffer = Buffer.alloc(4096);
+        const { bytesRead } = await file.read(buffer);
+        const { mtimeMs } = await file.stat();
+        return { ...card(buffer.toString('utf8', 0, bytesRead), id), mtimeMs };
+      } finally {
+        await file.close();
+      }
+    });
+  }catch(error){cache?.clear();throw error;}
+  finally{cache?.prune(visited);}
 }
 
 export async function readHubTaskBoard(path: string) {
@@ -483,35 +552,49 @@ export function planWorkflow(stage:string,eventWait:boolean,hasRunning:boolean):
   return 'Неизвестный статус';
 }
 
-export async function readPlanStates(root: string, taskRows?: ReadonlyMap<string,HubTask|undefined>) {
+export type ParsedPlan = PlanState & TimedCard & { links:string[]; eventWait:boolean };
+const parsePlan=(data:string,mtimeMs:number):ParsedPlan=>{
+  const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(data.replace(/^\uFEFF/, ''))?.[1] ?? '';
+  const id = unquote(/^id: *(.*?) *$/m.exec(header)?.[1]);
+  const stage = unquote(/^status: *(.*?) *$/m.exec(header)?.[1]);
+  if(!id||!stage)throw Error('Incomplete AI-Hub plan card');
+  const links=(unquote(/^tasks: *(.*?) *$/m.exec(header)?.[1])??'').split(',').map(x=>x.trim()).filter(x=>/^T-\d{4,}$/.test(x));
+  const eventWait=!!unquote(/^wait_reason: *(.*?) *$/m.exec(header)?.[1])?.trim();
+  return {id,stage,links,eventWait,mtimeMs};
+};
+export async function readPlanStates(root: string, taskRows?: ReadonlyMap<string,HubTask|undefined>, cache?:HubCardReadCache<ParsedPlan>) {
   let linked=taskRows;
   if(!linked)try{linked=await readHubTasks(join(root,'tasks'))}catch{linked=new Map()}
   const dir = join(root, 'plans');
-  const names = (await readdir(dir)).filter(name => /^P-\d+.*\.md$/.test(name));
+  const visited=new Set<string>();
   const rows: (PlanState & { sourceAt: number })[] = [];
-  for (const name of names) {
-    try {
-      const file = await open(join(dir, name), 'r');
+  try{
+    const names = (await readdir(dir)).filter(name => /^P-\d+.*\.md$/.test(name));
+    for (const name of names) {
       try {
-        const buffer = Buffer.alloc(4096);
-        const { bytesRead } = await file.read(buffer);
-        const data = buffer.toString('utf8', 0, bytesRead).replace(/^\uFEFF/, '');
-        const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(data)?.[1] ?? '';
-        const id = unquote(/^id: *(.*?) *$/m.exec(header)?.[1]);
-        const stage = unquote(/^status: *(.*?) *$/m.exec(header)?.[1]);
-        if (id && stage) {
-          const links=(unquote(/^tasks: *(.*?) *$/m.exec(header)?.[1])??'').split(',').map(x=>x.trim()).filter(x=>/^T-\d{4,}$/.test(x));
-          const eventWait=!!unquote(/^wait_reason: *(.*?) *$/m.exec(header)?.[1])?.trim();
-          const hasRunning=links.some(id=>{const t=linked?.get(id);return t?.stage==='RUNNING'&&!t.eventWait});
-          rows.push({ id, stage, status:planWorkflow(stage,eventWait,hasRunning), sourceAt: (await file.stat()).mtimeMs });
+        const path=join(dir,name);
+        let parsed:ParsedPlan;
+        if(cache){
+          visited.add(path);
+          parsed=await cache.read(path,parsePlan,value=>['DONE','CANCELLED','REJECTED'].includes(value.stage));
+        }else{
+          const file = await open(path, 'r');
+          try {
+            const buffer = Buffer.alloc(4096);
+            const { bytesRead } = await file.read(buffer);
+            parsed=parsePlan(buffer.toString('utf8',0,bytesRead),(await file.stat()).mtimeMs);
+          }finally{await file.close();}
         }
-      } finally {
-        await file.close();
+        const {id,stage,links,eventWait,mtimeMs}=parsed;
+        // Effective plan status is rebuilt from this cycle's task rows, never cached.
+        const hasRunning=links.some(id=>{const t=linked?.get(id);return t?.stage==='RUNNING'&&!t.eventWait});
+        rows.push({ id, stage, status:planWorkflow(stage,eventWait,hasRunning), sourceAt:mtimeMs });
+      } catch {
+        // Один нечитаемый план не мешает остальным.
       }
-    } catch {
-      // Один нечитаемый план не мешает остальным.
     }
-  }
+  }catch(error){cache?.clear();throw error;}
+  finally{cache?.prune(visited);}
   return rows.sort((left, right) => right.id.localeCompare(left.id, undefined, { numeric: true }));
 }
 
@@ -529,7 +612,7 @@ async function readBackupHealth(root: string): Promise<{ stage: string; ageHours
 export type RoleState = {
   status: AgentStatus;
   reason?: string;
-  /** Текущая работа: «T-0083 · В работе» или «P-0012 · Черновик плана». */
+  /** Текущая работа: «T-9000 · В работе» или «P-9000 · Черновик плана». */
   title?: string;
   /** Уточнение без L2+ данных: название карточки только для L0/L1. */
   detail?: string;
@@ -729,9 +812,37 @@ function clearUnconfirmedRoles(office: Office, current: ReadonlySet<string>, tit
   }
 }
 
+function scheduledRole(root:string,role:string){
+  let label='Нет подтверждения',ref='';
+  try{const r=JSON.parse(bounded(root,['storage','role-signals',role+'.json'],1024));
+    if(r.role===role&&Object.keys(r).sort().join(',')==='execution,heartbeat,phase,plan_id,role,source,started,task_id'&&typeof r.execution==='string'&&/^[a-f0-9]{32}$/.test(r.execution)){
+      label=roleState(r);if(label!=='Нет подтверждения')ref=[r.task_id,r.plan_id].filter(Boolean).join(' · ');
+    }
+  }catch{/* no evidence */}
+  return {label,ref};
+}
+
+export function aggregateSysadmin(root:string,rows:ReturnType<typeof executionSnapshot>,backup:BackupObservation|undefined):RoleState{
+  const per=['technician','model-watch'].map(role=>{
+    const scheduled=scheduledRole(root,role);
+    const explicit=summarizeExecution((rows.rows.get('technician')??[]).filter(r=>(r.source_role??r.role)===role),rows.coverage,scheduled.label,scheduled.ref);
+    return {role,explicit,scheduled};
+  });
+  const labels=per.map(p=>({name:p.role==='technician'?'Инфраструктура':'Модели ИИ',label:p.explicit.label,title:p.explicit.title,detail:p.explicit.detail,key:p.explicit.key??p.scheduled.label+':'+p.scheduled.ref}));
+  const copy=backup??{status:'offline',title:'Резервные копии · нет данных',key:'backup:unknown'};
+  const working=labels.filter(p=>p.label==='Работает').length+Number(copy.status==='working');
+  const waiting=copy.status==='waiting'||labels.some(p=>p.label==='Ошибка');
+  const observed=labels.some(p=>p.label!=='Нет подтверждения'&&p.label!=='Сигнал устарел')||copy.status==='idle'||copy.status==='waiting';
+  const status:AgentStatus=working?'working':waiting?'waiting':observed?'idle':'offline';
+  const detail=[...labels.map(p=>`${p.name}: ${p.title}${p.detail?' · '+p.detail:''}`),copy.title,...(copy.health&&copy.health!==copy.title?[copy.health]:[])].join('; ');
+  const title=working?`Работает · ${working} функц.`:waiting?'Требуется проверка':observed?'Нет активной работы':'Нет подтверждения';
+  const compact=working||waiting?title:`${title} · Инфр.: ${labels[0]!.label} · Модели: ${labels[1]!.label} · Копии: ${copy.status==='idle'?'Успех':'Нет сигнала'}`;
+  return {status,title:compact,reason:waiting?detail:undefined,detail,kind:'other',icon:'⚙',workKey:working||waiting?`sysadmin:${labels.map(p=>p.key).join('|')}|${copy.key}`:undefined};
+}
+
 export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom, string>,
                              states: Map<string, RoleState>,
-                             history = new RoleHistory(roleHistoryPath(root))): void {
+                             history = new RoleHistory(roleHistoryPath(root)), backup?:BackupObservation): void {
   let profiles: HubProfile[];
   try {
     profiles = readHubProfiles(root);
@@ -739,9 +850,11 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
     clearUnconfirmedRoles(office,new Set(),'Реестр ролей недоступен · Нет подтверждения');
     return; // Офис задач, бэкап и личный Dot не затрагиваются.
   }
+  const merged=profiles.some(p=>p.id==='technician'&&p.legacy_roles);
+  if(merged)office.retireMergedHubRoles();
   const currentRoles=new Set(profiles.filter(p=>p.source==='role'&&p.id!=='backup').map(p=>p.id));
   clearUnconfirmedRoles(office,currentRoles,'Роль вне актуального реестра · Нет подтверждения');
-  const executions=executionSnapshot(root,currentRoles);
+  const executions=executionSnapshot(root,currentRoles,Date.now(),merged?new Map([['model-watch','technician']]):new Map());
   for (const profile of profiles) {
     if (profile.source !== 'role'||profile.id==='backup') continue;
     const id = 'ai-hub-role-' + profile.id;
@@ -759,7 +872,7 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
     const explicit=summarizeExecution(executions.rows.get(profile.id)??[],executions.coverage,label,ref);
     const scheduledLabel=label;
     label=explicit.label;
-    const state:RoleState={...context,status:label==='Работает'?'working':
+    let state:RoleState={...context,status:label==='Работает'?'working':
       context?.status==='waiting'?'waiting':label==='Нет подтверждения'||label==='Сигнал устарел'?'offline':'idle',
       reason:context?.status==='waiting'?label+' · '+context.reason:label,
       title:[explicit.title,explicit.key?null:ref].filter(Boolean).join(' · ')};
@@ -772,6 +885,7 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
     if(explicit.key)state.workKey='execution:'+explicit.key;
     else if(label==='Нет подтверждения')delete state.workKey;
     else state.workKey='role:'+scheduledLabel+':'+ref;
+    if(merged&&profile.id==='technician')state=aggregateSysadmin(root,executions,backup);
     let created = false;
     if (!office.get(id)) {
       office.addMain({ id, displayName: profile.name, account: 'ai-hub', sessionId: id,
@@ -782,7 +896,7 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
     office.refreshHubRoleLabel(id, profile.name, profile.role);
     // Сохранённая история восстанавливается в новом процессе до текущей работы.
     if (created) {
-      for (const entry of history.list(profile.id)) {
+      for (const entry of (merged&&profile.id==='technician'?[...history.list(profile.id),...history.list('model-watch'),...history.list('backup')].sort((a,b)=>a.at-b.at):history.list(profile.id))) {
         office.addActivity(id, {
           id: `${id}#history:${entry.workKey}:${entry.at}`, at: entry.at,
           kind: entry.kind, icon: entry.icon, text: entry.title,
@@ -818,9 +932,11 @@ export function syncHubRoles(office: Office, root: string, rooms: Record<HubRoom
 export const HUB_TASK_IDLE_MS = 30 * 60_000;
 const archivedStages = new Set<Stage>(['COMPLETED', 'FAILED', 'CANCELLED']);
 
-export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms(office, root), pollMs = 5_000) {
+export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms(office, root), pollMs = 5_000, backupObserver?:()=>BackupObservation) {
   const history = new RoleHistory(roleHistoryPath(root));
   const visible = new Map<string, HubTask>();
+  const taskCache = new HubCardReadCache<TimedHubTask>();
+  const planCache = new HubCardReadCache<ParsedPlan>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
 
@@ -847,12 +963,12 @@ export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms
 
   async function refresh(): Promise<void> {
     try {
-      const tasks = await readHubTasks(join(root, 'tasks'));
+      const tasks = await readHubTasks(join(root, 'tasks'),taskCache);
       if (stopped) return;
-      const plans = await readPlanStates(root,tasks).catch(() => []);
+      const plans = await readPlanStates(root,tasks,planCache).catch(() => []);
       const backup = await readBackupHealth(root);
       const visibleTasks = [...tasks.values()].filter(task => task !== undefined) as HubTask[];
-      syncHubRoles(office, root, rooms, roleStates(visibleTasks, plans, backup), history);
+      syncHubRoles(office, root, rooms, roleStates(visibleTasks, plans, backup), history,backupObserver?.());
       const now = Date.now();
       const dots=dotAttributions(root,now);
       for (const [id, original] of tasks) {
@@ -872,7 +988,8 @@ export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms
         office.closeMain('ai-hub-task-' + id);
       }
     } catch {
-      if(!stopped)try {syncHubRoles(office,root,rooms,new Map(),history)} catch { /* retry */ }
+      taskCache.clear();planCache.clear();
+      if(!stopped)try {syncHubRoles(office,root,rooms,new Map(),history,backupObserver?.())} catch { /* retry */ }
       if (!stopped) for (const task of visible.values()) if(office.get('ai-hub-task-'+task.id)?.status!=='offline') show(task, 'offline');
     } finally {
       if (!stopped) timer = setTimeout(() => { void refresh(); }, pollMs).unref();
@@ -881,6 +998,6 @@ export function observeAiHub(office: Office, root: string, rooms = pinAiHubRooms
   void refresh();
   return () => {
     stopped = true;
-    clearTimeout(timer);
+    clearTimeout(timer);taskCache.clear();planCache.clear();
   };
 }

@@ -7,9 +7,9 @@
 Ничего не отправляет и не тратит: только читает локальные правила и файлы.
 
 Использование:
-    py -3 -B tools/dispatch.py intake T-0040
-    py -3 -B tools/dispatch.py brief T-0040 --type code-change --money 40
-    py -3 -B tools/dispatch.py record T-0040 --type code-change --route standard \
+    py -3 -B tools/dispatch.py intake T-9000
+    py -3 -B tools/dispatch.py brief T-9000 --type code-change --money 40
+    py -3 -B tools/dispatch.py record T-9000 --type code-change --route standard \
         --model gpt-6.2-sol --accepted
     py -3 -B tools/dispatch.py advise --type code-change
     py -3 -B tools/dispatch.py economy
@@ -149,7 +149,7 @@ def resolve_task_type(meta: dict, body: str, override: str | None = None) -> tup
 
 
 def resolve_weight(meta: dict, task_type: str | None, routes_config: dict | None) -> str:
-    """Вес задачи: карточка → тип; неизвестный — heavy (P-0026)."""
+    """Вес задачи: карточка → тип; неизвестный — heavy (P-9000)."""
     value = str(meta.get("weight") or "").strip().lower()
     if value in ("light", "heavy"):
         return value
@@ -209,7 +209,7 @@ def quota_from_economy(economy: dict | None) -> dict | None:
 
 
 def _route_availability(level: str) -> dict[str, dict]:
-    """Доступность маршрутов из tools/available.py (T-0147).
+    """Доступность маршрутов из tools/available.py (T-9000).
 
     Сбой проверки не ломает вывод брифа и не означает наличие доступа.
     """
@@ -544,6 +544,9 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
         blockers.append(f"маршрут запрещён: {decision.get('reason')}")
     if decision is not None and not bool(pf and pf.get("allow")):
         blockers.append("preflight не разрешает запуск")
+    selected_skills = [{k: skill.get(k) for k in
+                        ("name", "title", "description", "level", "cost", "rel", "score", "matched", "revision")}
+                       for skill in _skills_for(meta, body, resolved_type, skills_limit)]
     brief = {
         "task": task_id,
         "title": meta.get("title", ""),
@@ -577,11 +580,10 @@ def build_brief(task_id: str, *, task_type: str | None = None, level: str | None
         },
         "goal": _section(body, "Цель"),
         "criteria": criteria,
-        "skills": [{k: skill.get(k) for k in
-                    ("name", "title", "description", "level", "cost", "rel", "score", "matched", "revision")}
-                   for skill in _skills_for(meta, body, resolved_type, skills_limit)],
+        "skills": selected_skills,
         "learned": learned,
-        "preferences": preferences.read(HUB, meta.get("project") or "general"),
+        "preferences": preferences.read(HUB, meta.get("project") or "general",
+                                        include_ux=preferences.ux_context(selected_skills,criteria)),
         "economy": {
             "ok": bool(economy and economy.get("ok", True)),
             "topups": (economy or {}).get("topups", []),
@@ -656,6 +658,8 @@ def render_brief(brief: dict) -> str:
         lines.append("Формат по умолчанию · " + " · ".join(prefs["confirmed"]))
     if prefs.get("suggestions"):
         lines.append("Гипотезы, пока не применять · " + " · ".join(prefs["suggestions"]))
+    if prefs.get("conflicts"):
+        lines.append("Нужно уточнить UX-предпочтение (не применять до решения): " + " • ".join(prefs["conflicts"]))
     lines.append("## Маршрут")
     if route.get("allow") or route.get("reason"):
         lines.append(f"{'РАЗРЕШЁН' if route.get('allow') else 'ЗАПРЕЩЁН'}: {route.get('reason', 'правило не проверено')}")
@@ -864,6 +868,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "record":
             run = {}
+            manual_metrics = args.cost is not None or args.minutes is not None or args.attempts is not None or bool(args.currency)
             if args.from_run:
                 run_path = Path(args.from_run)
                 if run_path.is_dir():
@@ -876,6 +881,8 @@ def main(argv: list[str] | None = None) -> int:
                     raise learn.LearnError("отчёт запуска не относится к указанной задаче")
                 for field, value in (("type", args.task_type), ("route", args.route),
                                      ("model", args.model), ("provider", args.provider)):
+                    if run.get(field) is not None and not isinstance(run.get(field), str):
+                        raise learn.LearnError(f"некорректное поле {field} в отчёте запуска")
                     if value and run.get(field) and value != run[field]:
                         raise learn.LearnError(f"поле {field} расходится с отчётом запуска")
                 args.task_type = args.task_type or run.get("type")
@@ -883,34 +890,61 @@ def main(argv: list[str] | None = None) -> int:
                 args.model = args.model or run.get("model", "")
                 args.provider = args.provider or run.get("provider", "")
                 summary = run.get("summary") or {}
+                if not isinstance(summary, dict): raise learn.LearnError("некорректная сводка запуска")
                 if args.cost is None:
                     accounting = run.get("budget") or {}
+                    if not isinstance(accounting, dict): raise learn.LearnError("некорректный бюджет запуска")
                     if accounting.get("status") == "settled" and accounting.get("actual_rub") is not None:
                         amount, unit = accounting["actual_rub"], "RUB"
                     elif accounting.get("cost_usd") is not None:
                         amount, unit = accounting["cost_usd"], "USD"
                     else:
-                        amount, unit = summary.get("cost"), (summary.get("currency") or "").upper()
+                        raw_unit = summary.get("currency")
+                        amount, unit = summary.get("cost"), raw_unit.upper() if isinstance(raw_unit, str) else ""
                     # Без указания валюты число не является расходом, даже если в выводе есть cost.
                     if amount is not None and unit:
-                        try:
-                            args.cost = float(amount)
-                        except (TypeError, ValueError) as error:
-                            raise learn.LearnError("некорректная сумма в отчёте запуска") from error
+                        if not learn.finite_nonnegative(amount):
+                            raise learn.LearnError("некорректная сумма в отчёте запуска")
+                        args.cost = float(amount)
                         if args.currency and args.currency.upper() != unit:
                             raise learn.LearnError("валюта расходится с отчётом запуска")
                         args.currency = unit
                 if args.minutes is None and run.get("duration_sec") is not None:
-                    args.minutes = round(float(run["duration_sec"]) / 60, 1)
+                    duration = run["duration_sec"]
+                    if not learn.finite_nonnegative(duration):
+                        raise learn.LearnError("некорректная продолжительность запуска")
+                    args.minutes = round(duration / 60, 1)
                 # Process completion does not establish acceptance.
             if not args.task_type or not args.route:
                 raise learn.LearnError("нужны --type и --route (или --from-run с run.json)")
+            if run and run.get("run_id") is not None and not isinstance(run.get("run_id"),str):
+                raise learn.LearnError("некорректный идентификатор запуска")
+            model = run.get("confirmed_model")
+            # Imported copies remain useful for legacy route statistics; specific
+            # model evidence requires the canonical local run receipt.
+            run_id = run.get("run_id") or ""
+            canonical = False
+            if run and re.fullmatch(r"[0-9]{8}-[0-9]{6}-[A-Za-z0-9_-]+-[0-9a-f]{12}",run_id):
+                try:
+                    parent = (HUB / "artifacts" / args.task_id / run_id).resolve()
+                    canonical = run_path.resolve() == parent / "run.json"
+                except (OSError, ValueError): pass
+            receipt_dimensions = all(isinstance(run.get(key),str) and run[key].strip() for key in ("type","route","model","provider"))
+            receipt_dimensions = receipt_dimensions and learn.known_identifier(run.get("model")) and learn.known_identifier(run.get("provider"))
+            confirmed = (model if canonical and receipt_dimensions and not manual_metrics and learn.known_identifier(model)
+                         and run.get("model_evidence") == "worker-response" and run.get("executed") is True
+                         and type(run.get("exit")) is int and run["exit"] == 0 else "")
+            effort, weight, scope = (run.get(k) for k in ("effort","weight","scope"))
+            effort = effort if isinstance(effort,str) and effort in ("none","minimal","low","medium","high","xhigh","max","ultra") else ""
+            weight = weight if isinstance(weight,str) and weight in ("light","heavy") else ""
+            scope = scope if isinstance(scope,str) and re.fullmatch(r"[0-9a-f]{64}",scope) else ""
             entry = learn.record(args.task_id, args.task_type, args.route, model=args.model,
                                  provider=args.provider, cost=args.cost, currency=args.currency,
                                  accepted=args.accepted, attempts=args.attempts,
                                  minutes=args.minutes, note=args.note,
                                  source="delegate-run" if run else "manual",
-                                 run_id=str(run.get("run_id") or ""))
+                                 run_id=run.get("run_id") or "", confirmed_model=confirmed,
+                                 effort=effort, weight=weight, scope=scope, evidence_checked=bool(run))
             print(json.dumps(entry, ensure_ascii=False))
             return 0
 

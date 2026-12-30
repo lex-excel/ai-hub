@@ -70,7 +70,9 @@ class ProductTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             product.update(self.dst, self.two, True)
         self.assertFalse((self.dst / self.names[0]).exists())
-        for path in ("../other.py", "tools/../tasks/user.py", "tasks/personal.py", "tools/.env"):
+        for path in ("../other.py", "tools/../tasks/user.py", "tasks/personal.py", "tools/.env",
+                     "knowledge/facts/owner-format.md", "knowledge/facts/owner-format.lock",
+                     "knowledge/facts/owner-format.fixture.tmp"):
             write(self.src, "config/product-files.json", json.dumps({"schema": 1, "files": [path]}))
             with self.assertRaises(ValueError):
                 product.allowed(self.src)
@@ -104,25 +106,91 @@ class ProductTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "личные данные"):
             product.export(self.src, self.src / "package")
 
+    def test_shared_canary_scans_and_no_value_leak(self):
+        from secret_scan import find_secrets, redact_secrets
+        import commits
+        prefixes = ("sk-", "ghp_", "github_pat_", "xoxb-", "AIza", "glpat-", "hf_", "npm_")
+        for prefix in prefixes:
+            value = prefix + "A9b2" * 10
+            with self.subTest(prefix=prefix):
+                self.assertTrue(find_secrets(value))
+                self.assertNotIn(value, str(commits.secret_findings(value)))
+                self.assertNotIn(value, redact_secrets(value))
+                write(self.src, self.names[0], value)
+                package = self.src / "blocked"
+                with self.assertRaises(ValueError) as err:
+                    product.export(self.src, package)
+                self.assertNotIn(value, str(err.exception))
+                self.assertFalse(package.exists())
+        key = "-----BEGIN " + "PRIVATE KEY-----\nopaque body"
+        self.assertNotIn("opaque body", redact_secrets(key))
+        value = "SYNTHETIC-ONLY-TEST with spaces"
+        text = json.dumps({"password": value})
+        self.assertTrue(find_secrets(text, context=True))
+        self.assertNotIn(value, redact_secrets(text, context=True))
+        self.assertTrue(find_secrets(text))
+        self.assertNotIn(value, redact_secrets(text))
+        self.assertFalse(find_secrets(json.dumps({"api_key": "${SYNTHETIC_KEY}"})))
+        self.assertFalse(find_secrets('headers={"Authorization":"Bearer "+key}'))
+        write(self.src, self.names[0], json.dumps({"api_key": "syntheticOpaque" + "a"*20}))
+        with self.assertRaisesRegex(ValueError, "секрет"):
+            product.export(self.src, self.src / "opaque-blocked")
+
+
+    def test_explicit_database_auth_forms_block_export_and_commit_scan(self):
+        import base64
+        import commits
+        value = "test-" + "opaque-" + "value"
+        basic = base64.b64encode(("fixture:" + value).encode()).decode()
+        for text, secret in (
+            ("DB_PASSWORD" + "=" + value, value),
+            ("AWS_SECRET_ACCESS_KEY" + "=" + value, value),
+            ("DATABASE_URL" + "=postgresql://" + "fixture:" + value + "@example.invalid", value),
+            ("Authorization" + ": Basic " + basic, basic),
+        ):
+            findings = commits.secret_findings(text)
+            self.assertTrue(findings)
+            self.assertNotIn(secret,str(findings))
+            write(self.src, self.names[0], text)
+            package = self.src / "blocked"
+            with self.assertRaises(ValueError) as err:
+                product.export(self.src, package)
+            self.assertNotIn(secret,str(err.exception))
+            self.assertFalse(package.exists())
+        write(self.src,self.names[0],"DB_PASSWORD" + "=${DB_PASSWORD}")
+        self.assertFalse(commits.secret_findings("DB_PASSWORD" + "=${DB_PASSWORD}"))
+        product.export(self.src,self.src/"placeholder-ok")
+
+    def test_import_rejects_secret_even_if_hash_matches(self):
+        token = "sk-" + "A9b2" * 10
+        write(self.one, self.names[0], token)
+        index = json.loads((self.one / product.INDEX).read_text(encoding="utf-8"))
+        index["files"][self.names[0]] = product.digest(token.encode())
+        write(self.one, product.INDEX, json.dumps(index))
+        with self.assertRaisesRegex(ValueError, "секрет"):
+            product.update(self.dst, self.one, True)
+        self.assertFalse((self.dst / self.names[0]).exists())
+
     def test_real_product_inventory(self):
         names = product.allowed(ROOT)
         self.assertNotIn("harness/desktop/cordis.patch.yml", names)
         self.assertIn("plugins/continue-chat/client.js", names)
+        self.assertIn("tools/secret_scan.py", names)
         self.assertTrue(all((ROOT / name).is_file() for name in names))
 
     def test_real_product_export_import_reserve(self):
         package = self.src.parent / "real-package"
         manifest = product.export(ROOT, package)
-        modules = ("safe_reserve", "bounded", "gateway_transport", "gateway_receipt", "worker")
+        modules = ("safe_reserve", "bounded", "gateway_transport", "gateway_receipt", "worker", "worker_http", "gate", "learn", "secret_scan")
         for module in modules:
             self.assertIn(f"tools/{module}.py", manifest["files"])
         self.assertNotIn("config/auto-reserve.json", manifest["files"])
         self.assertFalse((package / "input").exists())
         script = ("import sys; from pathlib import Path; "
                   "sys.path.insert(0, str(Path('tools').resolve())); "
-                  "import worker,safe_reserve,bounded,gateway_transport,gateway_receipt; "
+                  "import worker,safe_reserve,bounded,gateway_transport,gateway_receipt,worker_http,gate,learn,secret_scan; "
                   "assert all(Path(sys.modules[n].__file__).parent == Path('tools').resolve() "
-                  "for n in ('worker','safe_reserve','bounded','gateway_transport','gateway_receipt'))")
+                  "for n in ('worker','safe_reserve','bounded','gateway_transport','gateway_receipt','worker_http','gate','learn','secret_scan'))")
         result = subprocess.run([sys.executable, "-I", "-B", "-c", script], cwd=package,
                                 capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)

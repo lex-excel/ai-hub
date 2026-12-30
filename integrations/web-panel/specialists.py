@@ -1,6 +1,6 @@
 """Closed set from de10917 agents/office.json. Never expose text or event IDs."""
 import json,re,time
-SOURCES={'ai-curator':('Куратор ИИ','curator-events.jsonl'),'data-lineage':('Путь данных','data-lineage-events.jsonl'),'portal-quality':('Качество порталов','portal-quality-events.jsonl'),'local-server':('Локальный сервер','local-server-events.jsonl')}
+SOURCES={'ai-curator':('Куратор ИИ','curator-events.jsonl'),'data-lineage':('Путь данных','data-lineage-events.jsonl'),'portal-quality':('Качество порталов','portal-quality-events.jsonl'),'local-server-server':('Сервер local-server','local-server-server-events.jsonl')}
 def specialist(root,role):
  name,file=SOURCES[role]
  base=dict(role=role,name=name,source='office-event',phase='unknown')

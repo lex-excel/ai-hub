@@ -78,6 +78,13 @@ $node = Get-Command node -ErrorAction SilentlyContinue
 if ($node) { Write-Step ("OK  Node.js: " + ((& node -v) -join ' ')) }
 else { Write-Host "  ~   Node.js не найден: ИИ-офис собирать не получится (winget install -e --id OpenJS.NodeJS.LTS)" }
 
+# A ZIP template has no .git. Initialize local history only; do not stage or commit files.
+if ($git -and -not (Test-Path -LiteralPath (Join-Path $hub '.git'))) {
+    & git -C $hub init -b main | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Bad "Local Git initialization failed ($LASTEXITCODE)" }
+    else { Write-Step "OK  Local Git repository initialized" }
+}
+
 # 2. Каталоги ----------------------------------------------------------------
 foreach ($dir in @('storage', 'backups', 'tmp')) {
     $path = Join-Path $hub $dir
@@ -167,7 +174,7 @@ if ($Brand -or $Mark -or -not (Test-Path -LiteralPath $brandFile)) {
 }
 Write-Step ("OK  Бренд: " + $brandName + ' / знак ' + $brandMark + ' (config/branding.json; изменить: -Brand "Название" -Mark aihub)')
 
-# 4. Профиль DeepSeek Harness и плагины панели --------------------------------
+# 4. Необязательный клиент DeepSeek Harness и его плагины --------------------
 $profileSrc = Join-Path $hub 'harness\desktop'
 $profileDst = Join-Path $dshHome ('profiles\' + $profileName)
 $pluginsSrc = Join-Path $hub 'plugins'
@@ -192,7 +199,7 @@ if ($SkipHarness -or -not $InstallProfile) {
             Copy-Item -LiteralPath $from -Destination $to
         }
         Write-Step ("OK  Профиль Harness проверен: " + $profileDst)
-        # Профили DSH на машине: панель ставится в выбранный (-Profile), остальные
+        # Профили DSH на машине: клиентские плагины ставятся в выбранный (-Profile), остальные
         # только показываем — их файлы не перезаписываем (T-0149).
         $otherProfiles = @()
         $profilesDir = Join-Path $dshHome 'profiles'
@@ -202,12 +209,13 @@ if ($SkipHarness -or -not $InstallProfile) {
         }
         if ($otherProfiles.Count -gt 0) {
             Write-Host ("  ~   Ещё профили DSH: " + ($otherProfiles -join ', ') +
-                ". Панель ставится в " + $profileName + "; другой профиль: -Profile <имя>. Файлы не тронуты.")
+                ". Клиентские плагины ставятся в " + $profileName + "; другой профиль: -Profile <имя>. Файлы не тронуты.")
         }
 
         if (Test-Path -LiteralPath $pluginsSrc) {
             if (-not (Test-Path -LiteralPath $localPlugins)) { New-Item -ItemType Directory -Force -Path $localPlugins | Out-Null }
-            Get-ChildItem -LiteralPath $pluginsSrc -Directory | ForEach-Object {
+            $retiredPanelPlugins = @('balances-panel', 'attention-panel', 'rightbar-autoshow')
+            Get-ChildItem -LiteralPath $pluginsSrc -Directory | Where-Object { $_.Name -notin $retiredPanelPlugins } | ForEach-Object {
                 $target = Join-Path $localPlugins $_.Name
                 if (-not (Test-Path -LiteralPath $target)) { New-Item -ItemType Directory -Force -Path $target | Out-Null }
                 Get-ChildItem -LiteralPath $_.FullName -Force | Where-Object { $_.Name -ne 'node_modules' } | ForEach-Object {
@@ -226,12 +234,12 @@ if ($SkipHarness -or -not $InstallProfile) {
         if ($pythonExe -and (Test-Path -LiteralPath $profileHelper)) {
             & $pythonExe @pythonArgs -B $profileHelper merge --profile $profileName
             if ($LASTEXITCODE -ne 0) {
-                Write-Bad "harness_profile.py merge вернул код $LASTEXITCODE — профиль не дополнен"
+                throw "Harness profile merge failed ($LASTEXITCODE); dependency installation stopped to prevent restoring retired plugins."
             } else {
                 Write-Step "OK  Состав профиля сверен с эталоном harness\desktop"
             }
         } else {
-            Write-Host "  ~   Python недоступен: дополнение package.json эталоном пропущено"
+            throw "Harness profile merge unavailable; dependency installation stopped. Use an approved Python runtime."
         }
 
         # Зависимости профиля: pnpm из PATH или из установленного Harness.

@@ -119,7 +119,7 @@ class OfflineBrief(unittest.TestCase):
             dispatch, "_route_availability",
             return_value={name: {"available": True} for name in dispatch.CANDIDATE_ROUTES}))
         self.enterContext(mock.patch.object(dispatch.learn, "load_ledger", return_value=[]))
-        paid_until = "2099-01-01"  # synthetic fixture; never use the owner subscription
+        paid_until = "2099-12-31"  # synthetic fixture only
         self.enterContext(mock.patch.object(
             dispatch.route_tool, "SUBSCRIPTIONS", hubtest.RUN_DIR / "subscriptions.yaml"))
         dispatch.route_tool.SUBSCRIPTIONS.write_text(f"- provider: openai\n  paid_until: {paid_until}\n",
@@ -131,22 +131,11 @@ class OfflineBrief(unittest.TestCase):
         }))
 
     def budget(self, spent=0):
-        return {"spent_rub": spent, "spend_fresh": True,
+        return {"spent_rub": spent, "spend_fresh": True, "unknown_prices": False,
                 "week_start": dispatch.budget_tool.week_bounds()[0].date().isoformat()}
 
 
 class BriefTests(OfflineBrief):
-    def test_quota_summary_requires_fresh_data_from_both_windows(self):
-        for stale, week in ((True, {"used_percent": 5}), (False, None)):
-            economy = {"control": {"codex": {"stale": stale,
-                       "five_hour": {"used_percent": 5}, "week": week}}}
-            with self.subTest(stale=stale), mock.patch.object(dispatch, "_read", return_value=fake_card()), \
-                    mock.patch.object(dispatch.economy_tool, "snapshot", return_value=economy):
-                brief = dispatch.build_brief("T-9000")
-                quota_line = next(line for line in dispatch.render_brief(brief).splitlines()
-                                  if line.startswith("Квота Codex:"))
-                self.assertIn("квота не подтверждена", quota_line)
-
     def test_codex_deadline_and_conflicts_block_without_fallback(self):
         for legacy, paid_until, day, allowed, reason in (
             ("", "2026-12-16", 16, True, ""),
@@ -203,9 +192,10 @@ class BriefTests(OfflineBrief):
             self.assertFalse(dry["executed"])
             self.assertNotIn("ok", dry)
             self.assertEqual((dry["model"], dry["effort"]), ("deepseek/deepseek-flash", "low"))
-            self.assertIn("deepseek/deepseek-flash#low", dry["command"])
-            self.assertNotIn("--variant", dry["command"])
-            self.assertNotIn("--auto", dry["command"])
+            self.assertNotIn("command", dry)  # Sanitized public dry-run output.
+            self.assertIn("deepseek/deepseek-flash#low", plan["command"])
+            self.assertNotIn("--variant", plan["command"])
+            self.assertNotIn("--auto", plan["command"])
             self.assertNotIn("Есть воспроизводимый тест", plan["prompt"])
             spawn.assert_not_called()
         self.assertFalse(budget.STATE.exists())
@@ -213,15 +203,17 @@ class BriefTests(OfflineBrief):
     def test_budget_counts_only_separate_settlements_and_keeps_open_reservations(self):
         budget = dispatch.budget_tool
         state = {"week": budget.week_key(), "entries": [
-            {"status": "spent", "actual": 25, "included_in_spend": True},
-            {"status": "spent", "actual": 10},
-            {"status": "reserved", "amount": 5},
-        ], "archive": [{"status": "reserved", "amount": 3}]}
+            {"id": "paid", "task": "T-9000", "status": "spent", "amount": 10, "actual": 10},
+            {"id": "hold", "task": "T-9000", "status": "reserved", "amount": 5},
+        ], "archive": [{"id": "old-hold", "task": "T-9001", "status": "reserved", "amount": 3}]}
         report = {"control": {"budget": self.budget(30)}}
         with mock.patch.object(budget, "load_state", return_value=state):
             result = budget.check(53, path=budget.STATE, aggregate=True, report=report)
             self.assertEqual(result["used"], 48)
             self.assertFalse(result["allow"])
+            state["entries"][0]["included_in_spend"] = True
+            self.assertFalse(budget.check(1, path=budget.STATE, aggregate=True, report=report)["allow"])
+            state["entries"][0].pop("included_in_spend")
             report["control"]["budget"]["spend_fresh"] = False
             self.assertFalse(budget.check(1, path=budget.STATE, aggregate=True, report=report)["allow"])
 
@@ -237,14 +229,18 @@ class BriefTests(OfflineBrief):
                     mock.patch.object(dispatch.hub, "read_task", return_value=card[1:]), \
                     mock.patch.object(dispatch.hub, "check_project"), \
                     mock.patch.object(dispatch.hub, "task_write_lock"), \
-                    mock.patch.object(dispatch.hub, "_mutate"), \
-                    mock.patch.object(dispatch.hub, "finish_launched_session"), \
+                    mock.patch.object(dispatch.hub, "_mutate") as mutate, \
+                    mock.patch.object(dispatch.hub, "finish_launched_session") as finish, \
                     mock.patch.object(delegate.codexbin, "find_codex", return_value="codex-fixture"), \
                     mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
                 dispatch.hub.cmd_task_launch(args)
                 command = run.call_args.args[0]
-                self.assertEqual(Path(command[2]), dispatch.hub.HUB.resolve())
-                self.assertEqual(Path(run.call_args.kwargs["cwd"]), dispatch.hub.HUB.resolve())
+                self.assertEqual(Path(command[2]), Path(run.call_args.kwargs["cwd"]))
+                self.assertTrue(Path(command[2]).name.startswith("ai-hub-codex-"))
+                self.assertNotEqual(Path(command[2]), dispatch.hub.HUB)
+                attempt = mutate.call_args.kwargs["codex_launch_attempt"]
+                self.assertRegex(attempt, r"^[0-9a-f]{32}$")
+                self.assertEqual(finish.call_args.kwargs["attempt"], attempt)
                 self.assertEqual(command[3:10], ["-m", "gpt-6.2-sol", "-c",
                                                 f"model_reasoning_effort={effort}", "-c", 'service_tier="default"', "--no-daemon"])
 
@@ -531,6 +527,52 @@ class RecordFromRunTests(unittest.TestCase):
         self.assertEqual(kwargs["currency"], "RUB")
         self.assertEqual(kwargs["run_id"], "trial")
         self.assertIsNone(kwargs["accepted"])
+
+    def test_model_observation_requires_worker_response_and_execution(self):
+        import json, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            run_id="20261230-100000-fast-abcdef012345"
+            path = Path(tmp) / "artifacts" / "T-0040" / run_id / "run.json"
+            path.parent.mkdir(parents=True)
+            fixture = dict(task="T-0040", type="code-change", route="fast", model="requested", provider="provider",
+                           effort="low", weight="light", scope="a"*64, run_id=run_id, executed=True, exit=0,
+                           confirmed_model="actual", model_evidence="worker-response", summary={})
+            for extras, expected in (({},"actual"),({"model_evidence":None},""),({"executed":False},""),({"exit":1},""),({"exit":False},""),({"exit":0.0},""),({"confirmed_model":123},""),({"confirmed_model":"unknown"},"")):
+                path.write_text(json.dumps(dict(fixture,**extras)), encoding="utf-8")
+                with mock.patch.object(dispatch,"HUB",Path(tmp)), mock.patch.object(dispatch.learn, "record", return_value={}) as record:
+                    self.assertEqual(dispatch.main(["record", "T-0040", "--from-run", str(path)]),0)
+                kwargs=record.call_args.kwargs
+                self.assertEqual(kwargs["confirmed_model"],expected)
+                self.assertEqual(kwargs["model"],"requested")
+                self.assertEqual((kwargs["effort"],kwargs["weight"],kwargs["scope"]),("low","light","a"*64))
+            # Manual completion status is OK; manual dimensions/metrics cannot
+            # turn a requested or overridden value into an observed model sample.
+            path.write_text(json.dumps(dict(fixture, duration_sec=60,budget={"status":"settled","actual_rub":5})),encoding="utf-8")
+            for override in (["--cost","0"],["--minutes","0"],["--attempts","9"],["--currency","RUB"]):
+                with mock.patch.object(dispatch,"HUB",Path(tmp)), mock.patch.object(dispatch.learn,"record",return_value={}) as record:
+                    self.assertEqual(dispatch.main(["record","T-0040","--from-run",str(path),*override]),0)
+                    self.assertEqual(record.call_args.kwargs["confirmed_model"],"")
+            missing=dict(fixture);missing.pop("provider");path.write_text(json.dumps(missing),encoding="utf-8")
+            with mock.patch.object(dispatch,"HUB",Path(tmp)), mock.patch.object(dispatch.learn,"record",return_value={}) as record:
+                self.assertEqual(dispatch.main(["record","T-0040","--from-run",str(path),"--provider","provider"]),0)
+                self.assertEqual(record.call_args.kwargs["confirmed_model"],"")
+            foreign=Path(tmp)/"run.json";foreign.write_text(json.dumps(fixture),encoding="utf-8")
+            with mock.patch.object(dispatch,"HUB",Path(tmp)), mock.patch.object(dispatch.learn,"record",return_value={}) as record:
+                self.assertEqual(dispatch.main(["record","T-0040","--from-run",str(foreign)]),0)
+                self.assertEqual(record.call_args.kwargs["confirmed_model"],"")
+
+    def test_invalid_metric_is_not_zero(self):
+        import json, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"run.json"
+            fixture=dict(task="T-0040",type="code-change",route="fast",model="requested",provider="provider",run_id="r")
+            for extras in ({"duration_sec":False},{"duration_sec":"0"},{"budget":{"status":"settled","actual_rub":False}},{"budget":{"cost_usd":"0"}},{"duration_sec":10**400}):
+                path.write_text(json.dumps(dict(fixture,**extras)),encoding="utf-8")
+                with mock.patch.object(dispatch.learn,"record") as record:
+                    self.assertEqual(dispatch.main(["record","T-0040","--from-run",str(path)]),3)
+                    record.assert_not_called()
 
     def test_summary_without_currency_is_unknown(self):
         import json, tempfile

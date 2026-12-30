@@ -13,10 +13,10 @@ assert.equal((html.match(/data-role-node="dot-work"/g)||[]).length,1);assert.mat
 for(const rows of [wrapped([one,two],'partial'),wrapped([one,two],'unavailable'),[{...wrapped([one,two])[0],lost:true}],wrapped([one,one]),wrapped([one,{...two,task_id:a}]),wrapped([one,{...two,heartbeat:now+1}]),wrapped([{...one,freshness:'stale'}])]){assert.equal(M.selectMapRoles(rows,now,work,true).dot,null);assert.notEqual(M.dotObservationState(rows,now,true).state,'active')}
 const ending={...one,phase:'done',freshness:'terminal'};let result=M.selectMapRoles(wrapped([ending,two]),now,work,true);assert.deepEqual(result.dot.streams,[b]);assert.equal(result.dot.target.id,b);
 assert.equal(M.selectMapRoles(wrapped([one,two]),now,work,false).dot,null);assert.equal(M.selectMapRoles(wrapped([three]),now,work,true).dot,null);
-const stale={...one,started:now-130000,heartbeat:now-121000,phase:'heartbeat',freshness:'stale'}; assert.equal(M.dotObservationState(wrapped([stale]),now,true).state,'expired');assert.equal(M.selectMapRoles(wrapped([stale]),now,work,true).dot,null);
-assert.deepEqual(M.selectMapRoles(wrapped([stale,two]),now,work,true).dot.streams,[b]);
+const stale={...one,started:now-130000,heartbeat:now-121000,phase:'heartbeat',freshness:'stale'}; assert.equal(M.dotObservationState(wrapped([stale]),now,true).state,'expired');const saved=M.selectMapRoles(wrapped([stale]),now,work,true).dot; assert.equal(saved.savedStatus,true);assert.deepEqual(saved.streams,[a]);assert.ok(saved.links.every(x=>x.saved));
+const mixed=M.selectMapRoles(wrapped([stale,two]),now,work,true).dot;assert.deepEqual(new Set(mixed.streams),new Set([a,b]));assert.equal(mixed.links.find(x=>x.taskId===a).saved,true);assert.equal(mixed.links.find(x=>x.taskId===b).saved,false);
 assert.equal(M.dotObservationState(wrapped([ending]),now,true).state,'terminal');
-console.log('PASS one Dot, independent fresh task links, exact plan per task, waiting/partial/stale/terminal no flow, no private/public opaque ID exposed, brand AI-Hub, single-target card action preserved');
+console.log('PASS one Dot, independent fresh task links, exact plan per task, waiting/partial/terminal no false flow, exact stale RUNNING retained as saved, no private/public opaque ID exposed, brand AI-Hub, single-target card action preserved');
 
 // Proof follows the exact previous public execution. Tokens never migrate on a same-task restart.
 const reg={ids:new Map(),next:0},proof=M.dotObservationState(wrapped([one,two]),now,true).proof;
@@ -25,10 +25,10 @@ assert.deepEqual(M.projectDotEpochs(reg,active.dot,proof),firstProjection);
 const restarted={...one,execution_id:'9'.repeat(64),started:now-100,heartbeat:now-100};
 const replacement=M.selectMapRoles(wrapped([ending,two,restarted]),now,work,true),replacementProof=M.dotObservationState(wrapped([ending,two,restarted]),now,true).proof;
 const nextProjection=M.projectDotEpochs(reg,replacement.dot,replacementProof);
-assert.equal(nextProjection.streams,'T-0101:2,T-0100:3');assert.equal(nextProjection.proof,'1:terminal,2:active,3:active');
+assert.equal(nextProjection.streams,'T-0100:3,T-0101:2');assert.equal(nextProjection.proof,'1:terminal,2:active,3:active');
 assert.equal(M.dotMembersEnded([one.execution_id,two.execution_id],[{id:one.execution_id,state:'terminal'},{id:restarted.execution_id,state:'terminal'}]),false);
 assert.equal(M.dotMembersEnded([one.execution_id,two.execution_id],[{id:one.execution_id,state:'terminal'},{id:two.execution_id,state:'expired'}]),true);
 assert.equal(M.dotMembersEnded([one.execution_id],[{id:restarted.execution_id,state:'terminal'}]),false);
 html=render(React.createElement(M.Core,{dotJson:JSON.stringify({...replacement.dot,streamEpochs:nextProjection.streams}),dotState:'active',dotEpoch:now-100,dotProofJson:JSON.stringify(replacementProof)}));
-assert.match(html,/data-dot-stream-epochs="T-0101:2,T-0100:3"/);for(const x of [one,two,restarted])assert.ok(!html.includes(x.execution_id));
+assert.match(html,/data-dot-stream-epochs="T-0100:3,T-0101:2"/);for(const x of [one,two,restarted])assert.ok(!html.includes(x.execution_id));
 console.log('PASS exact public-attempt evidence, unknown versus terminal, stable monotonic epochs, same task restart changes only its epoch, no opaque hash in DOM');

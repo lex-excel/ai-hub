@@ -13,13 +13,15 @@
     py -3 -B tools/preflight.py --task T-XXXX --type code-change --level L1
     py -3 -B tools/preflight.py --task T-XXXX --type summary --level L1 --money 12
 
-Код возврата: 0 — можно, 3 — нельзя.
+По умолчанию только планирование; --launch проверяет актуальные данные.
+Код возврата: 0 — проверка пройдена, 3 — отказ. Ни один режим не разрешает расход сам по себе.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -46,6 +48,7 @@ def decide(*, task: str, task_type: str, level: str,
         "type": (task_type or "").strip().lower(),
         "level": (level or "").strip().upper(),
         "allow": False,
+        "mode": "launch" if launch else "planning",
         "reasons": reasons,
         "route": None,
         "data_policy": None,
@@ -71,6 +74,9 @@ def decide(*, task: str, task_type: str, level: str,
         reasons.append("маршрут: " + route_decision["reason"])
 
     # 3. Бюджет: только если вызов платный.
+    if launch and route_decision.get("billing") == "api" and (
+            type(money) not in (int, float) or not math.isfinite(money) or money <= 0):
+        reasons.append("бюджет: для платного запуска нужна положительная оценка")
     if money is not None:
         check = budget_tool.check(money,
                                   path=budget_state or budget_tool.STATE,
@@ -96,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--codex-used", type=int, default=None)
     parser.add_argument("--weight", choices=("light", "heavy"), default=None,
                         help="вес задачи для порога окна Codex (P-0026)")
+    parser.add_argument("--launch", action="store_true", help="strict launch admission (not a reservation or authorization)")
     parser.add_argument("--balances", default=None, help="storage/balances.json для окна Codex")
     parser.add_argument("--budget-state", default=None)
     parser.add_argument("--policy", default=None, help="путь к column-policy.yaml")
@@ -105,14 +112,14 @@ def main(argv: list[str] | None = None) -> int:
         policy = columnpolicy.load_policy(Path(args.policy)) if args.policy else None
         codex_used = args.codex_used
         codex_quota = None
-        if codex_used is None and args.balances:
-            codex_quota = route_tool.codex_status(Path(args.balances))
+        if args.launch or (codex_used is None and args.balances):
+            codex_quota = route_tool.codex_status(Path(args.balances) if args.balances else HUB / "storage" / "balances.json")
             codex_used = codex_quota["used_percent"]
         verdict = decide(
             task=args.task, task_type=args.task_type, level=args.level,
             sql=args.sql, database=args.database, money=args.money,
             codex_used=codex_used, codex_quota=codex_quota, weight=args.weight, policy=policy,
-            budget_state=Path(args.budget_state) if args.budget_state else None,
+            budget_state=Path(args.budget_state) if args.budget_state else None, launch=args.launch,
         )
     except columnpolicy.PolicyError as error:
         verdict = {"allow": False, "reasons": [f"политика столбцов: {error}"], "task": args.task}

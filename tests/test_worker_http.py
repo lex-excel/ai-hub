@@ -112,6 +112,7 @@ class PolzaTests(unittest.TestCase):
         self.assertEqual(result["provider"], "polza")
         self.assertEqual(result["text"], "да")
         self.assertEqual(result["model"], "openai/gpt-5.6-sol")
+        self.assertEqual(result["confirmed_model"], "openai/gpt-5.6-sol")
         self.assertEqual(result["usage"]["prompt_tokens"], 5)
 
         request = transport.last
@@ -122,11 +123,17 @@ class PolzaTests(unittest.TestCase):
         self.assertEqual(request["timeout"], 60)
         self.assertEqual(request["headers"]["Authorization"], f"Bearer {SECRET}")
 
+    def test_credential_shaped_reported_model_not_confirmed(self):
+        token="sk-"+"E"*30
+        result, _ = self.call({"model":token,"choices":[{"message":{"content":"synthetic"}}]})
+        self.assertIsNone(result["confirmed_model"])
+        self.assertNotIn(token,json.dumps(result))
     def test_content_parts_are_joined(self):
         result, _ = self.call({
             "choices": [{"message": {"content": [{"text": "первая"}, {"text": "вторая"}]}}],
         })
         self.assertEqual(result["text"], "первая\nвторая")
+        self.assertIsNone(result["confirmed_model"])
 
     def test_empty_answer_is_error(self):
         with self.assertRaises(worker_http.WorkerError) as caught:
@@ -183,6 +190,8 @@ class MainTests(unittest.TestCase):
                                                 "model": "openai/gpt-5.6-sol"})
         out, err = io.StringIO(), io.StringIO()
         with patch("urllib.request.urlopen", transport), \
+                patch("route.load_config", return_value={"approved_providers":["polza"]}), \
+                patch("catalog._parse", return_value={"providers":{"polza":{"status":"active"}}}), \
                 patch.object(worker_http, "read_env", return_value=env if env is not None
                              else {"POLZA_API_KEY": SECRET}), \
                 patch.object(sys, "stdin", io.StringIO(prompt)), \
@@ -190,8 +199,43 @@ class MainTests(unittest.TestCase):
             code = worker_http.main(argv)
         return code, out.getvalue(), err.getvalue()
 
+
+    def test_l1_provider_policy_checked_before_env_or_transport(self):
+        import gate
+        import route
+        argv=["--level","L1","--provider","polza","--model","m"]
+        for approved, status, allow in [
+            ([], "active", False),
+            (["polza"], "pending-verification", False),
+            ("polza", "active", False),
+            (["polza"], "active", False),  # explicit cloud deny
+        ]:
+            with patch("route.load_config",return_value={"approved_providers":approved}), \
+                patch("catalog._parse",return_value={"providers":{"polza":{"status":status}}}), \
+                patch.object(gate,"decide",return_value=(allow,"fixture")), \
+                patch.object(worker_http,"read_env") as env, \
+                patch("urllib.request.urlopen") as transport, \
+                patch.object(sys,"stdin",io.StringIO("synthetic")), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(worker_http.main(argv),2)
+                env.assert_not_called()
+                transport.assert_not_called()
+        with patch("route.load_config",side_effect=route.RoutesError("fixture")), \
+            patch.object(worker_http,"read_env") as env, \
+            patch("urllib.request.urlopen") as transport, \
+            patch.object(sys,"stdin",io.StringIO("synthetic")), \
+            redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(worker_http.main(argv),2)
+            env.assert_not_called()
+            transport.assert_not_called()
+
+    def test_l0_does_not_expand_or_require_l1_approval(self):
+        with patch("route.load_config") as route_config:
+            worker_http.provider_preflight("L0", "polza")
+            route_config.assert_not_called()
+
     def test_success_prints_one_json_line(self):
-        code, out, err = self.run_main(["--provider", "polza", "--model", "openai/gpt-5.6-sol"])
+        code, out, err = self.run_main(["--level", "L1", "--provider", "polza", "--model", "openai/gpt-5.6-sol"])
         self.assertEqual(code, 0)
         self.assertEqual(err, "")
         payload = json.loads(out.strip())
@@ -200,7 +244,7 @@ class MainTests(unittest.TestCase):
         self.assertNotIn(SECRET, out)
 
     def test_failure_returns_2_and_explains_reason(self):
-        code, out, err = self.run_main(["--provider", "polza", "--model", "m"],
+        code, out, err = self.run_main(["--level", "L1", "--provider", "polza", "--model", "m"],
                                        env={})
         self.assertEqual(code, 2)
         payload = json.loads(out.strip())
@@ -211,14 +255,14 @@ class MainTests(unittest.TestCase):
 
     def test_http_failure_does_not_leak_key_into_logs(self):
         transport = FakeTransport(error=http_error(403, '{"error":"forbidden"}'))
-        code, out, err = self.run_main(["--provider", "polza", "--model", "m"], transport=transport)
+        code, out, err = self.run_main(["--level", "L1", "--provider", "polza", "--model", "m"], transport=transport)
         self.assertEqual(code, 2)
         self.assertIn("HTTP 403", json.loads(out.strip())["error"])
         self.assertNotIn(SECRET, out + err)
 
     def test_empty_prompt_is_rejected_before_network(self):
         transport = FakeTransport()
-        code, out, _ = self.run_main(["--provider", "polza", "--model", "m"],
+        code, out, _ = self.run_main(["--level", "L1", "--provider", "polza", "--model", "m"],
                                      prompt="   \n", transport=transport)
         self.assertEqual(code, 2)
         self.assertIn("пустой промпт", json.loads(out.strip())["error"])

@@ -274,6 +274,8 @@ def load_agents(hub: Path) -> list[dict]:
         office = office.get("agents") or []
     if not isinstance(office, list):
         office = []
+    from role_execution import merged_technician, MERGED_CAPABILITIES, MERGED_LEGACY
+    merged = merged_technician(office)
     agents = []
     for entry in office:
         if not isinstance(entry, dict) or not entry.get("id"):
@@ -299,6 +301,8 @@ def load_agents(hub: Path) -> list[dict]:
             ]),
             "_source": text,
         })
+        if merged and entry["id"]=="technician":
+            agents[-1].update(legacy_roles=list(MERGED_LEGACY),capabilities=list(MERGED_CAPABILITIES))
     return agents
 
 
@@ -498,7 +502,7 @@ def history_label(action: str) -> str:
     return action
 
 
-def build_history(journal: list[dict], tasks: list[dict], now: datetime) -> dict[str, list[dict]]:
+def build_history(journal: list[dict], tasks: list[dict], now: datetime, *, merged=False) -> dict[str, list[dict]]:
     titles = {task["id"]: task["title"] for task in tasks}
     cutoff = now - timedelta(days=HISTORY_DAYS)
     histories: dict[str, list[dict]] = {}
@@ -515,6 +519,9 @@ def build_history(journal: list[dict], tasks: list[dict], now: datetime) -> dict
         if not owner:
             continue
         task = str(record.get("task") or "")
+        source_role=owner
+        if merged and owner in ("backup","model-watch"):
+            owner="technician"
         histories.setdefault(owner, []).append({
             "ts": str(record.get("ts") or ""),
             "at": iso(when),
@@ -524,6 +531,7 @@ def build_history(journal: list[dict], tasks: list[dict], now: datetime) -> dict
             "title": titles.get(task, ""),
             "detail": str(record.get("detail") or ""),
             "user": str(record.get("user") or ""),
+            **({"source_role": source_role} if merged and owner=="technician" else {}),
         })
     for items in histories.values():
         items.sort(key=lambda item: item["ts"], reverse=True)
@@ -567,8 +575,10 @@ def windows_inventory_status(job: dict, hub: Path, now: datetime) -> tuple[str, 
         return value_dt if value_dt and value_dt.year >= 2000 else None
 
     try:
-        hosts = read_json(hub.parent / "admin" / "server" / "_automation-inventory.json").get("hosts")
-    except OSError:
+        from signal_io import bounded
+        snapshot = json.loads(bounded(hub, hub / "storage" / "windows-inventory.json", 1024 * 1024))
+        hosts = snapshot.get("hosts") if isinstance(snapshot, dict) else None
+    except (OSError, ValueError, TypeError):
         hosts = None
     hosts = hosts if isinstance(hosts, dict) else {}
     machine = os.environ.get("COMPUTERNAME", "").strip().casefold()
@@ -666,11 +676,22 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
 
     elif state == "github-snapshot":
         data = read_json(hub / "storage" / "github-release.json")
+        valid = False
+        recent = False
         last = parse_dt(data.get("created"))
+        candidate_at = last
         if last:
             recent = (now - last).total_seconds() / 3600 <= float(job.get("max_age_hours") or 192)
-            status = "ok" if recent and data.get("ready") else "attention"
-            last_text = "снимок готов" if data.get("ready") else "снимок не готов"
+            scan = data.get("scan")
+            valid = (data.get("schema") == 2 and data.get("candidate_ready") is True
+                     and data.get("pushed") is False and isinstance(scan, dict)
+                     and scan.get("critical") == 0 and scan.get("problems") == 0
+                     and data.get("deleted") == 0 and data.get("renamed") == 0
+                     and bool(re.fullmatch(r"[0-9a-f]{64}", str(data.get("candidate_sha256") or "")))
+                     and bool(re.fullmatch(r"[0-9a-f]{40,64}", str(data.get("published_commit") or ""))))
+            status = "ok" if recent and valid else "attention"
+            last_text = ("снимок совпадает с выпуском" if valid and data.get("ready") is True else
+                         "локальный кандидат; требуется приёмка" if valid else "снимок не подтверждён")
 
     elif state == "release-state":
         data = read_json(hub / "storage" / "release-state.json")
@@ -820,7 +841,19 @@ def autotask_status(job: dict, hub: Path, now: datetime) -> dict:
                 last = parse_dt(receipt.get("finished_at") or receipt.get("started_at"))
                 status = {"completed": "ok", "partial": "attention", "failed": "attention", "running": "running"}.get(run_state, "unknown")
                 last_text = {"completed": "результат подтверждён", "partial": "частичный результат", "failed": "ошибка запуска", "running": "запуск в работе"}.get(run_state, "нет результата")
+                if receipt.get("rechecked") is True and status=="ok":
+                    last_text = "повторная проверка подтверждена"
                 detail = str(receipt.get("evidence") or "")
+                if state == "github-snapshot" and run_state == "completed":
+                    # A historical cycle receipt is evidence of that run, not an accepted release.
+                    # Do not replace it with a claim of readiness, especially for old-format snapshots.
+                    if data.get("schema") == 2 and valid and recent:
+                        last_text = ("снимок совпадает с выпуском" if data.get("ready") is True else
+                                     "локальный кандидат; требуется приёмка")
+                    elif data.get("schema") == 2 and not valid and candidate_at and (not last or candidate_at >= last):
+                        status, last_text = "attention", "снимок не подтверждён; прежняя квитанция сохранена"
+                    else:
+                        last_text += " · историческая квитанция; выпуск не подтверждён"
                 if status == "running" and last and (now-last).total_seconds() > 45*60:
                     status, last_text = "attention", "запуск без итога; нужна проверка"
             elif not since or now >= since:
@@ -938,6 +971,19 @@ def track_changes(items, previous, stamp):
             item["change"], item["changed"] = before.get("change"), before.get("changed")
 
 
+def dlp_projection(hub: Path) -> dict:
+    """Configuration metadata only; no provider call and no dictionary terms in output."""
+    mode = "unavailable"
+    try:
+        from gate import dictionary_status
+        result = dictionary_status(Path(os.environ.get("DLP_DICTIONARY") or (hub / "security/dictionary-ru.txt")))
+        if isinstance(result, dict) and result.get("dictionary") in {"configured", "paused", "unavailable"}:
+            mode = result["dictionary"]
+    except (ImportError, OSError, UnicodeError, ValueError, TypeError, AttributeError):
+        pass
+    return {"dictionary": mode, "runtime_verified": False, "direct_cli_covered": False}
+
+
 def build(hub: Path | None = None, now: datetime | None = None) -> dict:
     hub = Path(hub) if hub else HUB
     moment = (now or datetime.now()).replace(microsecond=0)
@@ -950,7 +996,8 @@ def build(hub: Path | None = None, now: datetime | None = None) -> dict:
     for task in tasks:
         task.pop("_verified", None)
     journal = load_journal(hub / "storage" / "journal.jsonl")
-    histories = build_history(journal, tasks, moment)
+    merged = any(a["id"]=="technician" and a.get("legacy_roles")==["model-watch","backup"] for a in agents)
+    histories = build_history(journal, tasks, moment,merged=merged)
     tasks_by_id = {task["id"]: task for task in tasks}
 
     for agent in agents:
@@ -971,13 +1018,16 @@ def build(hub: Path | None = None, now: datetime | None = None) -> dict:
             for doc in pick_docs({"_text": text}, knowledge_docs, explicit_knowledge, KNOWLEDGE_LIMIT)
         ]
         zone = TASK_ZONES.get(agent["id"])
-        in_zone = [task for task in tasks if zone(task)] if zone else []
+        direct_ids={agent["id"],*agent.get("legacy_roles",[])}
+        in_zone = [task for task in tasks if (zone and zone(task)) or
+                   (agent["id"]=="technician" and task.get("assignee") in direct_ids
+                    and task["status"] in OPEN_STATUSES)]
         # «Последние» — задачи, где агент реально был задействован: его зона
         # или явный исполнитель. Список шире открытых, чтобы в детали была
         # видна не только текущая очередь, но и недавняя работа.
         involved = [
             task for task in tasks
-            if (zone and zone(task)) or task.get("assignee") == agent["id"]
+            if (zone and zone(task)) or task.get("assignee") in direct_ids
         ]
         agent["tasks"] = {
             "open": in_zone[:TASKS_LIMIT],
@@ -1032,6 +1082,11 @@ def build(hub: Path | None = None, now: datetime | None = None) -> dict:
                      if all(child.get("disabled_since") for child in groups[job["id"]]) else
                      "Резервная сверка использует тот же журнал; статус её доставки не выдаётся за отдельный результат.")
             item["detail"] = " | ".join(filter(None, [item.get("detail"), extra]))
+        # Machine-local legacy schedules keep their raw attribution and stable ID;
+        # the published roster attaches them to the single canonical role.
+        if merged and item["agent"] in ("backup", "model-watch"):
+            item["source_role"] = item["agent"]
+            item["agent"] = "technician"
         agent = next((entry for entry in agents if entry["id"] == item["agent"]), None)
         item["agent_name"] = agent["name"] if agent else item["agent"]
         autotasks.append(item)
@@ -1060,6 +1115,7 @@ def build(hub: Path | None = None, now: datetime | None = None) -> dict:
         },
         "agents": agents,
         "capabilities": catalog,
+        "dlp": dlp_projection(hub),
         "autotasks": autotasks,
     }
 

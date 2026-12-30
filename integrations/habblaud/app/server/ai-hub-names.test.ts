@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, utimesSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { pinAiHubRooms, readHubTaskBoard, roleHistoryPath, roleStates, RoleHistory, syncHubRoles } from './ai-hub';
+import { pinAiHubRooms, readHubTaskBoard, roleHistoryPath, roleStates, RoleHistory, syncHubRoles, readHubTasks, readPlanStates, HubCardReadCache, observeAiHub, type TimedHubTask, type ParsedPlan } from './ai-hub';
 import { NameStore } from './model/names';
 import { Office } from './model/office';
 import { tempDir } from './test/fixtures';
@@ -25,11 +25,11 @@ test('active role label follows the registry without resetting the character', (
     expect(initial.name).toBe('Старое имя');
     const roomId = initial.roomId;
     const startedAt = initial.startedAt;
-    role.name = 'Креатор';
+    role.name = 'Дизайнер';
     role.role = 'Видео и дизайн';
     writeFileSync(path, JSON.stringify([role]));
     syncHubRoles(office, root, rooms, new Map());
-    expect(office.get(id)).toMatchObject({ name:'Креатор', role:'Видео и дизайн', roomId, startedAt });
+    expect(office.get(id)).toMatchObject({ name:'Дизайнер', role:'Видео и дизайн', roomId, startedAt });
     expect(office.get(id)).toBe(initial);
   } finally {
     tmp.cleanup();
@@ -88,13 +88,48 @@ test('role history is preserved but never becomes current after restart', () => 
     history.add('analyst', { ...current, at: 456, role: 'analyst' });
     const id = 'ai-hub-role-analyst';
     syncHubRoles(office, root, rooms, new Map([['analyst', current]]), history);
-    expect(office.get(id)?.activity?.text).toBe('T-0240 planning');
+    // A card/history is context, not a role execution observation.
+    expect(office.get(id)?.activity).toBeUndefined();
+    expect(office.get(id)?.status).toBe('offline');
     expect(office.get(id)?.recent.map(x => x.text)).toContain('T-0099 planning');
     syncHubRoles(office, root, rooms, new Map(), history);
-    expect(office.get(id)?.status).toBe('idle');
+    expect(office.get(id)?.status).toBe('offline');
     expect(office.get(id)?.activity).toBeUndefined();
-    expect(history.list('analyst')).toHaveLength(2);
+    expect(history.list('analyst').map(x=>x.title)).toContain('T-0099 planning');
+    expect(history.list('analyst').map(x=>x.title)).toContain('T-0240 planning');
   } finally {
     tmp.cleanup();
   }
+});
+
+// Cache must never infer live work from stale data. All fixtures are local and invented.
+test('terminal cache reduces reads and invalidates revisions, failure and TTL',async()=>{
+  const tmp=tempDir();try{
+    const root=tmp.dir,tasks=join(root,'tasks'),plans=join(root,'plans');mkdirSync(tasks);mkdirSync(plans);
+    let clock=Date.now();const old=new Date(clock-3600000);
+    const write=(id:string,status:string)=>{const path=join(tasks,id+'.md');writeFileSync(path,`---\nid: ${id}\nlevel: L1\nstatus: ${status}\n---\nfixture`);utimesSync(path,old,old)};
+    write('T-0001','COMPLETED');write('T-0002','RUNNING');write('T-0003','FAILED');
+    const plan=join(plans,'P-0001.md');writeFileSync(plan,'---\nid: P-0001\nstatus: DONE\ntasks: T-0001\n---\n');
+    const tc=new HubCardReadCache<TimedHubTask>(()=>clock),pc=new HubCardReadCache<ParsedPlan>(()=>clock);
+    let baseline=await readHubTasks(tasks);let current=await readHubTasks(tasks,tc);expect(current).toEqual(baseline);
+    await readPlanStates(root,current,pc);await readHubTasks(tasks,tc);await readPlanStates(root,current,pc);
+    expect(tc.metrics.cacheHits).toBe(1);expect(pc.metrics.cacheHits).toBe(1);expect(tc.metrics.openReads).toBe(5);
+    write('T-0001','RUNNING');current=await readHubTasks(tasks,tc);expect(current.get('T-0001')?.stage).toBe('RUNNING');
+    writeFileSync(plan,'---\nid: P-0001\nstatus: ACTIVE\ntasks: T-0001\n---\n');expect((await readPlanStates(root,current,pc))[0]?.status).toBe('В работе');
+    write('T-0001','COMPLETED');await readHubTasks(tasks,tc);const previous=tc.metrics.openReads;clock+=91000;await readHubTasks(tasks,tc);expect(tc.metrics.openReads-previous).toBe(3);
+    writeFileSync(join(tasks,'T-0001.md'),'broken');expect((await readHubTasks(tasks,tc)).get('T-0001')).toBeUndefined();
+  }finally{tmp.cleanup()}
+});
+
+test('actual Office observer reopens archived cards and shows offline then recovery',async()=>{
+  const tmp=tempDir();let stop:(()=>void)|undefined;try{
+    const root=tmp.dir,tasks=join(root,'tasks'),plans=join(root,'plans');mkdirSync(tasks);mkdirSync(plans);mkdirSync(join(root,'agents'));writeFileSync(join(root,'agents','office.json'),'[]');
+    const card=join(tasks,'T-0001.md');const write=(status:string)=>writeFileSync(card,`---\nid: T-0001\nlevel: L1\nstatus: ${status}\n---\nfixture`);
+    write('COMPLETED');const old=new Date(Date.now()-3600000);utimesSync(card,old,old);
+    const office=new Office({names:new NameStore(null),version:'t',startedAt:1,accounts:()=>[],sources:()=>[],accountName:()=>undefined,terminal:false});
+    const id='ai-hub-task-T-0001';const wait=async(check:()=>boolean)=>{const until=Date.now()+2500;while(Date.now()<until){if(check())return;await new Promise(r=>setTimeout(r,15))}throw Error('Office observer did not update')};
+    stop=observeAiHub(office,root,undefined,25);await new Promise(r=>setTimeout(r,150));expect(office.get(id)).toBeUndefined();
+    write('RUNNING');await wait(()=>office.get(id)?.status==='working');renameSync(tasks,tasks+'-offline');await wait(()=>office.get(id)?.status==='offline');
+    renameSync(tasks+'-offline',tasks);await wait(()=>office.get(id)?.status==='working');
+  }finally{stop?.();await new Promise(r=>setTimeout(r,100));tmp.cleanup()}
 });

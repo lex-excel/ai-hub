@@ -238,7 +238,7 @@ def load_codex_used(balances_path: Path, now: datetime | None = None) -> int | N
 
     Раньше читалось только окно `primary` (5 ч), поэтому недельное переполнение
     не останавливало запуск. Теперь порог `codex_pause_percent` проверяется по
-    любому окну (решение владельца 06.12.2026, T-0112).
+    любому окну (решение владельца 06.12.2026, T-9000).
     """
     status = codex_status(balances_path, now)
     if not status["available"]:
@@ -342,7 +342,7 @@ def decide(
     """Возвращает решение по маршруту: allow, причина, исполнитель и приёмка.
 
     `weight` — вес задачи для окна подписки (light | heavy). Явное значение из
-    карточки важнее веса типа; неизвестный вес — heavy (P-0026).
+    карточки важнее веса типа; неизвестный вес — heavy (P-9000).
     `today` — дата проверки окончания подписки (по умолчанию сегодняшняя);
     подписка действует по `codex_paid_until` включительно.
     """
@@ -420,7 +420,7 @@ def decide(
 
     if executor == "codex":
         # Подписка конечна: после оплаченного дня маршрут по подписке запрещён,
-        # а не «упадёт на запуске». Решение владельца 2026-12-09 (T-0177):
+        # а не «упадёт на запуске». Решение владельца 2026-12-09 (T-9000):
         # продление отменено, действует до `codex_paid_until` включительно.
         state = (codex_subscription(cfg, today) if launch
                  else subscription_state(cfg.get("codex_paid_until"), today))
@@ -442,6 +442,8 @@ def decide(
         quota = codex_quota or {}
         window_values = [(quota.get(kind) or {}).get("used_percent") for kind in ("five_hour", "week")]
         if launch and (quota.get("stale", True)
+                       or quota.get("available") is False
+                       or any((quota.get(kind) or {}).get("reset_expired") is True for kind in ("five_hour", "week"))
                        or any(type(value) not in (int, float) or not math.isfinite(value)
                               or not 0 <= value <= 100 for value in window_values)):
             decision["reason"] = "для запуска нужны свежие данные обоих окон Codex"

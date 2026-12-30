@@ -1,8 +1,3 @@
-# ОБРАЗЕЦ недельного лимита (личный слой). Рабочий файл — config/budget.yaml.
-# Если файла нет, tools/budget.py берёт значение по умолчанию (1000 ₽).
-#
-# Недельный потолок платных API-вызовов в рублях. Ноль означал бы полный запрет
-# платных вызовов, поэтому значение должно быть больше нуля. Это ориентир, а не
-# баланс провайдера: Codex идёт по уже оплаченной подписке и в лимит не входит.
-currency: RUB
-weekly_cap: 1000
+# Paid routes fail closed with missing, invalid, or duplicate cap.
+# Zero disables paid routes; owner must explicitly configure a positive local cap.
+weekly_cap: 0

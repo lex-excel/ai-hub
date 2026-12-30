@@ -9,7 +9,7 @@ const TASK=/^T-[0-9]{4,8}$/, PLAN=/^P-[0-9]{4,8}$/;
 const ROLE=/^[a-z][a-z-]{0,39}$/;
 const CLIENT=new Set([null,'dot','codex','deepseek','claude','opencode','local','other']);
 const KEYS='client,evidence,execution,heartbeat,phase,plan_id,role,source,started,task_id';
-export type Execution={source:'coordinator-execution-v1';role:string;phase:'start'|'heartbeat'|'done'|'error';task_id:string;plan_id:string|null;client:string|null;started:number;heartbeat:number;evidence:'observed-running'|'callback';execution_id:string;freshness:'fresh'|'stale'|'terminal'};
+export type Execution={source:'coordinator-execution-v1';role:string;source_role?:string;phase:'start'|'heartbeat'|'done'|'error';task_id:string;plan_id:string|null;client:string|null;started:number;heartbeat:number;evidence:'observed-running'|'callback';execution_id:string;freshness:'fresh'|'stale'|'terminal'};
 export type Coverage='ok'|'partial'|'unavailable';
 
 class NotInitialized extends Error {}
@@ -48,21 +48,30 @@ export function parseExecution(raw:string,handle:string,allowed:ReadonlySet<stri
   const {execution:_,...projected}=e;
   return {...projected,execution_id:createHash('sha256').update('role-execution:'+handle,'ascii').digest('hex'),freshness:terminal?'terminal':now-e.heartbeat<TTL?'fresh':'stale'};
 }
-export function executionSnapshot(root:string,allowed:ReadonlySet<string>,now=Date.now()){
+export function executionSnapshot(root:string,allowed:ReadonlySet<string>,now=Date.now(),retired:ReadonlyMap<string,string>=new Map()){
+  const sources=new Set([...allowed,...retired.keys()]);
   const rows=new Map<string,Execution[]>();for(const role of allowed)rows.set(role,[]);
   let names:string[],malformed=false;try{const all=scan(root,['storage','role-signals'],MAX_SCAN,true);names=all.filter(n=>FILE.test(n));if(names.length>MAX_FILES)throw Error('file cap');malformed=all.some(n=>n.toLowerCase().startsWith('execution-')&&!FILE.test(n)&&n!=='execution-index.lock'&&!/^execution-[a-f0-9]{32}\.lock$/.test(n));}
   catch(e){return {rows,coverage:(e instanceof NotInitialized?'ok':'unavailable') as Coverage};}
-  let coverage:Coverage=malformed?'partial':'ok';const checked=new Map<string,boolean>();
+  let coverage:Coverage=malformed?'partial':'ok';const checked=new Map<string,boolean>();const latest=new Map<string,Execution>();
   for(const name of names){try{
-    const handle=FILE.exec(name)![1]!,record=parseExecution(bounded(root,['storage','role-signals',name],1024),handle,allowed,now);
+    const handle=FILE.exec(name)![1]!,rawRecord=parseExecution(bounded(root,['storage','role-signals',name],1024),handle,sources,now);
+    const canonical=retired.get(rawRecord.role)??rawRecord.role;
+    if(!allowed.has(canonical))throw Error('invalid projected role');
+    const record:Execution=retired.size&&canonical==='technician'?{...rawRecord,role:canonical,source_role:rawRecord.role}:rawRecord;
+    const k=scopeKey(record),old=latest.get(k);if(!old||attemptCompare(record,old)>0)latest.set(k,record);else if(attemptCompare(record,old)===0&&record.execution_id!==old.execution_id)coverage='partial';
     if(record.freshness==='terminal'&&now-record.heartbeat>=TERMINAL_VIEW)continue;
     const key=record.task_id+'|'+(record.plan_id??'');if(!checked.has(key)){try{links(root,record.task_id,record.plan_id);checked.set(key,true);}catch{checked.set(key,false);}}
     if(!checked.get(key))throw Error('invalid link');rows.get(record.role)!.push(record);
   }catch{coverage='partial';}}
-  for(const row of rows.values())row.sort((a,b)=>b.heartbeat-a.heartbeat||b.execution_id.localeCompare(a.execution_id));
+  for(const [role,row] of rows)rows.set(role,row.filter(r=>r.freshness==='terminal'||latest.get(scopeKey(r))===r).sort((a,b)=>b.heartbeat-a.heartbeat||b.execution_id.localeCompare(a.execution_id)));
   return {rows,coverage};
 }
+const scopeKey=(r:Execution)=>JSON.stringify([r.source_role??r.role,r.task_id,r.plan_id,r.client]);
+const attemptCompare=(a:Execution,b:Execution)=>a.started-b.started||a.heartbeat-b.heartbeat||Number(a.freshness==='terminal')-Number(b.freshness==='terminal');
 export function summarizeExecution(rows:Execution[],coverage:Coverage,scheduled:string,ref:string){
+  const latest=new Map<string,Execution>();for(const r of rows){const k=scopeKey(r),old=latest.get(k);if(!old||attemptCompare(r,old)>0)latest.set(k,r);else if(attemptCompare(r,old)===0&&r.execution_id!==old.execution_id)coverage='partial';}
+  rows=rows.filter(r=>r.freshness==='terminal'||latest.get(scopeKey(r))===r);
   const active=coverage==='ok'?rows.filter(r=>r.freshness==='fresh'):[];
   const stale=coverage==='ok'?rows.filter(r=>r.freshness==='stale'):[];
   const terminal=coverage==='ok'?rows.filter(r=>r.freshness==='terminal'):[];

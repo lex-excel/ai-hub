@@ -26,6 +26,10 @@ def link_target(base: Path, link: str):
 
 
 def link_ok(root: Path, rel: str, link: str, workspace: Path | None = None) -> bool:
+    # The release builder stages this exact source under docs/images/.
+    if rel == "release/README.md" and link == "docs/images/coordination-demo.png":
+        preview = (root / "release/images/coordination-demo.png").resolve()
+        return preview.is_relative_to(root) and preview.is_file()
     file = root / (Path(rel).name if rel in RELEASE_OVERLAYS else rel)
     base = root if link.startswith("/") else file.parent
     target, exists = link_target(base, link.lstrip("/"))

@@ -38,12 +38,12 @@ class DelegateFixture(unittest.TestCase):
             (delegate.budget_tool, "STATE", self.root / "budget.json"),
         ):
             self.enterContext(patch.object(obj, name, value))
-        paid_until = "2099-01-01"  # synthetic fixture; never use the owner subscription
+        paid_until = "2099-12-31"  # synthetic fixture only
         self.enterContext(patch.object(delegate.route_tool, "SUBSCRIPTIONS", self.root / "subscriptions.yaml"))
         delegate.route_tool.SUBSCRIPTIONS.write_text(
             f"- provider: openai\n  paid_until: {paid_until}\n", encoding="utf-8")
         self.enterContext(patch.object(delegate.economy, "snapshot", side_effect=lambda **kw: {
-            "control": {"budget": {"spent_rub": 0, "spend_fresh": True,
+            "control": {"budget": {"spent_rub": 0, "spend_fresh": True, "unknown_prices": False,
                                    "week_start": delegate.budget_tool.week_bounds(kw.get("now"))[0].date().isoformat()}}
         }))
         self.enterContext(patch.object(delegate.budget_tool, "load_cap", return_value=100))
@@ -230,6 +230,20 @@ class PaidRunTests(DelegateFixture):
                 spawn.assert_not_called()
         self.assertFalse(delegate.budget_tool.STATE.exists())
 
+    def test_stale_unknown_or_wrong_period_spend_blocks_launch(self):
+        valid = {"spent_rub": 0, "spend_fresh": True, "unknown_prices": False,
+                 "week_start": delegate.budget_tool.week_bounds()[0].date().isoformat()}
+        cases = [valid | {"spend_fresh": False}, valid | {"unknown_prices": True},
+                 valid | {"week_start": "2000-01-03"},
+                 {k: v for k, v in valid.items() if k != "unknown_prices"}]
+        for index, observed in enumerate(cases):
+            with self.subTest(case=index), patch.object(delegate.economy, "snapshot", return_value={"control": {"budget": observed}}), \
+                    patch.object(delegate.subprocess, "Popen") as spawn:
+                with self.assertRaises(delegate.DelegateError):
+                    delegate.execute(self.plan, execute=True)
+                spawn.assert_not_called()
+        self.assertFalse(delegate.budget_tool.STATE.exists())
+
     def test_changed_cap_blocks_launch_at_preflight(self):
         with patch.object(delegate.budget_tool, "load_cap", return_value=49), \
                 patch.object(delegate.subprocess, "Popen") as spawn:
@@ -357,7 +371,7 @@ class ExecuteTests(DelegateFixture):
         self.assertEqual(result["exit"], 0)
         self.assertTrue(result["ok"])
         self.assertTrue(Path(result["run_dir"], "stdout.log").is_file())
-        self.assertIn("ok", Path(result["stdout"]).read_text(encoding="utf-8"))
+        self.assertIn("Raw worker output not retained", Path(result["stdout"]).read_text(encoding="utf-8"))
         self.assertEqual(result["summary"]["final"], "ok")
         self.assertIn("duration_sec", result)
 
@@ -415,7 +429,7 @@ class ExecuteTests(DelegateFixture):
         body = "## Цель\nСогласованный объём"
         task = {"title": "Проверка", "status": "QUEUED", "level": "L1"}
         scope = delegate.hub.scope_digest(task, body)
-        plan = {"task": "T-0001", "scope": scope}
+        plan = {"task": "T-0001", "scope": scope, "level": "L1", "prompt": "approved fixture"}
         with patch.object(delegate.hub, "get_task_path"), patch.object(
             delegate.hub, "read_task", return_value=(task, body)
         ), patch.object(delegate, "_execute") as launch:
@@ -434,7 +448,7 @@ class ExecuteTests(DelegateFixture):
         body = "## Цель\nПроверить без правок.\n## Критерии готовности\n- Доклад.\n"
         scope = delegate.hub.scope_digest(meta, body)
         meta["approved_scope"] = scope
-        plan = {"task": "T-0001", "scope": scope, "type": "code-change"}
+        plan = {"task": "T-0001", "scope": scope, "type": "code-change", "level": "L1", "prompt": "approved fixture"}
         self.assertTrue(scope_conflict(body, "code-change"))
         self.assertFalse(scope_conflict(body, "code-review"))
         self.assertFalse(scope_conflict("## Цель\nИсправить панель.\n## Требования\nНе менять config.json.\n", "code-change"))

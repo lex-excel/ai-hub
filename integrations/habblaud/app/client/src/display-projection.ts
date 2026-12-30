@@ -4,8 +4,7 @@ import { isOfficeSnapshot } from './net/store';
 const ROLE_NAMES: Readonly<Record<string,string>> = Object.freeze({
   'ai-hub-role-conductor':'Координатор', 'ai-hub-role-analyst':'Аналитик',
   'ai-hub-role-developer':'Разработчик', 'ai-hub-role-creative-producer':'Дизайнер',
-  'ai-hub-role-technician':'Техник', 'ai-hub-role-auditor':'Аудитор',
-  'ai-hub-role-model-watch':'ИИ-модели', 'ai-hub-role-backup':'Бэкапы',
+  'ai-hub-role-technician':'Сисадмин', 'ai-hub-role-auditor':'Аудитор',
 });
 const STATUSES = new Set<AgentStatus>(['working','waiting','idle','shell','done','offline']);
 const WORKFLOWS = new Set<HubTaskWorkflow>(['running','owner','waiting','deferred','terminal','unknown']);
@@ -29,8 +28,9 @@ export function displayProjection() {
     const safeAgents:AgentInfo[]=[];const used=new Set<string>();const pairs=new Map<string,string>();
     for(const a of raw.agents){
       if(a.id.startsWith('demo:')||used.has(a.id)||!roomIds.has(a.roomId))continue;
+      if((a.id==='backup'&&a.hubProfile===true)||(['ai-hub-role-model-watch','ai-hub-role-backup'].includes(a.id)&&a.account==='ai-hub'&&a.permanent===true))continue;
       used.add(a.id);
-      const known=Object.hasOwn(ROLE_NAMES,a.id)&&a.hubProfile===true;
+      const known=Object.hasOwn(ROLE_NAMES,a.id)&&(a.hubProfile===true||a.account==='ai-hub'&&a.permanent===true);
       const task=/^ai-hub-task-T-\d{4,}$/.test(a.id)&&WORKFLOWS.has(a.hubWorkflow as HubTaskWorkflow);
       let item=agents.get(a.id);
       if(!item){const n=task?++taskSeq:++agentSeq;item=known?{id:a.id,name:ROLE_NAMES[a.id]!}:task?{id:'ai-hub-task-T-'+String(n).padStart(4,'0'),name:'Задача '+n}:{id:'display-agent-'+n,name:'Агент '+n};agents.set(a.id,item);}

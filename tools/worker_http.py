@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Исполнитель OpenAI-совместимых провайдеров для delegate.py (T-0151).
+"""Исполнитель OpenAI-совместимых провайдеров для delegate.py (T-9000).
 
 Читает готовый промпт задания из stdin, отправляет его выбранной модели и
 печатает одну JSON-строку с ответом. Ключ берётся из .env хаба самим воркером:
@@ -9,10 +9,10 @@
 Провайдеры:
     polza  — https://polza.ai/api/v1/chat/completions, ключ POLZA_API_KEY;
     zai    — https://api.z.ai/api/coding/paas/v4/chat/completions (OpenAI-совместимый
-             coding-эндпоинт плана GLM), ключ ZAI_PLAN_API_KEY (T-0165);
+             coding-эндпоинт плана GLM), ключ ZAI_PLAN_API_KEY (T-9000);
 
 Использование:
-    py -3 -B tools/worker_http.py --provider polza --model openai/gpt-5.6-sol < prompt.md
+    py -3 -B tools/worker_http.py --level L1 --provider polza --model openai/gpt-5.6-sol < prompt.md
 
 Код возврата: 0 — ответ получен, 2 — ошибка (причина в JSON и stderr).
 """
@@ -120,12 +120,37 @@ def call_polza(model: str, prompt: str, env: dict[str, str], *, timeout: int,
         if reasoning:
             raise WorkerError("весь лимит ушёл в reasoning; увеличьте --max-tokens")
         raise WorkerError("провайдер вернул пустой ответ")
+    from gate import safe_reported_model
+    confirmed = safe_reported_model(data.get("model"))
     return {
         "provider": provider,
-        "model": data.get("model") or model,
+        "model": confirmed or safe_reported_model(model),
+        "confirmed_model": confirmed,
         "text": text,
         "usage": data.get("usage") or {},
     }
+
+
+def provider_preflight(level: str, provider: str) -> None:
+    """L1 requires the configured approval AND active provider, before credentials."""
+    if level != "L1":
+        return  # preserve the existing separately classified L0 path
+    import catalog
+    import gate
+    import route
+    try:
+        approved = route.load_config().get("approved_providers")
+        providers = catalog._parse(catalog.PROVIDERS).get("providers")
+        spec = providers.get(provider) if isinstance(providers, dict) else None
+        if (not isinstance(approved, list) or provider not in approved
+                or not isinstance(spec, dict) or spec.get("status") != "active"):
+            raise WorkerError("L1 provider is not approved and active")
+        allowed, _ = gate.decide(level, gate.CLOUD, approved_provider=True)
+        if not allowed:
+            raise WorkerError("L1 cloud policy denied")
+    except (route.RoutesError, catalog.CatalogError, gate.RoutingError,
+            OSError, UnicodeError, TypeError, ValueError) as error:
+        raise WorkerError("L1 provider policy unavailable") from error
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -138,20 +163,28 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OpenAI-совместимый исполнитель")
     parser.add_argument("--provider", required=True, choices=tuple(PROVIDERS))
     parser.add_argument("--model", required=True)
+    parser.add_argument("--level", required=True, choices=("L0", "L1"))
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
     args = parser.parse_args(argv)
 
     try:
-        prompt = sys.stdin.read()
+        import gate
+        prompt = sys.stdin.read(gate.DIRECT_CONTEXT_BYTES + 1)
         if not prompt.strip():
             raise WorkerError("пустой промпт в stdin")
+        allowed, reason = gate.direct_context(args.level, prompt)
+        if not allowed:
+            raise WorkerError(reason)
+        provider_preflight(args.level, args.provider)
         env = read_env()
         result = call_polza(args.model, prompt, env, timeout=args.timeout,
                             max_tokens=args.max_tokens, provider=args.provider)
     except WorkerError as error:
-        print(json.dumps({"error": str(error)}, ensure_ascii=False))
-        print(f"worker_http: {error}", file=sys.stderr)
+        import gate
+        safe_error = gate.redact_output(error)
+        print(json.dumps({"error": safe_error}, ensure_ascii=False))
+        print(f"worker_http: {safe_error}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
     return 0

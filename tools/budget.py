@@ -13,7 +13,7 @@
 Использование:
     py -3 -B tools/budget.py status
     py -3 -B tools/budget.py check --amount 40
-    py -3 -B tools/budget.py reserve --amount 40 --task T-0095 --note "проверка"
+    py -3 -B tools/budget.py reserve --amount 40 --task T-9000 --note "проверка"
     py -3 -B tools/budget.py settle --id <id> --actual 37.5
 """
 
@@ -23,6 +23,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import time
@@ -35,7 +36,6 @@ from pathlib import Path
 HUB = Path(__file__).resolve().parent.parent
 STATE = HUB / "storage" / "budget.json"
 CONFIG = HUB / "config" / "budget.yaml"
-DEFAULT_CAP = 1000.0
 
 # Московское время без перехода на летнее (с 2014 года постоянно UTC+3).
 # Отдельная константа, а не системная зона: счёт недели не должен зависеть
@@ -48,17 +48,25 @@ class BudgetError(RuntimeError):
 
 
 def load_cap(path: Path = CONFIG) -> float:
-    """Читает weekly_cap из config/budget.yaml (минимальный разбор)."""
-    if not path.is_file():
-        return DEFAULT_CAP
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    """Read an explicit finite nonnegative cap; missing/ambiguous is not authority."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise BudgetError("weekly_cap configuration unavailable") from error
+    values = []
+    for raw in lines:
         line = raw.split("#", 1)[0].strip()
         if line.startswith("weekly_cap:"):
-            try:
-                return float(line.split(":", 1)[1].strip())
-            except ValueError:
-                raise BudgetError(f"weekly_cap не число: {line!r}")
-    return DEFAULT_CAP
+            values.append(line.split(":", 1)[1].strip())
+    if len(values) != 1:
+        raise BudgetError("weekly_cap must be explicitly set exactly once")
+    try:
+        value = float(values[0])
+    except ValueError as error:
+        raise BudgetError("weekly_cap must be a finite nonnegative number") from error
+    if not math.isfinite(value) or value < 0:
+        raise BudgetError("weekly_cap must be a finite nonnegative number")
+    return value
 
 
 def to_msk(moment: datetime | None = None) -> datetime:
@@ -82,22 +90,115 @@ def week_bounds(moment: datetime | None = None) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=7)
 
 
+def _number(value) -> Decimal:
+    """Reject booleans, coercions, nonfinite and negative values."""
+    if type(value) not in (int, float):
+        raise BudgetError("Invalid budget ledger amount")
+    amount = Decimal(str(value))
+    if not amount.is_finite() or amount < 0 or not math.isfinite(float(amount)):
+        raise BudgetError("Invalid budget ledger amount")
+    return amount
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise BudgetError("Duplicate budget JSON key")
+        result[key] = value
+    return result
+
+
+def _validate_rows(entries, archive=()):
+    if not isinstance(entries, list) or not isinstance(archive, (list, tuple)):
+        raise BudgetError("Invalid budget ledger row collection")
+    ids = set()
+    exposure = Decimal(0)
+    for row in [*entries, *archive]:
+        if not isinstance(row, dict):
+            raise BudgetError("Invalid budget ledger row")
+        ident, task = row.get("id"), row.get("task")
+        status = row.get("status")
+        if (not isinstance(ident, str) or not ident.strip() or ident in ids
+                or not isinstance(task, str) or not task.strip()
+                or status not in ("spent", "reserved")
+                or type(row.get("included_in_spend", False)) is not bool):
+            raise BudgetError("Invalid or duplicate budget ledger row")
+        ids.add(ident)
+        amount = _number(row.get("amount"))
+        if status == "spent":
+            actual = _number(row.get("actual"))
+            if row.get("included_in_spend") is True and actual != 0:
+                raise BudgetError("Unverified budget settlement overlap; reconciliation required")
+            exposure += actual
+        elif row.get("actual") is not None or row.get("included_in_spend") is True:
+            raise BudgetError("Ambiguous open budget reservation")
+        else:
+            exposure += amount
+    if not exposure.is_finite() or not math.isfinite(float(exposure)):
+        raise BudgetError("Invalid budget ledger sum")
+
+
+def _validate_state(state):
+    if not isinstance(state, dict) or not isinstance(state.get("archive", []), list):
+        raise BudgetError("Invalid budget ledger")
+    _validate_rows(state.get("entries"), state.get("archive", []))
+
+
+def _archive_liability(row: dict, moment=None) -> Decimal:
+    """Count a positive settlement in the week when it was recorded.
+
+    An archived reservation can settle after the week changes. Its charge
+    timing is not established by the ledger; keep the amount in the new
+    week's separate exposure until the next rollover. Unknown timing cannot
+    silently release capacity or disappear during archive pruning.
+    """
+    if row["status"] != "spent" or _number(row["actual"]) == 0:
+        return Decimal(0)
+    raw = row.get("settled_at")
+    try:
+        if not isinstance(raw, str):
+            raise ValueError("missing timestamp")
+        settled = datetime.fromisoformat(raw)
+        if settled.tzinfo is None or settled.utcoffset() is None:
+            raise ValueError("missing timezone")
+    except (TypeError, ValueError, OverflowError) as error:
+        raise BudgetError("Unknown archived settlement timing; reconciliation required") from error
+    now = to_msk(moment)
+    if settled > now:
+        raise BudgetError("Future archived settlement timing; reconciliation required")
+    return _number(row["actual"]) if week_key(settled) == week_key(now) else Decimal(0)
+
+
 def load_state(path: Path = STATE, moment: datetime | None = None) -> dict:
     week = week_key(moment)
-    if not path.is_file():
-        return {"week": week, "entries": []}
     try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        state = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+    except FileNotFoundError:
+        return {"week": week, "entries": []}
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise BudgetError(f"журнал бюджета не читается: {type(error).__name__}") from error
-    if not isinstance(state, dict) or not isinstance(state.get("entries"), list):
-        raise BudgetError("журнал бюджета испорчен")
-    if state.get("week") != week:
-        # Новая неделя: прошлые записи уходят в архив и не учитываются.
-        history = (state.get("archive") or []) + state["entries"]
-        closed = [entry for entry in history if entry.get("status") != "reserved"]
-        unresolved = [entry for entry in history if entry.get("status") == "reserved"]
-        state["archive"] = closed[-500:] + unresolved
+    _validate_state(state)
+    stored_week = state.get("week")
+    if not isinstance(stored_week, str) or not re.fullmatch(r"[0-9]{4}-W[0-9]{2}", stored_week):
+        raise BudgetError("Invalid budget ledger week")
+    try:
+        stored_monday = datetime.fromisocalendar(int(stored_week[:4]), int(stored_week[-2:]), 1)
+        current_monday = datetime.fromisocalendar(int(week[:4]), int(week[-2:]), 1)
+    except ValueError as error:
+        raise BudgetError("Invalid budget ledger week") from error
+    if stored_monday > current_monday:
+        raise BudgetError("Future budget ledger week")
+    if stored_week != week:
+        # Validate the entire history BEFORE rollover/pruning.
+        history = state.get("archive", []) + state["entries"]
+        closed = [entry for entry in history if entry["status"] != "reserved"]
+        unresolved = [entry for entry in history if entry["status"] == "reserved"]
+        # Check prior entries and archive before truncation. Never prune a
+        # positive current-week settlement while its timing remains relevant.
+        protected = {entry["id"] for entry in closed if _archive_liability(entry, moment) > 0}
+        recent = {entry["id"] for entry in closed[-500:]}
+        state["archive"] = [entry for entry in closed if entry["id"] in recent | protected] + unresolved
         state["entries"] = []
         state["week"] = week
     return state
@@ -165,35 +266,41 @@ def totals(state: dict) -> dict:
 
 
 def _amounts(state: dict) -> tuple[Decimal, Decimal]:
+    _validate_state(state)
     spent = reserved = Decimal(0)
     for entry in state["entries"]:
-        status = entry.get("status")
-        amount = entry.get("amount") or 0
-        if status == "spent":
-            actual = entry.get("actual")
-            if isinstance(actual, (int, float)) and not isinstance(actual, bool):
-                amount = actual
-            spent += Decimal(str(amount))
-        elif status == "reserved":
-            reserved += Decimal(str(amount))
+        if entry["status"] == "spent":
+            spent += _number(entry["actual"])
+        else:
+            reserved += _number(entry["amount"])
+    if not all(value.is_finite() and math.isfinite(float(value)) for value in (spent, reserved, spent + reserved)):
+        raise BudgetError("Invalid budget ledger sum")
     return spent, reserved
 
 
 def aggregate_amounts(state: dict, observed: dict, moment=None) -> dict:
-    """Единственная формула допуска и доступного остатка для панели."""
+    """Conservative aggregate: no exclusion without exact observed receipt."""
+    _validate_state(state)
+    if not isinstance(observed, dict):
+        raise BudgetError("Invalid observed budget report")
     amount = observed.get("spent_rub")
     start, _ = week_bounds(moment)
-    if (not observed.get("spend_fresh") or observed.get("unknown_prices")
-            or observed.get("week_start") != start.date().isoformat()
-            or type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0):
-        raise BudgetError("нужен свежий полный снимок расходов за текущую неделю МСК")
-    separate, _ = _amounts({"entries": [entry for entry in state["entries"]
-                                       if entry.get("included_in_spend") is not True]})
-    _, pending = _amounts(state)
-    _, carry = _amounts({"entries": state.get("archive") or []})
-    values = {"observed": Decimal(str(amount)), "separate": separate, "reserved": pending + carry}
-    if any(not value.is_finite() or value < 0 for value in values.values()):
-        raise BudgetError("журнал бюджета содержит некорректные суммы")
+    if (observed.get("spend_fresh") is not True or observed.get("unknown_prices") is not False
+            or observed.get("week_start") != start.date().isoformat()):
+        raise BudgetError("Fresh exact-period observed spend required")
+    observed_amount = _number(amount)
+    # economy/spend expose only aggregate daily costs, not an authoritative
+    # reservation receipt. _validate_state rejects nonzero claimed overlap
+    # before any archive pruning. No ledger payment is subtracted on a flag.
+    separate, pending = _amounts(state)
+    archive = state.get("archive", [])
+    _, carry = _amounts({"entries": archive})
+    late_settlements = sum((_archive_liability(row, moment) for row in archive), Decimal(0))
+    values = {"observed": observed_amount, "separate": separate + late_settlements,
+              "reserved": pending + carry}
+    if any(not value.is_finite() or value < 0 or not math.isfinite(float(value))
+           for value in (*values.values(), sum(values.values()))):
+        raise BudgetError("Invalid budget ledger sum")
     return values
 
 
@@ -203,8 +310,8 @@ def check(amount: float, *, path: Path = STATE, cap: float | None = None,
     limit = cap
     try:
         limit = cap if cap is not None else load_cap()
-        if not math.isfinite(amount) or amount < 0 or not math.isfinite(limit) or limit < 0:
-            raise BudgetError("сумма и лимит должны быть конечными неотрицательными числами")
+        _number(amount)
+        _number(limit)
         now = to_msk(moment)
         state = load_state(path, now)
         spent, reserved = _amounts(state)
@@ -216,7 +323,9 @@ def check(amount: float, *, path: Path = STATE, cap: float | None = None,
                     report = economy.snapshot(now=now)
                 except (economy.EconomyError, OSError) as error:
                     raise BudgetError("снимок расходов недоступен") from error
-            sources = aggregate_amounts(state, (report.get("control") or {}).get("budget") or {}, now)
+            if not isinstance(report, dict) or not isinstance(report.get("control"), dict):
+                raise BudgetError("Invalid observed budget report")
+            sources = aggregate_amounts(state, report["control"].get("budget"), now)
             spent = sources["observed"] + sources["separate"]
             reserved = sources["reserved"]
         used = float(spent + reserved)
@@ -238,6 +347,8 @@ def check(amount: float, *, path: Path = STATE, cap: float | None = None,
 def reserve(amount: float, task: str, note: str = "", *, path: Path = STATE,
             cap: float | None = None, moment: datetime | None = None,
             part_id: str = "", run_id: str = "", aggregate: bool = False) -> dict:
+    if not isinstance(task, str) or not task.strip():
+        return {"allow": False, "reason": "Invalid budget reservation task"}
     try:
         with budget_lock(path):
             now = to_msk(moment)
@@ -259,6 +370,7 @@ def reserve(amount: float, task: str, note: str = "", *, path: Path = STATE,
             if run_id:
                 entry["run_id"] = run_id
             state["entries"].append(entry)
+            _validate_state(state)
             save_state(state, path)
             return {"allow": True, "reason": "средства зарезервированы", "entry": entry,
                     "used": totals(state)["used"]}
@@ -268,8 +380,12 @@ def reserve(amount: float, task: str, note: str = "", *, path: Path = STATE,
 
 def settle(entry_id: str, actual: float, *, path: Path = STATE,
            moment: datetime | None = None, included_in_spend: bool = False) -> dict:
-    if not math.isfinite(actual) or actual < 0:
+    try:
+        _number(actual)
+    except (BudgetError, ArithmeticError, ValueError):
         return {"allow": False, "reason": "расход должен быть конечным неотрицательным числом"}
+    if type(included_in_spend) is not bool or (included_in_spend and actual != 0):
+        return {"allow": False, "reason": "Unverified budget settlement overlap; reconciliation required"}
     try:
         with budget_lock(path):
             state = load_state(path, moment)
@@ -282,7 +398,8 @@ def settle(entry_id: str, actual: float, *, path: Path = STATE,
                 entry["actual"] = float(actual)
                 if included_in_spend:
                     entry["included_in_spend"] = True
-                entry["settled_at"] = datetime.now(timezone.utc).isoformat()
+                entry["settled_at"] = to_msk(moment).isoformat()
+                _validate_state(state)
                 save_state(state, path)
                 return {"allow": True, "reason": "расход зафиксирован", "entry": entry,
                         "used": totals(state)["used"]}
@@ -306,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
     settle_cmd.add_argument("--id", required=True)
     settle_cmd.add_argument("--actual", type=float, required=True)
     settle_cmd.add_argument("--included-in-spend", action="store_true",
-                            help="расход уже подтверждён строкой недельной сводки spend.py")
+                            help="Legacy flag; nonzero overlap denied without exact observed receipt")
     for command in (check_cmd, reserve_cmd, settle_cmd):
         command.add_argument("--state", default=None)
 

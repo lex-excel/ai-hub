@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -349,7 +350,7 @@ def codex_control(windows: list[dict], subscriptions: list[dict], rates: dict,
     стоит месячную цену / (100 × weeks_per_month). Плюс `capacity` — сколько
     оплаченной ёмкости месяца израсходовано и сколько сгорит неиспользованной.
     `quota` — единый сигнал `route.codex_status`: `as_of`, `stale`, `blocked`
-    по любому из двух окон (T-0112).
+    по любому из двух окон (T-9000).
     """
     subscription = next(
         (item for item in subscriptions
@@ -492,7 +493,7 @@ def load_model_registry(path: Path = MODELS) -> list[dict]:
     return models
 
 
-def _model_entries(report: dict, topups: list[dict], config: dict, cap: float,
+def _model_entries(report: dict, topups: list[dict], config: dict, cap: float | None,
                    *, exhausted: bool = False, codex_windows: list[dict] | None = None) -> list[dict]:
     """Причины, по которым модель/маршрут не будет выбран: ключ, баланс, лимит."""
     by_source = {str(item.get("source")): item for item in report.get("sources", [])}
@@ -523,8 +524,8 @@ def _model_entries(report: dict, topups: list[dict], config: dict, cap: float,
                 status = "low"
                 reason = f"DeepSeek: остаток {value:g} ниже порога"
                 action = "пополнить или временно перейти на подписку"
-            elif cap <= 0 or exhausted:
-                status, reason = "budget", ("недельный лимит 0 — платные вызовы запрещены" if cap <= 0
+            elif cap is None or cap <= 0 or exhausted:
+                status, reason = "budget", ("недельный лимит неизвестен — платные вызовы запрещены" if cap is None else "недельный лимит 0 — платные вызовы запрещены" if cap <= 0
                                             else "недельный лимит исчерпан — платные вызовы запрещены")
                 action = "поднять weekly_cap в config/budget.yaml"
             else:
@@ -540,8 +541,8 @@ def _model_entries(report: dict, topups: list[dict], config: dict, cap: float,
                 status = "low"
                 reason = f"OpenAI: остаток {value:g} ниже порога"
                 action = "пополнить платформенный баланс"
-            elif cap <= 0 or exhausted:
-                status, reason = "budget", ("недельный лимит 0 — платные вызовы запрещены" if cap <= 0
+            elif cap is None or cap <= 0 or exhausted:
+                status, reason = "budget", ("недельный лимит неизвестен — платные вызовы запрещены" if cap is None else "недельный лимит 0 — платные вызовы запрещены" if cap <= 0
                                             else "недельный лимит исчерпан — платные вызовы запрещены")
                 action = "поднять weekly_cap в config/budget.yaml"
             else:
@@ -555,8 +556,8 @@ def _model_entries(report: dict, topups: list[dict], config: dict, cap: float,
             else:
                 item = source("zai")
                 if item.get("status") == "ok":
-                    if cap <= 0 or exhausted:
-                        status, reason = "budget", ("недельный лимит 0 — платные вызовы запрещены" if cap <= 0
+                    if cap is None or cap <= 0 or exhausted:
+                        status, reason = "budget", ("недельный лимит неизвестен — платные вызовы запрещены" if cap is None else "недельный лимит 0 — платные вызовы запрещены" if cap <= 0
                                                     else "недельный лимит исчерпан — платные вызовы запрещены")
                         action = "поднять weekly_cap в config/budget.yaml"
                     else:
@@ -711,14 +712,22 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
 
     # --- бюджет недели ---
     state = None
-    cap = budget_tool.load_cap(budget_config_path)
+    try:
+        cap = budget_tool.load_cap(budget_config_path)
+    except budget_tool.BudgetError:
+        cap = None
+        _warn(warnings, "budget-cap-unavailable", "critical",
+              "недельный лимит не подтверждён: платные вызовы запрещены",
+              "проверить явный weekly_cap в config/budget.yaml")
     try:
         state = budget_tool.load_state(budget_state_path, moment)
         totals = budget_tool.totals(state)
         budget = {"week": state["week"], "cap": cap, "used": totals["used"],
                   "spent": totals["spent"], "reserved": totals["reserved"],
                   "currency": config["currency"]}
-        if cap <= 0:
+        if cap is None:
+            pass
+        elif cap <= 0:
             _warn(warnings, "budget-disabled", "warn",
                   f"недельный лимит {cap} {config['currency']}: платные вызовы заблокированы",
                   "задать weekly_cap в config/budget.yaml после решения владельца")
@@ -814,7 +823,7 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
         renewal = str(item.get("renewal") or "auto").strip().lower()
         # Отменённое продление — не платёж, а дата окончания: напоминать не о
         # чем, поэтому `next_payment` может быть пустым, а строка живёт в панели
-        # как «действует до». Решение владельца 2026-12-09 (T-0177).
+        # как «действует до». Решение владельца 2026-12-09 (T-9000).
         if renewal == "cancelled" and item.get("paid_until"):
             renewals.append({
                 "name": item.get("name"),
@@ -889,6 +898,27 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
     rolling_totals = rolling.get("totals") or {}
     if rolling_rows is None and rolling_totals.get("sessions") == 0 and rolling_totals.get("money") == {}:
         rolling_rows = []
+    # Missing or malformed daily evidence cannot be interpreted as zero.
+    if isinstance(rolling_rows, list):
+        try:
+            seen = set()
+            for row in rolling_rows:
+                day = date.fromisoformat(row["day"])
+                money = row["money"]
+                if day in seen or day > today_date or not isinstance(money, dict):
+                    raise ValueError("invalid daily row")
+                seen.add(day)
+                for currency, value in money.items():
+                    if (not isinstance(currency, str) or not currency or
+                            type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+                        raise ValueError("invalid daily amount")
+            if not rolling_rows and rolling_totals.get("money"):
+                raise ValueError("daily money missing")
+        except (TypeError, ValueError, KeyError, ArithmeticError):
+            rolling_rows = None
+            _warn(warnings, "spend-invalid-days", "critical",
+                  "дневные расходы повреждены: остаток бюджета неизвестен",
+                  "пересобрать локальную историю расходов")
     week_rows = [row for row in rolling_rows
                  if isinstance(row, dict)
                  and week_start_day.isoformat() <= str(row.get("day") or "") <= today_date.isoformat()] \
@@ -942,7 +972,7 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
         "rates_source": "official" if (daily_days and week_rows
                                        and fallback_days < len(week_rows)) else "manual",
     }
-    if state is not None:
+    if state is not None and cap is not None:
         try:
             amounts = budget_tool.aggregate_amounts(state, budget_rub, moment)
         except (budget_tool.BudgetError, ArithmeticError, TypeError, ValueError) as error:
@@ -956,15 +986,15 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
                 percent=None if cap <= 0 else round(float(committed) / cap * 100, 1),
             )
     else:
-        budget_rub["available_reason"] = "журнал бюджета недоступен"
+        budget_rub["available_reason"] = ("недельный лимит неизвестен" if cap is None else "журнал бюджета недоступен")
     # Прогноз темпа: по наблюдаемой трате, не по неподтверждённым резервам.
-    if spent_rub is not None and spent_rub > 0 and cap > 0:
+    if spent_rub is not None and spent_rub > 0 and cap is not None and cap > 0:
         average_daily = spent_rub / days_elapsed
         budget_rub["days_to_zero"] = max(0, int((cap - spent_rub) / average_daily))
     else:
         budget_rub["days_to_zero"] = None
     week_label = week_start_day.strftime("%d.%m")
-    if cap > 0 and budget_rub["percent"] is not None:
+    if cap is not None and cap > 0 and budget_rub["percent"] is not None:
         percent = budget_rub["percent"]
         committed = budget_rub["committed_rub"]
         if percent >= 100:
@@ -1005,6 +1035,10 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
         if isinstance(estimate.get("value"), (int, float)) and estimate.get("currency"):
             estimate["rub"] = rub_amount(estimate["value"], estimate["currency"], rates,
                                          daily=daily, day=today_iso)
+    if isinstance(rolling_rows, list):
+        rolling_rub, rolling_missing, rolling_fallback = rub_by_days(rolling_rows, rates, daily)
+    else:
+        rolling_rub, rolling_missing, rolling_fallback = None, [], 0
     control = {
         "currency": config["currency"],
         "rates": rates,
@@ -1016,9 +1050,9 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
                      if day >= cutoff and table},
         } if daily_days else None,
         "api": {"money": spend.get("7d") or {},
-                "rub": None if (missing_rates or spend_data is None) else api_week_rub,
-                "missing_rates": missing_rates,
-                "fallback_days": fallback_days},
+                "rub": None if rolling_missing else rolling_rub,
+                "missing_rates": rolling_missing,
+                "fallback_days": rolling_fallback},
         "budget": budget_rub,
         "codex": codex,
         "estimates": estimates,
@@ -1026,7 +1060,7 @@ def snapshot(*, now: datetime | None = None, config_path: Path = CONFIG,
 
     warnings.sort(key=lambda item: (-SEVERITY_ORDER.get(item["severity"], 0), item["code"]))
     critical = any(item["severity"] == "critical" for item in warnings)
-    exhausted = bool(cap > 0 and spent_rub is not None and spent_rub >= cap)
+    exhausted = bool(cap is not None and cap > 0 and budget_rub["committed_rub"] is not None and budget_rub["committed_rub"] >= cap)
     models = _model_entries(report or {}, topups, config, cap, exhausted=exhausted,
                             codex_windows=codex_windows)
     model_summary: dict[str, int] = {}
@@ -1064,7 +1098,9 @@ def render(result: dict) -> str:
     weekly = control.get("budget") or {}
     cap = weekly.get("cap", result["budget"].get("cap"))
     currency = result["currency"]
-    if cap is None or cap <= 0:
+    if cap is None:
+        lines.append("Бюджет недели: лимит неизвестен — платные вызовы отключены")
+    elif cap <= 0:
         lines.append(f"Бюджет недели: лимит {cap} {currency} — платные вызовы отключены")
     else:
         spent = weekly.get("spent_rub")

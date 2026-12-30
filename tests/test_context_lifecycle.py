@@ -58,24 +58,13 @@ class ContextTests(DelegateFixture):
             delegate._checkpoint("T-0040",meta,body,"","")
 
     def test_model_policy(self):
-        # Entirely synthetic window; default production advice must remain unknown.
-        w=200000
-        unknown=delegate.context_advice("codex","example-model",measured=1000)
-        self.assertEqual(unknown["action"],"checkpoint_at_boundary")
-        self.assertIsNone(unknown["effective_window"])
-        self.assertIsNone(unknown["ratio"])
-        self.assertEqual(unknown["source"],"unknown transport capacity")
-        self.assertEqual(delegate.context_advice("codex","example-model",measured=1000,effective_window=w)["action"],"continue")
-        self.assertEqual(delegate.context_advice("codex","example-model",measured=140000,effective_window=w)["action"],"checkpoint_at_boundary")
-        self.assertEqual(delegate.context_advice("codex","example-model",measured=140000,effective_window=w,checkpoint=True,boundary=True,distinct_stage=True)["action"],"rotate_next_stage")
-        self.assertEqual(delegate.context_advice("codex","example-model",measured=140000,effective_window=w,checkpoint=True,boundary=True)["action"],"native_compaction")
-        for invalid in (True,0,-1,"200000",1000):
-            advice=delegate.context_advice("codex","example-model",measured=1000,effective_window=invalid)
-            self.assertEqual(advice["action"],"checkpoint_at_boundary")
-            self.assertIsNone(advice["ratio"])
-        self.assertEqual(delegate.context_advice("opencode","example-model",measured=140000)["action"],"checkpoint_at_boundary")
-        self.assertEqual(delegate.context_advice("codex","example-model",uncertain=True)["action"],"hold")
-        self.assertFalse(delegate.context_advice("codex","example-model")["automatic_launch"])
+        self.assertEqual(delegate.context_advice("codex","gpt-6.2-sol",measured=1000)["action"],"continue")
+        self.assertEqual(delegate.context_advice("codex","gpt-6.3-astra",measured=190000)["action"],"checkpoint_at_boundary")
+        self.assertEqual(delegate.context_advice("codex","gpt-6.3-astra",measured=190000,checkpoint=True,boundary=True,distinct_stage=True)["action"],"rotate_next_stage")
+        self.assertEqual(delegate.context_advice("codex","gpt-6.3-astra",measured=190000,checkpoint=True,boundary=True)["action"],"native_compaction")
+        self.assertEqual(delegate.context_advice("opencode","deepseek/deepseek-flash",measured=190000)["action"],"checkpoint_at_boundary")
+        self.assertEqual(delegate.context_advice("codex","gpt-6.2-sol",uncertain=True)["action"],"hold")
+        self.assertFalse(delegate.context_advice("codex","gpt-6.2-sol")["automatic_launch"])
 
     def test_typed_cache_and_cost(self):
         evt={"usage":{"prompt_tokens":100,"prompt_cache_hit_tokens":70,"prompt_cache_miss_tokens":30,"completion_tokens":5}}
@@ -278,4 +267,4 @@ class ContextTests(DelegateFixture):
         self.assertFalse(result["ok"])
         self.assertEqual(result["budget"]["status"],"pending_reconciliation")
         self.assertEqual(result["next_context_advice"]["action"],"hold")
-        self.assertEqual(Path(result["stdout"]).read_text(encoding="utf-8").strip(),"local fixture")
+        self.assertIn("Raw worker output not retained", Path(result["stdout"]).read_text(encoding="utf-8"))
