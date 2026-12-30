@@ -13,17 +13,59 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit, parse_qs
 from coordination_reader import read_coordination
-from signal_io import checked
+from signal_io import checked, bounded
 HOST = '127.0.0.1'
 DEFAULT_PORT = 8765
 BASE = Path(__file__).resolve().parent
 STATIC = {'/': ('index.html','text/html; charset=utf-8'), '/index.html':('index.html','text/html; charset=utf-8'), '/app.js':('app.js','text/javascript; charset=utf-8'), '/style.css':('style.css','text/css; charset=utf-8'), '/favicon.svg':('favicon.svg','image/svg+xml')}
-SNAPSHOTS = frozenset('storage/'+name+'.json' for name in ('balances','tasks','spend','economy','agents','attention','queue','projects','version'))
+SNAPSHOTS = frozenset('storage/'+name+'.json' for name in ('balances','tasks','spend','economy','agents','attention','queue','projects','version','goals'))
 MAX_BYTES=16*1024*1024
 SENSITIVE = frozenset(('password','passwd','secret','api_key','apikey','access_token','refresh_token','authorization','client_secret','private_key','bearer_token'))
 def scrub(value):
     if isinstance(value,dict):return {k:scrub(v) for k,v in value.items() if k.lower() not in SENSITIVE}
     if isinstance(value,list):return [scrub(v) for v in value]
+    return value
+def project_goals(value):
+    """Strict, bounded owner-goal projection. No arbitrary properties or links."""
+    import math
+    def text(x,n): return isinstance(x,str) and 0<len(x.strip())<=len(x)<=n
+    def ref(x): return isinstance(x,str) and re.fullmatch(r'[TP]-[0-9]{4,8}',x)
+    def slug(x): return isinstance(x,str) and re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}',x)
+    def finite(x): return type(x) in (int,float) and -10**15<=x<=10**15 and math.isfinite(x)
+    def keys(x,req,opt=()):
+        return isinstance(x,dict) and set(req)<=x.keys()<=set(req)|set(opt)
+    def refs(x): return isinstance(x,list) and len(x)<=20 and all(ref(a) for a in x)
+    if not keys(value,('schema','goals')) or type(value['schema']) is not int or value['schema']!=1 or not isinstance(value['goals'],list) or len(value['goals'])>12:raise ValueError('goals schema')
+    gids=set()
+    for g in value['goals']:
+        if not keys(g,('id','title','project','why','deadline','updated','metrics','next','planRefs','stages','currentStage'),('refPaths','archived')) or not slug(g['id']) or g['id'] in gids or not all(text(g[k],lim) for k,lim in [('title',120),('project',120),('why',1000),('deadline',80),('updated',80)]):raise ValueError('goal')
+        if 'archived' in g and type(g['archived']) is not bool:raise ValueError('archived')
+        gids.add(g['id'])
+        if not isinstance(g['metrics'],list) or not 1<=len(g['metrics'])<=8:raise ValueError('metrics')
+        for m in g['metrics']:
+            if not keys(m,('label','target','actual','unit','period'),('evidence','asOf')) or not all(text(m[k],lim) for k,lim in [('label',100),('unit',16),('period',80)]) or not finite(m['target']) or m['target']<=0:raise ValueError('metric')
+            if m['actual'] is not None and (not finite(m['actual']) or m['actual']<0 or not text(m.get('evidence'),500) or not text(m.get('asOf'),80)):raise ValueError('actual needs evidence')
+            if m['actual'] is None and ('evidence' in m or 'asOf' in m):raise ValueError('unmeasured actual')
+        n=g['next']
+        if not keys(n,('task','title','detail','when','duration')) or not ref(n['task']) or not n['task'].startswith('T-') or not all(text(n[k],lim) for k,lim in [('title',200),('detail',500),('when',80),('duration',60)]):raise ValueError('next')
+        if not refs(g['planRefs']) or not all(v.startswith('P-') for v in g['planRefs']):raise ValueError('plans')
+        if not isinstance(g['stages'],list) or not 1<=len(g['stages'])<=24:raise ValueError('stages')
+        paths=g.get('refPaths',{})
+        if not isinstance(paths,dict) or len(paths)>100:raise ValueError('ref paths')
+        for id,path in paths.items():
+            if not ref(id) or not isinstance(path,str) or len(path)>240 or '..' in path or not re.fullmatch(('plans/' if id.startswith('P-') else 'tasks/')+id+r'-[^/\\:]+\.md',path):raise ValueError('ref path')
+        stages=set()
+        for st in g['stages']:
+            if not keys(st,('id','period','title','detail','refs'),('steps','completedEvidence')) or not slug(st['id']) or st['id'] in stages or not refs(st['refs']) or not all(text(st[k],lim) for k,lim in [('period',80),('title',160),('detail',500)]):raise ValueError('stage')
+            stages.add(st['id'])
+            if 'completedEvidence' in st:
+                e=st['completedEvidence']
+                if not keys(e,('date','result')) or not text(e['date'],80) or not text(e['result'],500):raise ValueError('evidence')
+            steps=st.get('steps',[])
+            if not isinstance(steps,list) or len(steps)>30:raise ValueError('steps')
+            for step in steps:
+                if not keys(step,('when','title','detail','ref')) or not all(text(step[k],lim) for k,lim in [('when',80),('title',160),('detail',500)]) or not (step['ref'] is None or ref(step['ref'])):raise ValueError('step')
+        if not slug(g['currentStage']) or g['currentStage'] not in stages:raise ValueError('current stage')
     return value
 def normalized(raw):
     p=raw.replace('\\','/')
@@ -184,7 +226,7 @@ class PanelServer(ThreadingHTTPServer):
         if not allowed(p,self.rules):raise PermissionError('Not allowed')
         candidate=(self.root/p).resolve(strict=True)
         if not candidate.is_relative_to(self.root) or not candidate.is_file():raise PermissionError('Not allowed')
-        if candidate.stat().st_size>MAX_BYTES:raise ValueError('File too large')
+        if candidate.stat().st_size>(65536 if p=='storage/goals.json' else MAX_BYTES):raise ValueError('File too large')
         return p,candidate
 class Handler(BaseHTTPRequestHandler):
     server_version='AIHubPanel/0.1'
@@ -245,6 +287,14 @@ class Handler(BaseHTTPRequestHandler):
                 q=parse_qs(url.query,strict_parsing=True,max_num_fields=2)
                 if set(q)-{'path','kind'} or len(q.get('path',[]))!=1 or len(q.get('kind',['read']))!=1:raise ValueError()
                 kind=q.get('kind',['read'])[0]
+                p=normalized(q['path'][0])
+                if p=='storage/goals.json':
+                    if kind!='read':raise PermissionError('Not allowed')
+                    raw=bounded(self.server.root,self.server.root/p,65536)
+                    text=json.dumps(project_goals(json.loads(raw.decode('utf-8-sig'))),ensure_ascii=False,separators=(',',':'))
+                    etag='"'+hashlib.sha256(text.encode('utf-8')).hexdigest()+'"'
+                    if self.headers.get('If-None-Match')==etag:return self._send(304,b'',etag=etag)
+                    return self._json(200,{'text':text,'lines':1,'eof':True},etag=etag)
                 p,path=self.server.resolve(q['path'][0])
                 if kind=='stat':return self._json(200,{'absolutePath':str(path)})
                 if kind!='read':raise ValueError()

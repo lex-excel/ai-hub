@@ -18,9 +18,9 @@ INDEX = "product-manifest.json"
 # Explicit portable standalone panel paths only. Do not broaden to all integrations,
 # runtime caches, user data or snapshots; existing DLP and symlink checks still apply.
 RETIRED_HARNESS_PANEL_DIRS = frozenset({"balances-panel", "attention-panel", "rightbar-autoshow"})
-PRODUCT_DOC_FILES = frozenset({"docs/ROLE_EXECUTION.md", "docs/PRODUCT_GOALS.md"})
+PRODUCT_DOC_FILES = frozenset({"docs/ROLE_EXECUTION.md", "docs/PRODUCT_GOALS.md", "docs/GOALS.md"})
 WEB_PANEL_PRODUCT_FILES = frozenset("integrations/web-panel/" + name for name in (
-    "panel.js", "coordination.js", "entry.jsx", "build.mjs", "package.json", "server.py",
+    "panel.js", "coordination.js", "entry.jsx", "build.mjs", "package.json", "server.py", "style.css", "provenance.json",
     "coordination_reader.py", "role-state.ts", "role_signal.py", "role_execution.py", "specialists.py", "backup_run.py", "signal_io.py",
     "rules-allowlist.json", "launch.py", "install-windows-autostart.py",
     "docs/DETAIL.md", "docs/rules-check.mjs", "docs/rules-sources.json",

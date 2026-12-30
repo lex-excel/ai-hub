@@ -57,7 +57,8 @@ def main():
             if args.attempt is not None:raise ValueError('take-task cannot reuse a handle')
             code,result=take_task(root,args.task,args.ref,observed_running=args.observed_running,plan=args.plan,note=args.note)
             print(json.dumps(result));return code
-        if args.ref is not None or args.note is not None or args.observed_running:raise ValueError('take-task options only')
+        if args.ref is not None or args.note is not None or args.observed_running:
+            parser.error('--ref, --note and --observed-running are take-task options only. For actual work already in RUNNING, use start --task T-XXXX [--plan P-XXXX] with no such options. For standalone actual work use start without options. No observation published.')
         print(attest(root,args.phase,attempt=args.attempt,task=args.task,plan=args.plan));return 0
     except (ValueError,OSError,TypeError,KeyError):parser.error('Dot attestation rejected; no observation published')
 

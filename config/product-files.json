@@ -118,7 +118,10 @@
     "scripts/setup.ps1",
     "scripts/setup.sh",
     "scripts/sync-agents.py",
-    "tools/audit.py"
+    "tools/audit.py",
+    "integrations/web-panel/style.css",
+    "integrations/web-panel/provenance.json",
+    "docs/GOALS.md"
   ],
   "release_only": [
     "docs/DELEGATION.md",
@@ -203,6 +206,14 @@
     "integrations/web-panel/test_dot_multi_svg.cjs",
     "integrations/web-panel/test_dot_multiflow.cjs",
     "integrations/web-panel/test_dot_standalone_svg.cjs",
-    "integrations/web-panel/test_dot_standalone.cjs"
+    "integrations/web-panel/test_dot_standalone.cjs",
+    "integrations/web-panel/test-goals.cjs",
+    "integrations/web-panel/test_goals_api.py",
+    "integrations/web-panel/test-reference-pages.cjs",
+    "docs/BACKUP-AND-RESTORE.md",
+    "docs/images/goals-flow.svg",
+    "tests/test_safe_reserve.py",
+    "scripts/check-layers.py",
+    "tests/test_check_layers.py"
   ]
 }

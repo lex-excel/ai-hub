@@ -78,6 +78,19 @@ MAX_CONTENT_BYTES = 512 * 1024
 # а не данные. Всё остальное содержимое проверяется.
 SELF = "scripts/check-layers.py"
 
+# Exact public scanner source is code, not a stored credential. Skip filename
+# similarity only; all content checks below still apply.
+PUBLIC_SCANNER_SOURCE = "tools/secret_scan.py"
+
+
+def secret_path_problem(rel: str) -> str | None:
+    if rel == PUBLIC_SCANNER_SOURCE:
+        return None
+    for pattern, label in SECRETS:
+        if pattern.search(rel):
+            return label
+    return None
+
 
 def tracked_files(root: Path) -> list[str]:
     result = subprocess.run(
@@ -124,10 +137,9 @@ def main() -> int:
             if pattern.search(rel):
                 problems.append(f"{rel}: {label} в общем слое")
                 break
-        for pattern, label in SECRETS:
-            if pattern.search(rel):
-                problems.append(f"{rel}: {label} в индексе")
-                break
+        label = secret_path_problem(rel)
+        if label:
+            problems.append(f"{rel}: {label} в индексе")
         if rel == SELF or SKIP_CONTENT.search(rel) or rel.startswith(".git/"):
             continue
         for note in content_problems(HUB / rel):

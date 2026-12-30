@@ -4,7 +4,7 @@ import {BalancesPanel} from './panel.js';
 import {Coordination,createDisplayProjection,pollVisible,validTaskSnapshot,lastKnownTaskSnapshot} from './coordination.js';
 const h=React.createElement;
 // Conditional reads are same-origin, in-memory only. Never replay a cached value after a failed read.
-const conditionalPaths=new Set(['balances','tasks','spend','economy','agents','attention','queue','projects','version'].map(x=>'storage/'+x+'.json'));
+const conditionalPaths=new Set(['balances','tasks','spend','economy','agents','attention','queue','projects','version','goals'].map(x=>'storage/'+x+'.json'));
 const snapshotMemory=new Map();let snapshotEpoch=0;
 function clearSnapshotMemory(){snapshotEpoch++;snapshotMemory.clear()}
 const etagOk=e=>typeof e==='string'&&/^"[0-9a-f]{64}"$/.test(e);

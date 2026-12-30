@@ -177,20 +177,20 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         ['Минимум избыточности', 'Оставляют функции, которые помогают закончить задачу, уменьшить затраты или повысить качество и безопасность. Приёмку и защиту ради простоты не удаляют.', 'docs/PRODUCT_GOALS.md'],
       ]],
       ['Рабочий цикл', [
-        ['Разобрать цель и согласовать границы', 'Фиксируют объём, ограничения, критерии и нужные разрешения. Идею можно отложить; неясное решение выносят владельцу.', 'docs/WORKFLOW.md', 'docs/AGENT_PROTOCOL.md', 'plans/README.md'],
+        ['Разобрать цель и согласовать границы', 'Цель описывает измеримый результат. Связанные планы и задачи показывают путь к нему. Фиксируют объём, ограничения, критерии и разрешения; неясное решение выносят владельцу.', 'docs/WORKFLOW.md', 'docs/AGENT_PROTOCOL.md', 'plans/README.md'],
         ['Выбрать способ исполнения', 'Сначала один подходящий исполнитель; разделение на независимые этапы — при реальной пользе. Бриф определяет маршрут, данные, артефакт и проверку.', 'docs/WORKFLOW.md', 'docs/MODEL_ROUTING.md', 'docs/DELEGATION.md'],
         ['Принять результат', 'Лёгкая задача — собственная проверка по критериям; существенная или рискованная — независимая проверка и нужное согласование. UI проверяют рендером, не обещанием. Закрывают только доказанное.', 'docs/RESULT-CONTRACT.md', 'AGENTS.md', 'docs/AGENT_PROTOCOL.md'],
         ['Передача и продолжение', 'Сохраняют в карточке решения, проверенные факты, оставшийся шаг и ограничения. Новый чат начинает с контекста задачи; не повторяет уже подтверждённое действие.', 'AGENTS.md', 'docs/MEMORY_STANDARD.md'],
       ]],
       ['Агенты и прозрачность', [
-        ['Роли и исполнители', 'Координатор ведёт цикл, Аналитик уточняет, Разработчик реализует, Техник помогает с окружением, Аудитор проверяет, Дизайнер ведёт визуальные задачи; ИИ-модели и Бэкапы — специализированные роли. Один клиент может выполнять разные роли.', 'docs/WORKFLOW.md', 'agents/office.json', 'docs/CREATIVE_PRODUCTION.md'],
+        ['Роли и исполнители', 'Координатор ведёт цикл, Аналитик уточняет, Разработчик реализует, Сисадмин ведёт окружение, модели и резервные копии; Аудитор проверяет, Дизайнер ведёт визуальные задачи. Один клиент может выполнять разные роли.', 'docs/WORKFLOW.md', 'agents/office.json', 'docs/CREATIVE_PRODUCTION.md'],
         ['Сигнал не равен статусу карточки', 'Четыре состояния: Ждут меня (янтарный #f5bd59), В работе (зелёный #51e59a), В ожидании (фиолетовый #a78bfa: очередь, планирование, блокировка и явно ожидаемый срок или событие), Отложенные (серый #8798ad). Dot записывает старт перед работой; исполнитель визуализируется по проверенным локальным данным, а сохранённый, недоступный или устаревший сигнал не выдаётся за свежий.', 'docs/ROLE_EXECUTION.md', 'docs/WORKFLOW.md'],
         ['ИИ-офис только наблюдает', 'Офис — дополнительная визуализация карточек и подтверждённых сигналов. Декоративные персонажи не означают запуск задачи. Работу ставят через согласованный клиент, детали смотрят в Пульте.', 'integrations/habblaud/README-united.md', 'docs/ROLE_EXECUTION.md'],
       ]],
       ['Клиенты и контекст', [
         ['Единый вход и слои инструкций', 'Подключённый клиент начинает с AGENTS.md и применимых правил контура, проекта, роли и навыка. Документы открывают по необходимости, а не целиком каждый раз.', 'AGENTS.md', 'bootstrap/START-HERE.md', 'docs/ARCHITECTURE.md'],
-        ['Длинный чат и передача', 'Читают нужные фрагменты, ограничивают вывод и сохраняют контрольные точки. Context coach — опциональная помощь в Harness; его подсказки тоже могут расходовать токены.', 'skills/context-handoff/SKILL.md', 'plugins/context-coach/README.md'],
-        ['Локальная панель', 'Панель доступна без открытого Harness; настройки конкретного клиента и модели могут отличаться. Состояние и решения сохраняют в AI-Hub.', 'harness/desktop/README.md', 'integrations/web-panel/docs/DETAIL.md'],
+        ['Длинный чат и передача', 'Читают нужные фрагменты, ограничивают вывод и сохраняют контрольные точки. Подсказки отдельных клиентов опциональны и тоже могут расходовать токены.', 'skills/context-handoff/SKILL.md', 'plugins/context-coach/README.md'],
+        ['Локальная панель', 'Локальная панель — единый источник состояния. Dot, DeepSeek и другие допущенные клиенты сменяемы; отдельная панель Harness не нужна. Состояние и решения сохраняют в AI-Hub.', 'docs/ARCHITECTURE.md', 'integrations/web-panel/docs/DETAIL.md'],
       ]],
       ['Безопасность и данные', [
         ['Допуск по уровню L0–L4', 'Бесплатное облако — только L0, утверждённое облако — L1; L2 — разрешённая локальная обработка или согласованное преобразование, L3 — локально, L4 моделям не передают.', 'security/DATA_CLASSIFICATION.md', 'config/routing.yaml'],
@@ -200,7 +200,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       ['Модели и расходы', [
         ['Выбор модели и effort', 'Сначала допуск данных и качество, затем подходящая подписка и доступное окно. Разрешённый free — только подходящий L0; API — по настройкам маршрута, бюджету и разрешениям. Нет универсального порядка для всех задач.', 'docs/MODEL_ROUTING.md', 'config/routes.yaml'],
         ['Бюджет и пороги', 'Платные вызовы допускаются только при локальном согласии и проверенном бюджете. Неизвестное списание не обнуляют и не повторяют автоматически. Недельный период — с понедельника по Москве.', 'docs/ECONOMY.md', 'config/budget.example.yaml'],
-        ['Когда менять модель', 'Более сильная модель или другой клиент нужны по конкретному сигналу качества, доступа или лимита. ИИ-модели отслеживают изменения, предложения проверяют в пилоте.', 'docs/MODEL_ROUTING.md', 'docs/MODEL_WATCH.md', 'agents/model-watch.md'],
+        ['Когда менять модель', 'Более сильная модель или другой клиент нужны по конкретному сигналу качества, доступа или лимита. Сисадмин отслеживает изменения моделей, предложения проверяют в пилоте.', 'docs/MODEL_ROUTING.md', 'docs/MODEL_WATCH.md', 'agents/model-watch.md'],
       ]],
       ['Знания, навыки и Git', [
         ['Факты и предпочтения', 'Полезный опыт фиксируют с источником, проверкой и версией. Дубли устраняют; правила не расширяют права или бюджет сами по себе.', 'docs/MEMORY_STANDARD.md', 'docs/LEARNING.md'],
@@ -239,6 +239,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 
     const PANEL_TABS = [
       { key: 'coordination', label: 'Ядро', title: 'Задачи, планы и наблюдаемые запуски' },
+      { key: 'goals', label: 'Цели', title: 'Цели владельца, дорожная карта и ближайшее действие' },
       { key: 'panel', label: 'Пульт', title: 'Рабочая панель: планы, задачи и контроль лимитов' },
       { key: 'projects', label: 'Проекты', title: 'Проекты: портфель, задачи, очередь и деньги по проектам' },
       { key: 'capabilities', label: 'Возможности', title: 'Что поручить AI-Hub и как составить запрос' },
@@ -687,15 +688,15 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         'Недоступно': '#d34d54' })[capabilityState(row)] || '#8a8a8a'
       const history = capabilityHistory(row)
       const grid = { display: 'grid', gap: 7, overflowWrap: 'anywhere', minWidth: 0 }
-      return h('details', { style: { ...cardStyle, flexShrink: 0, fontSize: 12, overflowWrap: 'anywhere' } },
+      return h('details', { className:'ahp-capability-card',style: { flexShrink: 0, fontSize: 12, overflowWrap: 'anywhere' } },
         h('summary', { style: { cursor: 'pointer' } },
-          h('strong', { style: { fontSize: 13 } }, row.label),
+          h('strong', { className:'ahp-capability-title' }, row.label),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 11 } },
             h('span', { style: { ...muted } }, row.category),
             h('span', { style: { background: color, width: 7, height: 7, borderRadius: 9 } }),
-            capabilityLabel(row), recent && h('b', null, (row.change || 'Обновлено') + ' · ' + String(row.changed).slice(0, 10)))),
+            capabilityLabel(row), recent && h('b', null, (row.change || 'Обновлено') + ' · ' + String(row.changed).slice(0, 10))),h('p',{className:'ahp-capability-description'},row.description)),
         h('div', { style: { ...grid, marginTop: 9 } },
-          h('div', null, row.description),
+
           row.name === 'example-skill' && h('small', null, 'Учебный шаблон, не готовая рабочая возможность.'),
           row.example && h('div', null, 'Пример результата · ' + row.example),
           h('div', null, h('strong', null, 'Что подготовить'), h('div', null, row.inputs)),
@@ -724,7 +725,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const state=known?claimed:'unavailable'
       const labels={paused:'Словарь приостановлен',configured:'Словарь настроен',unavailable:'Состояние словаря недоступно'}
       const direct=known&&dlp?.direct_cli_covered===false?'прямые клиенты не контролируются DLP':'контроль прямых клиентов не подтверждён'
-      return h('div',{style:{...cardStyle,fontSize:12,display:'grid',gap:4,flexShrink:0},'data-dlp-state':state},
+      return h('div',{className:'ahp-dlp-summary',style:{...cardStyle,fontSize:12,display:'grid',gap:4,flexShrink:0},'data-dlp-state':state},
         h('strong',{style:{fontSize:13}},'Защита конфиденциальных данных'),
         h('span',{style:muted},labels[state]+'; работа шлюза не подтверждена; '+direct+'.'))
     }
@@ -761,11 +762,12 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         || Number(a.row.category === 'AI-Hub') - Number(b.row.category === 'AI-Hub')
         || a.row.label.localeCompare(b.row.label, 'ru'))
       const reset = () => { setQuery(''); setCategory(''); setRecentOnly(false); setProject(''); setReadyFilter(''); setExamples(false) }
-      return h(React.Fragment, null,h(DlpSummary,{data}),
+      return h(React.Fragment, null,
         h('div', { style: { display: 'grid', gap: 8, flexShrink: 0, fontSize: 12 } },
-          h('strong', { style: { fontSize: 14 } }, 'Каталог навыков · ' + scored.length + ' из ' + rows.length),
-          h('div', { style: muted }, 'Это варианты поручений, не гарантия результата или доступности модели. Статус — по последней проверке версии и окружения.'),
+          h('div',{className:'ahp-reference-head'},h('div',null,h('h2',null,'Что можно поручить ИИ'),h('p',null,'Найди подходящий навык, открой пример и скопируй запрос в чат.')),h('div',{className:'ahp-reference-aside'},h('strong',null,scored.length+' / '+rows.length),h('span',null,'навыков'))),
           h(SearchBox, { value: query, onChange: setQuery, label: 'Что хотите сделать?' }),
+          h(DlpSummary,{data}),
+          h('details',{className:'ahp-goal-empty',open:project||recentOnly||examples?true:undefined},h('summary',null,'Дополнительные фильтры'),
           h('div', { className: 'ahp-filters' },
             h('select', { 'aria-label': 'Навыки, связанные с проектом', value: project,
               style: { maxWidth: '100%', font: 'inherit', color: 'inherit', background: 'transparent', padding: 4, borderRadius: 6 },
@@ -774,7 +776,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               projects.map(p => h('option', { key: p.id, value: p.id }, p.title || p.id))),
             h('button', { type: 'button', className: 'ahp-btn', 'aria-pressed': recentOnly,
               onClick: () => { setRecentOnly(!recentOnly); setCategory('') } }, 'Изменились за 14 дней · ' + recent.filter(inProject).length),
-            hasExample && h('button', { type: 'button', className: 'ahp-btn', 'aria-pressed': examples, onClick: () => { setExamples(!examples); setCategory('') } }, 'Учебный пример')),
+            hasExample && h('button', { type: 'button', className: 'ahp-btn', 'aria-pressed': examples, onClick: () => { setExamples(!examples); setCategory('') } }, 'Учебный пример'))),
           h(FilterBar, { label: 'Проверенность навыка', value: readyFilter, onChange: value => { setReadyFilter(value); setCategory('') },
             entries: [['', 'Все статусы'], ...[...CAPABILITY_STATES, 'Неизвестно'].filter((state) => state !== 'Неизвестно' || relevant.some(row => capabilityState(row) === state)).map(state => [state, (({ 'Готово': 'Проверены', 'Не проверено': 'Не проверены', 'Требует настройки': 'Нужна настройка', 'Недоступно': 'Недоступны' })[state] || state) + ' · ' + relevant.filter(row => capabilityState(row) === state).length])] }),
           h(FilterBar, { label: 'Категории возможностей', value: category, onChange: setCategory,
@@ -782,7 +784,180 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           h('small', { style: muted }, 'Связь с проектом: настройка каталога или история проверок. Снимок · ' + (Number.isFinite(Date.parse(data.generated_at)) ? dateText(Date.parse(data.generated_at) / 1000, { year: true }) : 'дата неизвестна'))),
         !scored.length && h('div', { style: cardStyle }, 'Совпадений нет. Попробуйте другое описание. ',
           h('button', { className: 'ahp-btn ahp-action', type: 'button', onClick: reset }, 'Показать всё')),
-        scored.map(({ row }) => h(CapabilityCard, { key: row.name + ':' + project + ':' + row.revision, row, project, onCopy, onOpenFile, recent: recent.includes(row) })))
+        h('div',{className:'ahp-capability-grid'},scored.map(({ row }) => h(CapabilityCard, { key: row.name + ':' + project + ':' + row.revision, row, project, onCopy, onOpenFile, recent: recent.includes(row) }))))
+    }
+
+
+    // Owner goals are a local, read-only projection. No LLM calls, no automatic
+    // writes, no separate task state or invented progress. The only statuses
+    // below come from the existing task/plan snapshot.
+    const goalIdOk = id => typeof id === 'string' && /^[TP]-\d{4,8}$/.test(id);
+    const goalPathOk=(id,path)=>goalIdOk(id)&&typeof path==='string'&&path.length<=240&&new RegExp('^'+(id.startsWith('P-')?'plans/':'tasks/')+id+'-[^/\\\\:]+\\.md$').test(path)&&!path.includes('..');
+    const goalSlug = id => typeof id==='string'&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
+    const goalText = (v,n=400) => typeof v==='string' && v.trim().length>0 && v.length<=n;
+    export function validGoals(value) {
+      if(!value || value.schema!==1 || !Array.isArray(value.goals)||value.goals.length>12)return false;
+      const ids=new Set();
+      return value.goals.every(g=>{
+        if(!g || !goalSlug(g.id)||ids.has(g.id)||!goalText(g.title,120)||!goalText(g.project,120)||!goalText(g.why,1000)||!goalText(g.deadline,80)||!goalText(g.updated,80))return false;
+        if(g.archived!==undefined&&typeof g.archived!=='boolean')return false;
+        ids.add(g.id);
+        if(!Array.isArray(g.metrics)||g.metrics.length<1||g.metrics.length>8||!g.metrics.every(m=>m&&goalText(m.label,100)&&goalText(m.unit,16)&&goalText(m.period,80)&&Number.isFinite(m.target)&&m.target>0&&(m.actual===null||Number.isFinite(m.actual)&&m.actual>=0&&goalText(m.evidence,500)&&goalText(m.asOf,80))))return false;
+        if(!g.next||!goalIdOk(g.next.task)||!g.next.task.startsWith('T-')||!goalText(g.next.title,200)||!goalText(g.next.detail,500)||!goalText(g.next.when,80)||!goalText(g.next.duration,60))return false;
+        if(!Array.isArray(g.planRefs)||g.planRefs.length>20||!g.planRefs.every(id=>goalIdOk(id)&&id.startsWith('P-')))return false;
+        if(g.refPaths!==undefined&&(!g.refPaths||typeof g.refPaths!=='object'||Array.isArray(g.refPaths)||Object.keys(g.refPaths).length>100||!Object.entries(g.refPaths).every(([id,path])=>goalPathOk(id,path))))return false;
+        if(!Array.isArray(g.stages)||g.stages.length<1||g.stages.length>24)return false;
+        const stages=new Set();
+        const good=g.stages.every(s=>{
+          if(!s||!goalSlug(s.id)||stages.has(s.id)||!goalText(s.period,80)||!goalText(s.title,160)||!goalText(s.detail,500)||!Array.isArray(s.refs)||s.refs.length>20||!s.refs.every(goalIdOk))return false;
+          stages.add(s.id);
+          if(s.completedEvidence!==undefined&&(!s.completedEvidence||!goalText(s.completedEvidence.date,80)||!goalText(s.completedEvidence.result,500)))return false;
+          return s.steps===undefined||(Array.isArray(s.steps)&&s.steps.length<=30&&s.steps.every(f=>f&&goalText(f.when,80)&&goalText(f.title,160)&&goalText(f.detail,500)&&(f.ref===null||goalIdOk(f.ref))));
+        });
+        return good&&stages.has(g.currentStage);
+      });
+    }
+    export function goalCardState(id,cards,known) {
+      const c=cards?.get(id);
+      if(!known||!c)return {label:'Статус неизвестен',kind:'unknown'};
+      const kindOf=id.startsWith('P-')?'plan':'task';
+      const state=kindOf==='plan'?planWorkflowState(c,cards):taskWorkflowState(c);
+      if(state==='terminal'){
+        if(['COMPLETED','DONE'].includes(c.status))return {label:kindOf==='plan'?'Завершён':'Завершена',kind:'done'};
+        return {label:({FAILED:'Не выполнена',CANCELLED:'Отменено',REJECTED:'Отклонён'})[c.status]||'Завершено',kind:'unknown'};
+      }
+      return {label:workflowCardLabel(state,kindOf),kind:workflowBucket(state)};
+    }
+    export function goalStageDone(stage,cards,known) {
+      return !!(known&&stage.refs.length>0&&stage.refs.every(id=>goalCardState(id,cards,known).kind==='done')&&(!stage.steps?.length||stage.steps.every(f=>f.ref&&goalCardState(f.ref,cards,known).kind==='done')));
+    }
+    export function goalStageEvidence(stage,cards,known) {
+      if(goalStageDone(stage,cards,known))return 'Подтверждено';
+      const e=stage.completedEvidence;if(!e)return '';
+      // Historical evidence stays visible even after a closed task leaves the bounded
+      // snapshot. A present, fresh contradictory card requires rechecking the evidence.
+      const referenced=new Set([...stage.refs,...(stage.steps||[]).map(f=>f.ref).filter(Boolean)]);
+      const contradicted=known&&[...referenced].some(id=>cards.has(id)&&goalCardState(id,cards,true).kind!=='done');
+      return contradicted?'Требует перепроверки':'Зафиксировано '+e.date;
+    }
+    export function goalPlanMarkers(data){
+      const links=new Map();
+      if(!validGoals(data))return links;
+      for(const g of data.goals.filter(g=>!g.archived))for(const id of new Set(g.planRefs)){
+        if(!links.has(id))links.set(id,[]);
+        links.get(id).push(g.title);
+      }
+      return links;
+    }
+    export function goalWorkMarkers(data,plans){
+      const links=goalPlanMarkers(data);
+      if(!validGoals(data))return links;
+      const add=(id,title)=>{if(!goalIdOk(id))return;const a=links.get(id)||[];if(!a.includes(title))links.set(id,[...a,title])};
+      for(const g of data.goals.filter(g=>!g.archived)){
+        const refs=new Set([g.next.task,...g.planRefs,...g.stages.flatMap(s=>[...s.refs,...(s.steps||[]).map(f=>f.ref)])]);
+        for(const id of refs)add(id,g.title);
+        for(const p of plans||[])if(refs.has(p.id))for(const id of p.tasks||[])add(id,g.title);
+      }
+      return links;
+    }
+    function GoalRowMark({titles}){
+      return titles?.length?h('span',{className:'ahp-work-goal',title:titles.join(' · '),'aria-label':'Цель: '+titles.join(' · ')},'◇ '+(titles.length===1?titles[0]:'Цели: '+titles.length)):null;
+    }
+    export function projectTaskCounts(rows,project,known){
+      if(!known)return null;
+      const counts={owner:0,running:0,waiting:0,deferred:0};
+      for(const t of rows||[])if(t.project===project){const k=workflowBucket(taskWorkflowState(t));if(Object.hasOwn(counts,k))counts[k]++}
+      return counts;
+    }
+    export function mergeProjectPlans(history,live,project,known){
+      const map=new Map((history||[]).map(p=>[p.id,{...p,live:false}]));
+      for(const p of live||[]){if(p.project===project)map.set(p.id,{...p,live:known===true});else if(known&&p.project)map.delete(p.id)}
+      return [...map.values()];
+    }
+    export function projectPlanDisplay(plan,cards){
+      if(!plan?.live)return {color:WORKFLOW_PALETTE.unknown,label:'Последний статус: '+(PLAN_CHIP[plan?.status]||plan?.status||'неизвестен')};
+      const state=planWorkflowState(plan,cards);
+      return {color:workflowColor(state),label:state==='terminal'?(PLAN_CHIP[plan.status]||plan.status):workflowCardLabel(state,'plan')};
+    }
+    const PROJECT_STATUS_ORDER=['owner','running','waiting','deferred'];
+    function ProjectStatusLine({counts}){
+      return counts?h('div',{className:'ahp-project-statuses'},PROJECT_STATUS_ORDER.map(k=>h('span',{key:k,style:{color:counts[k]?workflowColor(k):undefined}},h('b',null,counts[k]),' '+workflowLabel(k)))):h('span',{className:'ahp-project-unknown'},'Текущие статусы неизвестны');
+    }
+    export function goalRequestText(mode,goal,idea){
+      const text=typeof idea==='string'?idea.trim():'';
+      if(!text||text.length>1500||!['new','edit'].includes(mode))return '';
+      if(mode==='edit'&&(!goal||!goalSlug(goal.id)||!goalText(goal.title,120)))return '';
+      const start=mode==='edit'?'Измени цель '+goal.id+' («'+goal.title+'»): ':'Новая цель: ';
+      return start+text+'\n\nПомоги уточнить измеримый результат, срок и ограничения, связать с существующими планами и задачами, предложить ближайшее действие. Не создавай дубли. Согласуй изменения со мной; сохрани цель локально в AI-Hub.';
+    }
+    export function goalArchiveRequest(mode,goal){
+      if(!goal||!goalSlug(goal.id)||!['archive','restore'].includes(mode)||(mode==='archive'&&goal.archived)||(mode==='restore'&&!goal.archived))return '';
+      return (mode==='archive'?'Архивируй цель ':'Восстанови цель ')+goal.id+'. Не изменяй и не удаляй связанные планы и задачи. Сохрани локальный снимок перед изменением; подтверди состояние цели после проверки.';
+    }
+    export function goalComposerAvailable(mode,goal){return mode==='new'||mode==='edit'&&Boolean(goal&&!goal.archived&&goalSlug(goal.id)&&goalText(goal.title,120))||Boolean(goalArchiveRequest(mode,goal))}
+    export function goalComposerMatches(mode,goal,target){return goalComposerAvailable(mode,goal)&&(mode==='new'||goal?.id===target)}
+    function GoalArchiveComposer({mode,goal,onCopy,onClose}){
+      const [state,setState]=React.useState(''),request=goalArchiveRequest(mode,goal);
+      return h('section',{className:'ahp-goal-composer','aria-label':mode==='archive'?'Архивировать цель':'Восстановить цель'},
+        h('div',{className:'ahp-goal-composer-head'},h('h3',null,mode==='archive'?'Убрать цель в архив?':'Вернуть цель в работу?'),h('button',{type:'button',className:'ahp-btn',onClick:onClose},'Закрыть')),
+        h('strong',null,goal.title),h('p',null,mode==='archive'?'Планы, задачи и история сохраняются. Цель исчезнет из активного списка и меток, но её можно вернуть.':'Цель снова появится в списке активных. Статусы планов и задач не изменятся.'),
+        h('button',{type:'button',className:'ahp-btn ahp-goal-primary',disabled:!request,onClick:async()=>setState(await onCopy(request)?'copied':'manual')},'Скопировать запрос для ИИ'),
+        h('p',{role:'status'},state==='copied'?'Вставь запрос в чат координатора.':state==='manual'?'Скопируй запрос вручную.':'Локальная запись изменится только после явного запроса в чате.'),
+        state==='manual'&&h('textarea',{readOnly:true,value:request,rows:3,'aria-label':'Готовый запрос для ручного копирования'}));
+    }
+    function GoalComposer({mode,goal,onCopy,onClose}){
+      const [idea,setIdea]=React.useState('');
+      const [ready,setReady]=React.useState('');
+      const editing=mode==='edit',request=goalRequestText(mode,goal,idea);
+      return h('section',{className:'ahp-goal-composer','aria-label':editing?'Изменить цель':'Новая цель'},
+        h('div',{className:'ahp-goal-composer-head'},h('h3',null,editing?'Что изменить в цели?':'Чего ты хочешь достичь?'),h('button',{type:'button',className:'ahp-btn',onClick:onClose,'aria-label':'Закрыть создание цели'},'Закрыть')),
+        h('p',null,editing?'Цель: «'+goal.title+'». Напиши только то, что меняется.':'Опиши цель своими словами. Не обязательно заранее придумывать метрики и план.'),
+        h('label',null,h('span',{className:'ahp-goal-kicker'},editing?'Изменения':'Твоя цель'),
+          h('textarea',{value:idea,maxLength:1500,rows:3,placeholder:editing?'Например, перенести срок или скорректировать показатель':'Например, хочу освоить новый навык и применять его каждый день',onChange:e=>{setIdea(e.target.value);setReady('')}})),
+        h('div',{className:'ahp-goal-composer-actions'},h('button',{type:'button',className:'ahp-btn ahp-goal-primary',disabled:!request,onClick:async()=>{const ok=await onCopy(request);setReady(ok?'copied':'manual')}},'Скопировать запрос для ИИ'),h('span',{className:'ahp-goal-composer-count'},idea.length+' / 1500')),
+        h('p',{role:'status'},ready==='copied'?'Вставь запрос в чат Dot или другого оркестратора. После обсуждения он сохранит согласованную цель.':ready==='manual'?'Буфер обмена недоступен. Выдели текст ниже и скопируй вручную.':'Это черновик: ничего не отправляется и не сохраняется автоматически.'),ready==='manual'&&h('textarea',{readOnly:true,value:request,rows:5,'aria-label':'Готовый запрос для ручного копирования'}));
+    }
+    function GoalsView({data,known,cards,onOpenCard,onCopy}) {
+      const [selected,setSelected]=React.useState('');
+      const [compose,setCompose]=React.useState('');
+      const [showArchive,setShowArchive]=React.useState(false);
+      const [composeTarget,setComposeTarget]=React.useState('');
+      const composer=g=>goalComposerMatches(compose,g,composeTarget)&&h(['archive','restore'].includes(compose)?GoalArchiveComposer:GoalComposer,{key:compose+(g?.id||''),mode:compose,goal:g,onCopy,onClose:()=>setCompose('')});
+      if(!validGoals(data))return h('section',{className:'ahp-goals'},
+        h('h2',null,'Цели'),h('div',{className:'ahp-goal-empty',role:'status'},'Цели пока не настроены или файл недоступен. Сформулируйте цель в чате с координатором. Он предложит измеримый результат, план и ближайшее действие после вашего подтверждения.'),
+        h('button',{type:'button',className:'ahp-btn ahp-goal-primary',onClick:()=>setCompose('new')},'Новая цель'),composer(null));
+      if(!data.goals.length)return h('section',{className:'ahp-goals'},h('h2',null,'Цели'),h('p',null,'У вас пока нет целей. Начните с того, чего хотите достичь.'),h('button',{type:'button',className:'ahp-btn ahp-goal-primary',onClick:()=>setCompose('new')},'Новая цель'),composer(null));
+      const archived=data.goals.filter(g=>g.archived===true),active=data.goals.filter(g=>!g.archived),visible=showArchive?archived:active;
+      const toggle=()=>{setShowArchive(!showArchive);setSelected('');setCompose('')};
+      const archiveToggle=h('button',{type:'button',className:'ahp-btn ahp-goal-manage-edit',onClick:toggle},showArchive?'Активные цели · '+active.length:'Архив · '+archived.length);
+      if(!visible.length)return h('section',{className:'ahp-goals'},h('h2',null,showArchive?'Архив целей':'Активные цели'),h('p',null,showArchive?'Архив пока пуст.':'Все цели в архиве. Можно восстановить одну из них или сформулировать новую.'),h('div',{className:'ahp-goal-manage'},archiveToggle,h('button',{type:'button',className:'ahp-btn ahp-goal-manage-new',onClick:()=>setCompose('new')},'Новая цель')),composer(null));
+      const g=visible.find(g=>g.id===selected)||visible[0],fmt=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
+      const linked=id=>cards.get(id);
+      const stateFor=id=>goalCardState(id,cards,known);
+      const refButton=id=>{const c=linked(id),path=c?.path||g.refPaths?.[id],s=stateFor(id);return h('button',{key:id,type:'button',className:'ahp-btn ahp-goal-ref',disabled:!goalPathOk(id,path),onClick:()=>onOpenCard(c?.path?c:{id,path}),title:c?.title||id},h('span',null,id),h('span',{className:'ahp-goal-status '+s.kind},s.label))};
+      const next=linked(g.next.task),nextPath=next?.path||g.refPaths?.[g.next.task],nextState=stateFor(g.next.task),nextDone=known&&next&&['COMPLETED','CANCELLED','FAILED'].includes(next.status);
+      return h('section',{className:'ahp-goals','aria-label':'Цели владельца'},
+        h('div',{className:'ahp-goal-heading'},h('div',null,h('span',{className:'ahp-goal-kicker'},(g.archived?'В архиве · ':'Моя цель · ')+g.deadline),h('h2',null,g.title),h('p',null,g.why)),
+          h('div',{className:'ahp-goal-switch'},visible.length>1&&h('select',{'aria-label':'Выбрать цель',value:g.id,onChange:e=>{setSelected(e.target.value);setCompose('')}},visible.map(x=>h('option',{key:x.id,value:x.id},x.title))),h('span',{className:'ahp-goal-tag'},g.project),h('div',{className:'ahp-goal-manage'},h('button',{type:'button',className:'ahp-btn ahp-goal-manage-new',onClick:()=>setCompose(compose==='new'?'':'new')},'＋ Новая цель'),!g.archived&&h('button',{type:'button',className:'ahp-btn ahp-goal-manage-edit',onClick:()=>{setComposeTarget(g.id);setCompose(compose==='edit'?'':'edit')}},'Изменить'),h('button',{type:'button',className:'ahp-btn ahp-goal-manage-edit',onClick:()=>{setComposeTarget(g.id);setCompose(g.archived?'restore':'archive')}},g.archived?'Восстановить':'Архивировать'),archiveToggle))),
+        composer(g),
+        h('div',{className:'ahp-goal-metrics'},g.metrics.map((m,i)=>h('article',{className:'ahp-goal-metric',key:i},h('span',null,m.label),h('strong',null,fmt.format(m.target)+' '+m.unit),
+          h('span',{className:'ahp-goal-period'},m.period),m.actual===null?h('div',{className:'ahp-goal-metric-note'},'Факт пока не подтверждён'):h(React.Fragment,null,h('div',{className:'ahp-goal-progress','aria-label':'Подтверждённый прогресс',role:'progressbar','aria-valuemin':0,'aria-valuemax':100,'aria-valuenow':Math.min(100,Math.round(m.actual/m.target*100))},h('i',{style:{width:Math.min(100,m.actual/m.target*100)+'%'}})),h('div',{className:'ahp-goal-metric-note'},'Факт: '+fmt.format(m.actual)+' '+m.unit+' · '+m.asOf+' · '+m.evidence))))),
+        h('div',{className:'ahp-goal-overview','aria-label':'Этапы года'},g.stages.map((stage,i)=>{
+          const evidence=goalStageEvidence(stage,cards,known),done=!!evidence&&evidence!=='Требует перепроверки';
+          return h('button',{key:stage.id,type:'button',className:'ahp-btn ahp-goal-overview-step '+(done?'done':stage.id===g.currentStage?'current':''),onClick:()=>document.getElementById('ahp-goals-stage-'+g.id+'-'+stage.id)?.scrollIntoView({block:'start',behavior:'auto'}),title:stage.title},h('i',{'aria-hidden':'true'},done?'✓':String(i+1)),h('span',null,stage.period))})),
+        !g.archived&&h('article',{className:'ahp-goal-next'},h('div',{className:'ahp-goal-nextbody'},h('div',{className:'ahp-goal-kicker'},'Ближайшее действие'),h('h3',null,nextDone?'Следующий шаг нужно уточнить':g.next.title),
+          h('p',null,nextDone?'Предыдущая задача завершена или остановлена. Координатор сверит результат и предложит следующее действие.':g.next.detail),
+          h('div',{className:'ahp-goal-nextmeta'},h('span',null,g.next.when+' · '+g.next.duration),h('span',{className:'ahp-goal-status '+nextState.kind},nextState.label))),
+          h('button',{type:'button',className:'ahp-btn ahp-goal-primary',disabled:!goalPathOk(g.next.task,nextPath),onClick:()=>onOpenCard(next?.path?next:{id:g.next.task,path:nextPath})},nextDone?'Открыть предыдущую задачу':!known||!next?'Открыть карточку':'Открыть инструкцию')),
+        !known&&h('p',{role:'status',className:'ahp-goal-warning'},'Статусы задач и планов сейчас неизвестны. Этапы показывают сохранённую дорожную карту, не активность в реальном времени.'),
+        h('div',{className:'ahp-goal-maphead'},h('h3',null,'Дорожная карта'),h('span',null,'Планы: ',g.planRefs.map(refButton))),
+        h('ol',{className:'ahp-goal-road'},g.stages.map((s,i)=>{
+          const evidence=goalStageEvidence(s,cards,known),done=!!evidence&&evidence!=='Требует перепроверки',current=s.id===g.currentStage;
+          return h('li',{key:s.id,id:'ahp-goals-stage-'+g.id+'-'+s.id,className:'ahp-goal-stage '+(done?'done':current?'current':'future')},h('div',{className:'ahp-goal-stage-node','aria-hidden':true},done?'✓':String(i+1).padStart(2,'0')),
+            h('div',{className:'ahp-goal-stage-body'},h('div',{className:'ahp-goal-stage-head'},h('span',{className:'ahp-goal-stage-period'},s.period),h('span',{className:'ahp-goal-stage-label'},evidence|| (current?'Текущий этап':'Запланировано'))),
+              h('h3',null,s.title),h('p',null,s.detail),s.completedEvidence&&h('small',{className:'ahp-goal-metric-note'},s.completedEvidence.result),s.refs.length>0&&!s.steps?.length&&h('div',{className:'ahp-goal-refs'},s.refs.map(refButton)),
+              s.steps?.length>0&&h('details',{open:current||undefined,className:'ahp-goal-steps'},h('summary',null,'Действия этапа'),h('div',null,s.steps.map((f,j)=>h('div',{key:j,className:'ahp-goal-step'},h('span',null,f.when),h('div',null,h('strong',null,f.title),h('p',null,f.detail)),f.ref?refButton(f.ref):h('span',{className:'ahp-goal-status unknown'},'Запланировано')))))))})),
+        h('div',{className:'ahp-goal-foot'},h('span',null,'Цель обновлена '+g.updated+' · результаты отмечаются по фактам, планы и задачи не дублируются.')));
     }
 
     function SearchBox({ value, onChange, label }) {
@@ -908,7 +1083,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           key: 'work',
           label: 'в работе',
           value: props.taskKnown===false?'—':String(props.workingTasks || 0),
-          color:props.taskKnown===false?WORKFLOW_PALETTE.unknown:'#3b82c4',
+          color:props.taskKnown===false?WORKFLOW_PALETTE.unknown:WORKFLOW_PALETTE.running,
           hint: props.taskKnown===false?"Текущий статус неизвестен":props.workingTasks ? 'Активные задачи' : 'Нет активных задач',
           title: 'Задачи в статусе RUNNING. Ревью и согласование '
             + 'ждут владельца и считаются в «ждут меня».',
@@ -1467,6 +1642,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h('span', { style: { display: 'flex', flexWrap: 'wrap', gap: '2px 6px', alignItems: 'baseline', minWidth: 0 } },
               h('span', { style: { fontFamily: mono, fontSize: 11.5, ...muted, flexShrink: 0 } }, item.id),
               h('span', { className: 'ahp-name', title: item.title }, item.title),
+              h(GoalRowMark,{titles:props.goalTitles}),
               !known?statusChip(unknownTaskStatus,WORKFLOW_PALETTE.unknown,unknownTaskStatus):(FINAL_STATUSES[item.status] && item.status !== 'FAILED') ? null : taskChip(item)),
             h('span', { style: { ...muted, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
               [...parts,known?props.queueReason:null].filter(Boolean).join(' · ')))),
@@ -1580,6 +1756,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h('span', { style: { display: 'flex', flexWrap: 'wrap', gap: '2px 6px', alignItems: 'baseline', minWidth: 0 } },
               h('span', { style: { fontFamily: mono, fontSize: 11.5, ...muted, flexShrink: 0 } }, item.id),
               h('span', { className: 'ahp-name', title: item.title }, item.title),
+              h(GoalRowMark,{titles:props.goalTitles}),
               statusChip(known?shown:unknownTaskStatus,known?(workflow?workflowColor(workflow):PLAN_COLOR[shown]):WORKFLOW_PALETTE.unknown,known?(workflow?displayStage:PLAN_CHIP[shown]):unknownTaskStatus)),
             h('span', { style: { ...muted, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
               parts.join(' · ')),
@@ -2498,7 +2675,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 
     function ProjectPulse(props) {
       const values = [
-        { label: 'проектов', value: String(props.total), hint: `активных ${props.active}` },
+        { label: 'проектов', value: String(props.total), hint: `с активностью ${props.active}` },
         { label: 'в рабочем цикле', value: String(props.wip), hint: 'включая проверку и ожидание' },
         { label: 'ждут меня', value: String(props.waiting), hint: 'задачи и планы' },
         { label: 'за период', value: h(ProjectAmount, { money: props.money }) },
@@ -2541,7 +2718,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
     function ProjectsView(props) {
       const data = props.data
       const [query, setQuery] = React.useState('')
-      const [projectFilter, setProjectFilter] = React.useState('all')
+      const [projectFilter, setProjectFilter] = React.useState('auto')
       const [sort, setSort] = React.useState('priority')
       if (!data || !Array.isArray(data.projects)) {
         return h('div', { style: { ...cardStyle, display: 'grid', gap: 4 } },
@@ -2558,22 +2735,20 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const blocksById = new Map(all.map(project => [project.id, projectBlock(project, periodKey)]))
       const moneyById = new Map([...blocksById].map(([id, block]) => [id, getMoney(block)]))
       const needle = query.trim().toLowerCase()
+      const currentActive=p=>{const c=projectTaskCounts(props.openTasks,p.id,props.countsKnown);return c?c.owner+c.running+c.waiting>0||projectIsActive(p):projectIsActive(p)}
+      const effectiveFilter=projectFilter==='auto'?'all':projectFilter
       const visible = all.filter(project => {
-        if (projectFilter === 'active' && !projectIsActive(project)) return false
-        if (projectFilter === 'issues' && !project.attention?.length && !project.tasks?.blocked && !project.tasks?.waiting) return false
+        if (effectiveFilter === 'active' && !currentActive(project)) return false
+        if (effectiveFilter === 'issues' && !(project.attention||[]).some(r=>!['owner','blocked'].includes(r.code)) && !((props.openTasks||[]).some(t=>props.countsKnown&&t.project===project.id&&(taskWorkflowState(t)==='owner'||t.status==='BLOCKED')))) return false
         if (!needle) return true
         return [project.id, project.title, project.workdir, project.passport]
           .filter(Boolean).join(' ').toLowerCase().indexOf(needle) >= 0
       })
-      const priority = p => p.tasks?.blocked ? 3 : p.tasks?.waiting ? 2 : p.attention?.length ? 1 : 0
+      const countsFor=p=>projectTaskCounts(props.openTasks,p.id,props.countsKnown);
+      const priority=p=>{const c=countsFor(p);return c?.owner?4:c?.running?3:c?.waiting?2:p.attention?.length?1:0};
       visible.sort((a, b) => (sort === 'money'
         ? (moneyById.get(b.id).total ?? -1) - (moneyById.get(a.id).total ?? -1)
         : sort === 'recent' ? 0 : priority(b) - priority(a)) || (b.activity?.last || 0) - (a.activity?.last || 0))
-      const activeCount = all.filter(projectIsActive).length
-      const wip = all.reduce((sum, project) => sum + ((project.tasks && project.tasks.wip) || 0), 0)
-      const waiting = all.reduce((sum, project) => sum
-        + ((project.tasks && project.tasks.waiting) || 0)
-        + ((project.plans && project.plans.draft) || 0), 0)
       const looseBlock = data.unattributed?.periods?.[periodKey]
         || (periodKey === 'all' ? data.unattributed : null)
       const unattributed = getMoney(looseBlock)
@@ -2607,8 +2782,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       moneyRows.sort((a, b) => (b.value.total ?? -Infinity) - (a.value.total ?? -Infinity))
 
       return h(React.Fragment, null,
-        h(ProjectCostGuide, { perPercent: props.perPercent }),
-        h(ProjectPulse, { total: all.length, active: activeCount, wip, waiting, money: portfolioMoney }),
+        h('div',{className:'ahp-reference-head'},h('div',null,h('h2',null,'Проекты'),h('p',null,'Состояние рабочих направлений и затраты. Открой проект, чтобы увидеть его задачи и планы.')),h('div',{className:'ahp-reference-aside'},h('strong',null,all.length),h('span',null,'проектов'))),
 
         h(PanelSection, {
           title: 'Портфель',
@@ -2619,15 +2793,15 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         },
           h(ProjectPeriodTabs, { value: periodKey, onChange: props.onPeriod }),
           h(SearchBox, { value: query, onChange: setQuery, label: 'Название или папка проекта' }),
-          h(FilterBar, { value: projectFilter, onChange: setProjectFilter, label: 'Проекты',
-            entries: [['all', 'Все'], ['active', 'Активные'], ['issues', 'С проблемами']] }),
+          h(FilterBar, { value: effectiveFilter, onChange: setProjectFilter, label: 'Проекты',
+            entries: [['all', 'Все'], ['active', 'С активностью'], ['issues', 'Требуют внимания']] }),
           h('label', { style: small }, 'Сначала ', h('select', { value: sort,
             style: { color: 'inherit', background: 'transparent', font: 'inherit', borderRadius: 6, padding: 3 },
             onChange: e => setSort(e.target.value) },
             h('option', { value: 'priority' }, 'важные'), h('option', { value: 'recent' }, 'недавние'),
             h('option', { value: 'money' }, 'с большими расходами'))),
           visible.length
-            ? h('div', { style: { display: 'grid', gap: 1 } },
+            ? h('div', { className:'ahp-project-grid' },
                 visible.map(project => {
                   const money = moneyById.get(project.id)
                   const block = blocksById.get(project.id)
@@ -2642,24 +2816,16 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                     onClick: () => props.onOpenProject(project),
                     title: [project.workdir, projectMoneyTitle(money), project.activity?.text].filter(Boolean).join(' · '),
                   },
-                    h('span', { className: 'ahp-filters' }, statusDot(tasks.blocked ? 'BLOCKED' : 'QUEUED', traffic.color),
-                      h('strong', null, project.title || project.id), h('b', { className: 'ahp-num' }, h(ProjectAmount, { money, passive: true, alignEnd: true }))),
-                    h('span', { className: 'ahp-filters', style: { fontSize: 11.5 } },
-                      'В работе ' + (tasks.wip || 0) + ' · Закрыто ' + (block?.closed ?? '—'),
-                      waitingCount > 0 && h('span', { className: 'ahp-chip' }, 'Ждут ' + waitingCount),
-                      tasks.blocked > 0 && h('span', { className: 'ahp-chip' }, 'Блокировки ' + tasks.blocked)),
-                    h('span', { style: small }, [project.activity?.day, ...(traffic.reasons || []).map(r => r.text)].filter(Boolean).join(' · ')),
-                    h(Layer, { source: project.passport || 'projects/' }))
+                    h('span',{className:'ahp-project-title'},h('strong',null,project.title||project.id),h('span',{className:'ahp-project-arrow','aria-hidden':'true'},'›')),
+                    h(ProjectStatusLine,{counts:countsFor(project)}),
+                    h('span',{className:'ahp-project-meta'},h('span',null,'Закрыто за период: '+(block?.closed??'—')),h('b',{className:'ahp-num'},h(ProjectAmount,{money,passive:true,alignEnd:true}))),
+                    project.activity?.day&&h('span',{className:'ahp-project-date'},'Последнее изменение '+project.activity.day),
+                    (traffic.reasons||[]).filter(r=>!['owner','blocked'].includes(r.code)).map(r=>h('span',{key:r.code,className:'ahp-project-date'},r.text)))
                 }))
             : h('div', { style: { ...muted, fontSize: 11.5, padding: '1px 0' } },
                 'Проекты не найдены')),
-        h(PanelSection, {
-          title: 'Расходы всех проектов',
-          dot: DATA.api,
-          ariaLabel: 'Деньги по проектам',
-          right: h('div', { style: { fontSize: 10.5, ...muted } }, periodText),
-        },
-          h(ProjectMoneyRows, { rows: moneyRows })))
+        h('details',{className:'ahp-goal-empty'},h('summary',null,'Расходы всех проектов · '+periodText),
+          h('div',{className:'ahp-project-meta'},h('strong',null,'Итого за период'),h(ProjectAmount,{money:portfolioMoney})),h(ProjectCostGuide,{perPercent:props.perPercent}),h(ProjectMoneyRows,{rows:moneyRows})))
     }
 
     function ProjectQueueGroup(props) {
@@ -2790,6 +2956,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const tasks = project.tasks || {}
       const plans = project.plans || {}
       const traffic = projectTraffic(project)
+      const projectPlans=mergeProjectPlans(project.plans_list,props.livePlans,project.id,props.countsKnown);
       const spendTasks = (props.spend && props.spend.tasks) || {}
       const projectTasks = (props.tasks || []).filter(item => item.project === project.id)
       const costRows = projectTasks.map(item => {
@@ -2825,12 +2992,13 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           dot: traffic.color,
           ariaLabel: 'Карточка проекта',
           right: h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
-            statusChip(project.id ? 'ACTIVE' : 'QUEUED', traffic.color),
+            
             h('span', { style: { fontSize: 10.5, ...muted } }, project.id)),
         },
           h('div', { style: { display: 'grid', gap: 2, minWidth: 0 } },
-            h('div', { style: { fontSize: 13, fontWeight: 600 } }, project.title || project.id),
-            h('button', { type: 'button', className: 'ahp-btn ahp-action', onClick: props.onCapabilities }, 'Возможности проекта'),
+            h('h2',{className:'ahp-project-detail-title'},project.title||project.id),
+            h('button', { type: 'button', className: 'ahp-btn ahp-action ahp-project-capability', onClick: props.onCapabilities }, 'Возможности проекта'),
+            h('details',{className:'ahp-goal-empty'},h('summary',null,'Рабочая папка и окружение'),
             project.workdir
               ? h('div', { style: { fontFamily: mono, fontSize: 10.5, ...muted, overflowWrap: 'anywhere' } },
                   project.workdir)
@@ -2838,7 +3006,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             (project.environment || []).map((line, index) => h('div', {
               key: 'env-' + index,
               style: { fontSize: 10.5, ...muted, overflowWrap: 'anywhere' },
-            }, line)),
+            }, line))),
             links.length
               ? h('div', { style: { display: 'flex', gap: 3, flexWrap: 'wrap' } },
                   links.map(link => h('button', {
@@ -2852,18 +3020,19 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               : h('div', { style: { ...muted, fontSize: 10.5 } }, 'Ссылок на документы нет'),
             h(ProjectPeriodTabs, { value: periodKey, onChange: props.onPeriod }),
             project.commands
-              ? h('div', { style: { display: 'grid', gap: 1, marginTop: 2 } },
+              ? h('details',{className:'ahp-goal-empty'},h('summary',null,'Команды'),
                   h('div', { style: { fontSize: 10.5, ...muted } }, 'Команды: ',
                     copyButton(project.commands.list, 'Скопировать команду списка задач')),
                   h('div', { style: { fontSize: 10.5, ...muted } }, 'Новая задача: ',
                     copyButton(project.commands.create, 'Скопировать команду новой задачи')))
               : null)),
 
+        h('details',{className:'ahp-goal-empty'},h('summary',null,'Показатели проекта · последняя сводка'),
         h('div', {
           style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 92px), 1fr))', gap: 4 },
           'aria-label': 'KPI проекта',
         },
-          h(StatBox, { label: 'открыто', value: String(tasks.open || 0), hint: `в работе ${tasks.wip || 0}` }),
+          h(StatBox, { label: 'открыто', value: String(tasks.open || 0), hint: `в цикле ${tasks.wip || 0}` }),
           h(StatBox, { label: 'ждут', value: String(tasks.waiting || 0), hint: `планы ${plans.draft || 0}` }),
           h(StatBox, { label: 'блок', value: String(tasks.blocked || 0), hint: tasks.blocked ? 'нужно решение' : 'нет' }),
           h(StatBox, { label: 'закрыто', value: String(block?.closed ?? '—'), hint: `за ${periodText}` }),
@@ -2874,17 +3043,17 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             label: 'деньги в WIP',
             value: h(ProjectAmount, { money: wipMoney }),
             hint: 'за всё время · ' + (wipRows.length ? 'задач ' + wipRows.length : 'нет данных'),
-          })),
+          }))),
 
-        h(PanelSection, {
-          title: 'Светофор',
+        traffic.reasons.some(r=>!['owner','blocked'].includes(r.code))&&h(PanelSection, {
+          title: 'Дополнительные предупреждения',
           dot: traffic.color,
           ariaLabel: 'Светофор проекта',
-          right: h('div', { style: { fontSize: 10.5, ...muted } }, traffic.label),
+          
         },
-          traffic.reasons.length
+          traffic.reasons.filter(r=>!['owner','blocked'].includes(r.code)).length
             ? h('div', { style: { display: 'grid', gap: 2 } },
-                traffic.reasons.map(reason => h('div', {
+                traffic.reasons.filter(r=>!['owner','blocked'].includes(r.code)).map(reason => h('div', {
                   key: reason.code + reason.text,
                   style: { display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 11.5, minWidth: 0 },
                 },
@@ -2895,51 +3064,22 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                     },
                   }),
                   h('span', { style: { overflowWrap: 'anywhere' } }, reason.text))))
-            : h('div', { style: { ...muted, fontSize: 11.5 } }, 'В норме: причин для внимания нет')),
+            : h('div', { style: { ...muted, fontSize: 11.5 } }, 'Нет дополнительных предупреждений в сводке')),
 
-        h(PanelSection, {
-          title: 'Очередь и последовательность',
-          dot: DATA.api,
-          ariaLabel: 'Очередь проекта',
-        },
-          h(ProjectQueueGroup, {
-            title: 'Сейчас', dot: DATA.api, items: (queue.now || []).filter(t=>!eventIds.has(t.id)), empty: 'В работе задач нет',
-            spendTasks, rates: props.rates, perPercent: props.perPercent, ratesDaily: props.ratesDaily,
-            onOpenCard: props.onOpenCard, onStats: props.onStats,
-          }),
-          eventItems.length>0 && h(ProjectQueueGroup, {
-            title: 'В ожидании', dot:WORKFLOW_PALETTE.waiting, items:eventItems, spendTasks, rates: props.rates,
-            perPercent:props.perPercent, ratesDaily:props.ratesDaily, onOpenCard:props.onOpenCard, onStats:props.onStats,
-          }),
-          h(ProjectQueueGroup, {
-            title: 'Далее', dot: '#8a6bbf', items: queue.next || [], empty: 'Очереди нет',
-            spendTasks, rates: props.rates, perPercent: props.perPercent, ratesDaily: props.ratesDaily,
-            onOpenCard: props.onOpenCard, onStats: props.onStats,
-          }),
-          h(ProjectQueueGroup, {
-            title: 'Ждут меня', dot: OWNER_WAITING_COLOR, items: queue.owner || [], empty: 'Ничего не ждут',
-            spendTasks, rates: props.rates, perPercent: props.perPercent, ratesDaily: props.ratesDaily,
-            onOpenCard: props.onOpenCard, onStats: props.onStats,
-          }),
-          h(ProjectQueueGroup, {
-            title: 'Блок', dot: DATA.danger, items: queue.blocked || [], empty: 'Блокировок нет',
-            spendTasks, rates: props.rates, perPercent: props.perPercent, ratesDaily: props.ratesDaily,
-            onOpenCard: props.onOpenCard, onStats: props.onStats,
-          }),
-          h(ProjectQueueGroup, {
-            title: 'Недавно закрыто', dot: DATA.ok, items: queue.recent || [], empty: 'Недавних закрытий нет',
-            spendTasks, rates: props.rates, perPercent: props.perPercent, ratesDaily: props.ratesDaily,
-            onOpenCard: props.onOpenCard, onStats: props.onStats,
-          })),
+        h(PanelSection,{title:'Задачи проекта',dot:DATA.api,ariaLabel:'Задачи проекта'},
+          h(ProjectStatusLine,{counts:projectTaskCounts(props.openTasks,project.id,props.countsKnown)}),
+          !props.countsKnown&&h('p',{role:'status',style:muted},'Снимок неполный или недоступен. Текущая очередь не подтверждена.'),
+          ...PROJECT_STATUS_ORDER.map(k=>({k,items:(props.openTasks||[]).filter(t=>t.project===project.id&&workflowBucket(taskWorkflowState(t))===k)})).filter(g=>g.items.length&&props.countsKnown).map(({k,items})=>h(ProjectQueueGroup,{key:k,title:workflowLabel(k),dot:workflowColor(k),items,spendTasks,rates:props.rates,perPercent:props.perPercent,ratesDaily:props.ratesDaily,onOpenCard:props.onOpenCard,onStats:props.onStats})),
+          h('details',{className:'ahp-goal-empty'},h('summary',null,'Недавно закрыто'),h(ProjectQueueGroup,{title:'История',dot:DATA.ok,items:queue.recent||[],empty:'Недавних закрытий нет',spendTasks,rates:props.rates,perPercent:props.perPercent,ratesDaily:props.ratesDaily,onOpenCard:props.onOpenCard,onStats:props.onStats}))),
 
-        (project.plans_list || []).length
+        projectPlans.length
           ? h(PanelSection, {
               title: 'Планы проекта',
               dot: OWNER_WAITING_COLOR,
               ariaLabel: 'Планы проекта как эпики',
-              right: h('div', { style: { fontSize: 10.5, ...muted } }, String(project.plans_list.length)),
+              right: h('div', { style: { fontSize: 10.5, ...muted } }, String(projectPlans.length)),
             },
-              (project.plans_list || []).map(plan => h('details', {
+              projectPlans.map(plan => h('details', {
                 key: plan.id,
                 style: { borderTop: '1px solid rgba(128,128,128,.18)', padding: '2px 0' },
               },
@@ -2950,13 +3090,13 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                   h('span', { className: 'ahp-chevron', style: { fontSize: 9, ...muted } }, '▶'),
                   h('span', { style: { fontFamily: mono, fontSize: 11, ...muted, flexShrink: 0 } }, plan.id),
                   h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, plan.title),
-                  statusChip(plan.status, PLAN_COLOR[plan.status])),
+                  statusChip(plan.status,projectPlanDisplay(plan,props.planCardsById).color,projectPlanDisplay(plan,props.planCardsById).label)),
                 h('div', { style: { display: 'grid', gap: 2, padding: '2px 0 4px 12px' } },
-                  plan.waiting && plan.waiting.text
+                  plan.live&&plan.waiting && plan.waiting.text
                     ? h('div', { style: { fontSize: 10.5, color: plan.waiting.on === 'owner' ? OWNER_WAITING_COLOR : muted } },
                         plan.waiting.on === 'owner' ? `нужно от вас: ${plan.waiting.text}` : `у агента: ${plan.waiting.text}`)
                     : null,
-                  plan.next_step
+                  plan.live&&plan.next_step
                     ? h('div', { style: { fontSize: 10.5, ...muted } }, `следующий шаг: ${plan.next_step}`)
                     : null,
                   (plan.steps || []).map(step => h('div', {
@@ -2977,7 +3117,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                   }, 'открыть план')))))
           : null,
 
-        h(PanelSection, {
+        h('details',{className:'ahp-goal-empty ahp-project-history'},h('summary',null,'История и динамика проекта'),        h(PanelSection, {
           title: 'Таймлайн',
           dot: DATA.ok,
           ariaLabel: 'Таймлайн проекта',
@@ -2991,7 +3131,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           dot: '#8a6bbf',
           ariaLabel: 'Динамика проекта по неделям',
         },
-          h(ProjectDynamics, { rows: project.dynamics || [] })),
+          h(ProjectDynamics, { rows: project.dynamics || [] }))),
 
         h(PanelSection, {
           title: 'Деньги за период',
@@ -3975,15 +4115,16 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const sourceButton = (path) => h('button', {
         key: path, type: 'button', className: 'ahp-link ahp-rules-source',
         onClick: () => onOpenFile(path), title: 'Открыть ' + path,
-      }, path)
+      }, path.split('/').pop())
       const numberField = (label, value, setter, extra) => h('label', { className: 'ahp-rules-field' },
         h('span', null, label),
         h('input', { type: 'number', min: 0, value, onChange: event => setter(event.target.value), ...extra }))
 
       return h('section', { className: 'ahp-rules' },
         h('div', { className: 'ahp-rules-intro' },
-          h('h2', null, 'Как работает AI-Hub'),
-          h('p', null, 'Короткая справка о целях и действующих правилах. Точные условия — по ссылкам на источники.')),
+          h('h2', null, 'Принципы работы'),
+          h('p', null, 'От цели до проверенного результата. Точные правила и их источники ниже.'),h('div',{className:'ahp-rule-flow'},['Цель','План','Задача','Исполнение','Проверка'].map((x,i)=>h('span',{key:x},h('i',null,i+1),x)))),
+        h(SearchBox, { value: query, onChange: setQuery, label: 'Поиск по правилам и источникам' }),
         h('details', { className: 'ahp-rules-budget', style: { order: 2 }, onToggle: event => setCalculatorOpen(event.currentTarget.open) },
           h('summary', null,
             h('strong', null, 'Бюджет инструкций'),
@@ -4044,11 +4185,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               h('p', null, 'Диапазон рассчитан локально по числу кириллических, латинских и прочих символов. Точное число зависит от токенизатора модели. В расчёт входят целые выбранные файлы. Системные инструкции ИИ-клиента и правила вне набора могут увеличить фактический вход.'),
               h('p', null, 'Запросы — вызовы модели, включая повторы с инструментами. Цена учитывает только входные токены и заданную долю кэша. Подписка учитывается отдельно по окнам и лимитам.'),
               h('p', null, 'Фактический вход может включать историю, инструменты и системные инструкции. Выходные токены, вызовы инструментов и цены подписки в эту оценку не входят.')))),
-        h(SearchBox, { value: query, onChange: setQuery, label: 'Поиск по правилам и источникам' }),
         h(FilterBar, { value: category, onChange: setCategory, label: 'Тема правил',
           entries: [['', 'Все'], ...RULE_GROUPS.map(([title]) => [title, title])] }),
         h('div', { style: small, role: 'status' }, groups.length + ' ' + pluralWord(groups.length, 'категория', 'категории', 'категорий') + ' · ' + count + ' ' + pluralWord(count, 'правило', 'правила', 'правил')),
-        groups.map(([title, rules]) => h('details', {
+        h('div',{className:'ahp-rule-grid'},groups.map(([title, rules]) => h('details', {
           key: title + (terms.length || category ? ':search' : ''), className: 'ahp-rules-category',
           open: terms.length || category ? true : undefined,
         },
@@ -4057,7 +4197,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             h('article', { key: name },
               h('h3', null, name),
               h('p', null, description),
-              h('div', { className: 'ahp-rules-sources' }, sources.map(sourceButton))))))),
+              h('div', { className: 'ahp-rules-sources' }, sources.map(sourceButton)))))))),
         !count ? h('p', null, 'Совпадений нет. Попробуйте другое слово или имя файла.') : null)
     }
 
@@ -4146,8 +4286,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
 
       // Every view subscribes only to the data it renders. Task freshness remains independent.
       const viewSources = {
-        coordination: ['tasks'], list: ['tasks','balances','economy','agents','attention','queue','spend'],
-        task: ['tasks','economy','attention','queue','spend'], projects: ['projects','economy'],
+        coordination: ['tasks','goals'], goals: ['tasks','goals'], list: ['tasks','goals','balances','economy','agents','attention','queue','spend'],
+        task: ['tasks','economy','attention','queue','spend'], projects: ['tasks','projects','economy'],
         project: ['tasks','projects','economy','spend'], analytics: ['balances','economy','spend'],
         capabilities: ['agents','projects'], agent: ['agents'], rules: [],
       }
@@ -4175,10 +4315,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
         }
         return Promise.all([
           read('balances',null), read('spend',undefined), read('economy',null), read('agents',null),
-          read('attention',null), read('queue',null), read('projects',null),
+          read('attention',null), read('queue',null), read('projects',null), read('goals',null),
           once('storage/version.json',()=>readJson(remote,'storage/version.json')).catch(()=>null),
           once('VERSION',()=>readWholeFile(remote,sessionId,'VERSION')).catch(()=>''),
-        ]).then(([balances, spend, economy, agentsData, attention, queue, projectsData, versionData, versionText]) => {
+        ]).then(([balances, spend, economy, agentsData, attention, queue, projectsData, goalsData, versionData, versionText]) => {
           // Only requested sources update state; missing unrequested reads never masquerade as failures.
           if (withSpend) spendReadAtRef.current = Date.now()
           setState(prev=>{
@@ -4186,7 +4326,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               versionCurrent:String(versionText||'').trim()||prev.versionCurrent||''}
             if(balances!==undefined){next.noBalances=!balances||Boolean(balances.__error);next.report=next.noBalances?null:balances}
             for(const [key,value] of Object.entries({economy,agentsData,attention,queue,spend}))if(value!==undefined)next[key]=value
-            if(projectsData!==undefined)next.projectsData=projectsData||prev.projectsData||null
+            if(projectsData!==undefined){next.projectsData=projectsData||prev.projectsData||null;next.projectsReadStatus=projectsData?'ok':'unavailable'}
+            if(goalsData!==undefined)next.goalsData=goalsData
             return next
           })
         }).catch(error=>setState(prev=>({...prev,status:'error',detail:String(error && error.message || error)})))
@@ -4282,6 +4423,8 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       const pausedPlansTotal = Math.max(Number(taskSource.plans?.paused?.total) || 0, pausedPlans.length)
       // Планы, которые стоят именно из-за владельца: остальным нужен агент.
       const { owner: ownerPlans, active: activePlans, working: workingPlans, waiting: eventPlans, cards: planCardsById, ownerTotal: ownerPlansTotal } = partitionPlanCards(taskSource)
+      const workGoalMarkers=goalWorkMarkers(state.goalsData,[...new Map([...recentPlans,...pausedPlans,...plans].map(p=>[p.id,p])).values()]);
+      const projectCountsKnown=taskKnown&&Number.isInteger(taskSource.open_tasks?.total)&&openTasks.length===taskSource.open_tasks.total;
       const spendTasks = (spend && spend.tasks) || {}
       const economy = state.economy || null
       const rates = (economy && economy.control && economy.control.rates) || {}
@@ -4314,8 +4457,10 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           await navigator.clipboard.writeText(command)
           setCopied('Скопировано')
           setTimeout(() => setCopied(current => current === 'Скопировано' ? '' : current), 1800)
+          return true
         } catch {
           setCopied('Скопируйте вручную · ' + command)
+          return false
         }
       }
 
@@ -4388,6 +4533,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
       // T-9000: пятая вкладка — «Проекты». Карточка проекта помнит, из какого
       // раздела её открыли, а деталь задачи — из какого проекта.
       const activeTab = view.name === 'coordination' ? 'coordination'
+        : view.name === 'goals' ? 'goals'
         : view.name === 'rules' ? 'rules'
         : view.name === 'capabilities' ? 'capabilities'
         : view.name === 'analytics' ? 'analytics'
@@ -4610,7 +4756,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           'Файл недоступен: ', state.detail,
           h('div', { style: { marginTop: 6, ...muted, fontFamily: mono, fontSize: 11.5 } }, 'py -3 -B tools/balances.py --out storage/balances.json')),
 
-        (activeTab === 'coordination' || report || state.tasksData || state.noBalances || showRules || projectsData) && h('div', {
+        (activeTab === 'goals' || activeTab === 'coordination' || report || state.tasksData || state.noBalances || showRules || projectsData) && h('div', {
           id: panelId,
           role: 'tabpanel',
           'aria-label': detailTitle ? `${activeTabLabel} · ${detailTitle}` : activeTabLabel,
@@ -4618,10 +4764,14 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           key: view.name + (view.id || ''), className: 'ahp-scroll' + (view.name === 'list' ? ' ahp-dashboard' : ''),
           style: { display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0, overflowY: 'auto', marginTop: -2 },
         },
-          view.name === 'coordination' && h(Coordination, {
-            tasks: taskSource, tasksLoading: taskReading, openCard, readObservation: props.readObservation,
+          view.name === 'goals' && h(GoalsView, {
+            data:state.goalsData,known:taskKnown,cards:new Map([...tasks,...openTasks,...plans,...pausedPlans,...recentPlans].map(c=>[c.id,c])),
+            onOpenCard:openCard,onCopy:copyCommand,
           }),
-          ['projects', 'rules'].includes(view.name) && h('details', {
+          view.name === 'coordination' && h(Coordination, {
+            tasks: taskSource, tasksLoading: taskReading, openCard, readObservation: props.readObservation, goalMarkers:goalPlanMarkers(state.goalsData),
+          }),
+          view.name==='rules' && h('details', {
             style: { ...cardStyle, fontSize: 12, flexShrink: 0, order: 5 } },
             h('summary', { style: { cursor: 'pointer' } }, 'Что обновляется вместе с пультом'),
             h('p', null, 'Общее · интерфейс, справка и сборщики данных из пакета кода.'),
@@ -4687,7 +4837,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               folderNote ? h('div', { style: { ...muted, fontSize: 10.5 } }, folderNote) : null,
               searching || !taskKnown ? null : taskTabValue === 'waiting' && ownerTasks.length
                 ? h('div', { style: { ...muted, fontSize: 10.5 } },
-                    `${ownerKindsHint} — решение за вами: согласовать или принять результат.`)
+                    `${ownerKindsHint} — откройте карточку: в ней указано действие, согласование или приёмка.`)
                 : taskTabValue === 'recent' && recentTotal > tasks.length
                   ? h('div', { style: { ...muted, fontSize: 10.5 } },
                       `показано ${tasks.length} из ${recentTotal} — остальные в папке tasks`)
@@ -4701,7 +4851,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
                 taskRowsToShow.length
                   ? taskRowsToShow.map(item => h('div', { key: 'task-' + item.id },
                       h(TaskRow, { item, spendTask: spendTasks[item.id], rates, perPercent, ratesDaily,
-                        onOpen: openCard, onStats: openStats, queueReason: item.status === 'QUEUED' ? waitingByTask.get(item.id)?.reason : null }),
+                        onOpen: openCard, onStats: openStats, goalTitles:workGoalMarkers.get(item.id), queueReason: item.status === 'QUEUED' ? waitingByTask.get(item.id)?.reason : null }),
                       h(TaskContext, { info: signals.details.get(item.id) })))
                   : h('div', { style: { ...muted, fontSize: 11.5, padding: '1px 0' } }, searching ? 'Совпадений нет' : !taskKnown?'Нет подтверждённого списка':taskEmptyText)),
               !searching && !runningOnly && taskTabValue === 'active' && openTotal > openTasks.length
@@ -4747,7 +4897,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
               },
                 planRowsToShow.length
                   ? planRowsToShow.map(item => h(PlanRow, {
-                      key: 'plan-' + item.id, item, onOpen: openCard, workflow:planWorkflowState(item,planCardsById),
+                      key: 'plan-' + item.id, item, onOpen: openCard, goalTitles:workGoalMarkers.get(item.id), workflow:planWorkflowState(item,planCardsById),
                     }))
                   : h('div', { style: { ...muted, fontSize: 11.5, padding: '1px 0' } },
                       searching ? 'Совпадений нет' : !taskKnown?'Нет подтверждённого списка':planTabValue === 'waiting' ? 'Планов, ждущих вашего решения, нет'
@@ -4807,8 +4957,9 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
             onCopy: copyCommand,
           }),
 
+          ['projects','project'].includes(view.name)&&state.projectsReadStatus==='unavailable'&&h('p',{role:'status',style:{color:'#f5bd59',margin:0}},'Снимок проектов не обновился. Показаны последние доступные данные, актуальные значения неизвестны.'),
           view.name === 'projects' && h(ProjectsView, {
-            data: projectsData,
+            data: projectsData, openTasks, countsKnown:projectCountsKnown,
             period,
             onPeriod: setPeriod,
             rates,
@@ -4820,7 +4971,7 @@ details[open] .ahp-chevron { transform: rotate(90deg); }
           view.name === 'project' && (projectCurrent
             ? h(ProjectView, {
                 project: projectCurrent,
-                tasks,
+                tasks, openTasks, countsKnown:projectCountsKnown, planCardsById, livePlans:[...recentPlans,...pausedPlans,...plans],
                 spend,
                 rates,
                 ratesDaily,

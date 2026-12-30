@@ -1235,17 +1235,30 @@ export function floorStackGeometry(count,width){
  const peek=spaced?card+6:Math.max(width<480?19:25,Math.min(card+6,Math.floor((width-card)/Math.max(1,count-1))));
  return {card,peek,spaced};
 }
-function FloorStack({rows,zone,tasksFresh,displayProjection,detailEvents,openCard}){
+// An owner goal is metadata on an existing plan, never an executor or
+// another graph node. The demo view must not expose goal titles.
+export function goalMarkerText(markers,id,tasksFresh,displayProjection){
+ const titles=tasksFresh&&!displayProjection&&PLAN_ID.test(id)&&markers instanceof Map?markers.get(id):null;
+ if(!Array.isArray(titles)||!titles.length)return null;
+ const clean=[...new Set(titles.filter(t=>typeof t==='string'&&t.trim()&&t.length<=120))];
+ if(!clean.length)return null;
+ return {short:clean.length===1?'Цель: '+clean[0]:'Цели: '+clean.length,full:(clean.length>1?'Цели':'Цель')+': '+clean.join(' / ')};
+}
+function GoalMarker({markers,id,tasksFresh,displayProjection}){
+ const value=goalMarkerText(markers,id,tasksFresh,displayProjection);if(!value)return null;
+ return h('span',{className:'ahpc-goal-marker',title:value.full,'aria-label':value.full},'◇ '+value.short);
+}
+function FloorStack({rows,zone,tasksFresh,displayProjection,detailEvents,openCard,goalMarkers}){
  const ref=React.useRef(null),size=useMapSize(ref),g=floorStackGeometry(rows.length,size.width);
  const bring=(el)=>{const root=ref.current;if(!root||!el)return;const b=root.getBoundingClientRect(),r=el.getBoundingClientRect();if(r.left<b.left)root.scrollLeft-=b.left-r.left;else if(r.right>b.right)root.scrollLeft+=r.right-b.right;};
  const nav=(event,i)=>{const key=event.key,idx=key==='ArrowRight'?i+1:key==='ArrowLeft'?i-1:key==='Home'?0:key==='End'?rows.length-1:null;if(idx===null)return;event.preventDefault();const next=ref.current?.querySelectorAll('.floorTask')[Math.max(0,Math.min(rows.length-1,idx))];if(next){bring(next);next.focus({preventScroll:true})}};
  return h('div',{ref,className:'mapFloorList floorStack','data-stack-count':rows.length,'data-stack-overlap':g.spaced?'no':'yes','aria-label':zone==='owner'?'Карточки, ждут меня':'Карточки в ожидании','style':{'--stack-card':g.card+'px','--stack-peek':g.peek+'px'},onWheel:e=>{if(ref.current&&ref.current.scrollWidth>ref.current.clientWidth&&Math.abs(e.deltaY)>Math.abs(e.deltaX))ref.current.scrollLeft+=e.deltaY}},h('div',{className:'floorStackTrack'},rows.map((r,i)=>{
-   const t=r.card,owner=zone==='owner',events=detailEvents(t);
+   const t=r.card,owner=zone==='owner',events=detailEvents(t),goal=r.plan?goalMarkerText(goalMarkers,t.id,tasksFresh,displayProjection):null;
    return h('div',{key:r.key,className:(owner?'mapNode':r.plan?'mapPlan':'mapNode')+' floorCard','data-owner-id':owner?t.id:undefined,'data-plan':!owner&&r.plan?t.id:undefined,'data-id':!owner&&!r.plan?t.id:undefined,'data-workflow':!tasksFresh?'unknown':zone,style:{zIndex:i+1}},
-    h('button',{className:(owner?'ownerTask ':'')+'floorTask',type:'button',disabled:!!displayProjection||!t.path,...events,onFocus:displayProjection?undefined:e=>{bring(e.currentTarget);events.onFocus?.(e)},onKeyDown:displayProjection?undefined:e=>{events.onKeyDown?.(e);nav(e,i)},'aria-label':displayProjection?undefined:[t.id,tasksFresh?r.kind:'Данные не свежие',t.title].filter(Boolean).join(' · ')},h('span',null,t.id+' · '+(tasksFresh?r.kind:'Данные не свежие')),h('strong',null,t.title||t.id)))
+    h('button',{className:(owner?'ownerTask ':'')+'floorTask',type:'button',disabled:!!displayProjection||!t.path,...events,onFocus:displayProjection?undefined:e=>{bring(e.currentTarget);events.onFocus?.(e)},onKeyDown:displayProjection?undefined:e=>{events.onKeyDown?.(e);nav(e,i)},'aria-label':displayProjection?undefined:[t.id,tasksFresh?r.kind:'Данные не свежие',t.title,goal?.full].filter(Boolean).join(' · ')},h('span',{className:'ahpc-floor-label'},t.id+' · '+(tasksFresh?r.kind:'Данные не свежие'),r.plan&&h(GoalMarker,{markers:goalMarkers,id:t.id,tasksFresh,displayProjection})),h('strong',null,t.title||t.id)))
  })));
 }
-export function Coordination({tasks, tasksLoading=false, openCard, readObservation, displayProjection=null}) {
+export function Coordination({tasks, tasksLoading=false, openCard, readObservation, displayProjection=null,goalMarkers=null}) {
   const [observation, setObservation] = React.useState(null)
   const [now, setNow] = React.useState(Date.now)
   const {data:roleData,tick:roleTick,status:roleStatus}=useRoleData(false,displayProjection)
@@ -1322,11 +1335,12 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
   const floorNarrow=size.width<680
   const plan=(p,floor=false)=>{
     const info=planInfo.get(p.id)
+    const goal=goalMarkerText(goalMarkers,p.id,tasksFresh,displayProjection)
     const dotPlan=liveDotPlans.has(p.id)
     const rolePlan=liveRolePlans.has(p.id)
     const livePlan=!floor&&!!(dotPlan||rolePlan)&&info?.state==='wait'
     return h('button',{key:p.id,className:'mapPlan','data-plan':p.id,'data-state':livePlan?'active':info?.state||'wait','data-workflow':!tasksFresh?'unknown':floor?'waiting':'running','data-dot-plan':!floor&&dotPlan?'yes':undefined,'data-role-plan':!floor&&rolePlan?'yes':undefined,'data-plan-overflow':working.some(b=>b.activePlanIds.includes(p.id)&&!allocation.visible.has(b.taskId))?'yes':undefined,disabled:!!displayProjection||!p.path,...detailEvents(p)},
-      h('b',{className:'microCardLabel','aria-label':p.id+' · '+(!tasksFresh?'Снимок устарел':floor?WORKFLOW_NAMES.waiting:WORKFLOW_NAMES.running)},h('span',{className:'microId'},p.id),h('span',{className:'microStatus'},' · '+(!tasksFresh?'Снимок устарел':floor?WORKFLOW_NAMES.waiting:WORKFLOW_NAMES.running))),h('span',{className:'mapTitle'},p.title||'Открыть план'),h('span',{className:'mapNote'},livePlan?'Работа наблюдается'+(dotPlan?' · Dot':''):info?.label||'Ожидает следующего шага'))
+      h('b',{className:'microCardLabel','aria-label':p.id+' · '+(!tasksFresh?'Снимок устарел':floor?WORKFLOW_NAMES.waiting:WORKFLOW_NAMES.running)+(goal?' · '+goal.full:'')},h('span',{className:'microId'},p.id),h('span',{className:'microStatus'},' · '+(!tasksFresh?'Снимок устарел':floor?WORKFLOW_NAMES.waiting:WORKFLOW_NAMES.running)),h(GoalMarker,{markers:goalMarkers,id:p.id,tasksFresh,displayProjection})),h('span',{className:'mapTitle'},p.title||'Открыть план'),h('span',{className:'mapNote'},livePlan?'Работа наблюдается'+(dotPlan?' · Dot':''):info?.label||'Ожидает следующего шага'))
   }
   function agentOrb(r){
     const label=agentLabel(r.event),whale=deepSeekWorker(r.event?.worker)||String(r.event?.confirmed_model||'').toLowerCase().startsWith('deepseek')
@@ -1370,7 +1384,7 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
   const part=partitionPlanCards(tasks)
   const ownerBar=ownerRows.length||part.ownerTotal?h('section',{className:'mapOwner mapFloor','data-snapshot-known':tasksFresh?'yes':'no','aria-label':'Ждут меня','data-expanded':'no'},
     h('h3',null,(tasksFresh?'Ждут меня · ':'Последние: ждут меня · ')+(part.ownerTotal+owner.length),h('small',null,'Планы '+part.ownerTotal+' · задачи '+owner.length)),
-    h(FloorStack,{rows:ownerRows,zone:'owner',tasksFresh,displayProjection,detailEvents,openCard}),part.ownerTotal>ownerPlans.length&&h('span',{className:'floorSnapshot'},'По доступному снимку')):null
+    h(FloorStack,{rows:ownerRows,zone:'owner',tasksFresh,displayProjection,detailEvents,openCard,goalMarkers}),part.ownerTotal>ownerPlans.length&&h('span',{className:'floorSnapshot'},'По доступному снимку')):null
   const activity=kernelActivity({roles,working,tasksFresh,sourceFresh:sourceFresh&&!observation?.truncated,roleData,roleStatus,now:roleNow,unconfirmedAt})
   const any=displayGroups.size>0
   // Show at most one plan and one task, then explicitly reveal the rest. Compact height is independent of queue length.
@@ -1379,10 +1393,10 @@ export function Coordination({tasks, tasksLoading=false, openCard, readObservati
   const waitingRows=[...waitingPlanRows.slice(0,1),...waitingTaskRows.slice(0,1),...waitingPlanRows.slice(1),...waitingTaskRows.slice(1)]
   const floor=waitingRows.length?h('section',{className:'mapFloor','data-snapshot-known':tasksFresh?'yes':'no','aria-label':WORKFLOW_NAMES.waiting,'data-expanded':'no'},
     h('h3',null,(tasksFresh?WORKFLOW_NAMES.waiting:'Последние: в ожидании')+' · '+waitingRows.length,h('small',null,'Планы '+floorPlans.length+' · задачи '+floorTasks.length)),
-    h(FloorStack,{rows:waitingRows,zone:'waiting',tasksFresh,displayProjection,detailEvents,openCard}),deferredButton(),!motionReady&&h('span',{className:'floorSnapshot'},'По доступному снимку')):null
+    h(FloorStack,{rows:waitingRows,zone:'waiting',tasksFresh,displayProjection,detailEvents,openCard,goalMarkers}),deferredButton(),!motionReady&&h('span',{className:'floorSnapshot'},'По доступному снимку')):null
   const detailState=r=>!tasksFresh?'Данные устарели':workflowCardLabel(r.plan?planWorkflowState(r.card,workflowCards):taskWorkflowState(r.card),r.plan?'plan':'task');
   const detailExecutors=r=>{if(!r.branch)return [];const b=r.branch;return [...new Set([...(roles.dot?.links.some(x=>x.target?.id===b.taskId)?['Dot'+(roles.dot.links.some(x=>x.target?.id===b.taskId&&x.saved)?' · статус сохранён':' · работает')]:[]),...(directWhales.some(x=>!x.session&&x.task.id===b.taskId)?['DeepSeek'+(directWhales.find(x=>!x.session&&x.task.id===b.taskId)?.stale?' · статус сохранён':' · работает напрямую')]:[]),...(roles.byTask.get(b.taskId)||[]).map(x=>x.label+(x.client?' / '+clientName(x.client):'')+(x.savedStatus?' · статус сохранён':' · работает')),...b.agentRuns.map(x=>agentLabel(x.event)+' · выполняет'),...b.faded.map(x=>agentLabel(x.event)+' · нет свежего сигнала')])];}
-  const detailFields=r=>{const t=r.card,refs=r.branch?.activePlanIds||[];return [h('span',{key:'status',className:'detailStatus'},detailState(r)),...(!displayProjection?[h('strong',{key:'title'},t.title||t.id),refs.length?h('span',{key:'plans'},'Планы: '+refs.join(', ')):null,r.plan&&t.tasks?.length?h('span',{key:'tasks'},'Задачи: '+t.tasks.join(', ')):null,t.wait?.reason?h('span',{key:'wait'},'Ожидание: '+[t.wait.reason,t.wait.until].filter(Boolean).join(' · ')):null,t.status_note?h('span',{key:'note'},t.status_note):null,h('span',{key:'exec'},(detailExecutors(r).length?'Исполнители: '+detailExecutors(r).join('; '):r.branch?'Исполнитель не подтверждён':'')),(r.branch?.faded?.length||!tasksFresh)?h('span',{key:'fresh'},'Свежесть сигнала не подтверждена'):null]:[])];}
+  const detailFields=r=>{const t=r.card,refs=r.branch?.activePlanIds||[];return [h('span',{key:'status',className:'detailStatus'},detailState(r)),...(!displayProjection?[h('strong',{key:'title'},t.title||t.id),r.plan&&goalMarkerText(goalMarkers,t.id,tasksFresh,displayProjection)?h('span',{key:'goal'},goalMarkerText(goalMarkers,t.id,tasksFresh,displayProjection).full):null,refs.length?h('span',{key:'plans'},'Планы: '+refs.join(', ')):null,r.plan&&t.tasks?.length?h('span',{key:'tasks'},'Задачи: '+t.tasks.join(', ')):null,t.wait?.reason?h('span',{key:'wait'},'Ожидание: '+[t.wait.reason,t.wait.until].filter(Boolean).join(' · ')):null,t.status_note?h('span',{key:'note'},t.status_note):null,h('span',{key:'exec'},(detailExecutors(r).length?'Исполнители: '+detailExecutors(r).join('; '):r.branch?'Исполнитель не подтверждён':'')),(r.branch?.faded?.length||!tasksFresh)?h('span',{key:'fresh'},'Свежесть сигнала не подтверждена'):null]:[])];}
   const listRecords=listOpen==='deferred'?deferredRecords.map(card=>({card,plan:PLAN_ID.test(card.id)})):listOpen==='active'?allocation.hidden:[]
   const deferredGroups=()=>{const plans=listRecords.filter(r=>r.plan).sort((a,b)=>a.card.id.localeCompare(b.card.id)),tasks=listRecords.filter(r=>!r.plan).sort((a,b)=>a.card.id.localeCompare(b.card.id)),used=new Set();return {plans:plans.map(r=>({...r,children:tasks.filter(t=>!used.has(t.card.id)&&r.card.tasks?.includes(t.card.id)).map(t=>{used.add(t.card.id);return t})})),free:tasks.filter(t=>!used.has(t.card.id))}}
   const listRow=(r,child=false)=>h('button',{key:r.card.id,type:'button',className:child?'deferredChild':undefined,disabled:!!displayProjection||!r.card.path,onClick:()=>{closeList();openCard(r.card)}},h('b',null,r.card.id),h('div',{className:'mapListRowDetail'},detailFields(r)),!displayProjection&&h('span',{className:'mapListAction'},'Открыть'))

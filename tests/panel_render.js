@@ -160,7 +160,7 @@ async function main() {
   await paint()
   const topTabs = tabsByGroup.get('Разделы рабочей панели')
   if (!topTabs) throw new Error('Panel navigation not rendered: ' + problems.join('; '))
-  const tabLabels = ['Ядро', 'Пульт', 'Проекты', 'Возможности', 'Правила']
+  const tabLabels = ['Ядро', 'Цели', 'Пульт', 'Проекты', 'Возможности', 'Правила']
   if ([...topTabs.keys()].join('|') !== tabLabels.join('|')) problems.push('изменился состав вкладок')
   if (topTabs.get('Ядро')?.['aria-selected'] !== 'true') problems.push('Ядро не выбрана по умолчанию')
   topTabs.get('Пульт').onClick()

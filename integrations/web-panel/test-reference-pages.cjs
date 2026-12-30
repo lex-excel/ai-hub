@@ -1,0 +1,20 @@
+const assert=require('node:assert/strict')
+const {projectTaskCounts,goalWorkMarkers}=require('./test-panel-bundle.cjs')
+const tasks=[{id:'T-0001',project:'x',status:'RUNNING'},{id:'T-0002',project:'x',status:'REVIEW'},{id:'T-0003',project:'x',status:'RUNNING',wait:{kind:'event',reason:'night'}},{id:'T-0004',project:'x',status:'DEFERRED'},{id:'T-0005',project:'x',status:'BLOCKED'},{id:'T-0006',project:'y',status:'RUNNING'},{id:'T-0007',project:'x',status:'COMPLETED'}]
+assert.deepEqual(projectTaskCounts(tasks,'x',true),{owner:1,running:1,waiting:2,deferred:1})
+assert.equal(projectTaskCounts(tasks,'x',false),null)
+const g={id:'one',title:'A',project:'Example',why:'Why',deadline:'2027',updated:'2026-12-30',metrics:[{label:'Revenue',target:100,actual:null,unit:'RUB',period:'2027'}],currentStage:'one',next:{task:'T-0001',title:'Do',detail:'Detail',when:'Jan',duration:'1h'},planRefs:['P-0001'],stages:[{id:'one',period:'Jan',title:'Step',detail:'Detail',refs:['T-0002'],steps:[{when:'Jan',title:'Step',detail:'Detail',ref:'T-0003'}]}]}
+const g2={...structuredClone(g),id:'two',title:'B'}
+const m=goalWorkMarkers({schema:1,goals:[g,g2]},[{id:'P-0001',tasks:['T-0004','T-0001']},{id:'P-0002',tasks:['T-0009']}])
+for(const id of ['P-0001','T-0001','T-0002','T-0003','T-0004'])assert.deepEqual(m.get(id),['A','B'])
+assert(!m.has('T-0009'));assert(!m.has('P-0002'));assert.equal(goalWorkMarkers(null,[]).size,0)
+console.log('PASS current project status parity, unknown on partial data, explicit and plan-linked multi-goal tasks only.')
+const {mergeProjectPlans,projectPlanDisplay}=require('./test-panel-bundle.cjs')
+let pp=mergeProjectPlans([{id:'P-0001',status:'DONE'}],[{id:'P-0001',project:'x',status:'ACTIVE',tasks:['T-0001']},{id:'P-0002',project:'x',status:'DRAFT'},{id:'P-0003',project:'y',status:'ACTIVE'}],'x',true)
+assert.equal(pp.length,2)
+assert.equal(projectPlanDisplay(pp[0],new Map([['T-0001',{status:'RUNNING'}]])).label,'В работе')
+assert.equal(projectPlanDisplay(pp[1],new Map()).label,'Ждут меня')
+assert.match(projectPlanDisplay(mergeProjectPlans([{id:'P-0001',status:'DONE'}],[],'x',true)[0],new Map()).label,/Последний статус/)
+console.log('PASS current plans merge; reopened plan label/color no stale terminal; unobserved history neutral.')
+assert.equal(mergeProjectPlans([{id:'P-0001',status:'DONE'}],[{id:'P-0001',project:'y',status:'ACTIVE'}],'x',true).length,0)
+console.log('PASS reassigned plan does not remain in former project.')

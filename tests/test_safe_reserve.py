@@ -13,7 +13,7 @@ class Tests(unittest.TestCase):
   self.task="T-9901";self.file=self.root/'tasks/T-9901-safe.md';self.payload=self.root/'input/T-9901/fallback-advice.json'
   shutil.copy2(ROOT/'config/routes.yaml',self.root/'config/routes.yaml')
   (self.root/'config/budget.yaml').write_text('weekly_cap: 700\n')
-  (self.root/'config/prices.yaml').write_text('# сверено '+datetime.now(timezone.utc).date().isoformat()+'\n- model: deepseek-flash\n  provider: deepseek-account\n  currency: USD\n  input: 0.3\n  output: 1.2\n')
+  (self.root/'config/prices.yaml').write_text('# сверено '+datetime.now(timezone.utc).date().isoformat()+'\n- model: deepseek-flash\n  provider: deepseek-account\n  currency: USD\n  input: 0.3\n  output: 1.2\n',encoding='utf-8')
   self.conf=self.root/'config/auto-reserve.json'
   self.conf.write_text(json.dumps({"enabled":True,"mode":sr.MODE,"max_task_rub":30,"max_week_rub":700,"source_classification":"L0"}))
   self.patch=patch.multiple(hub,HUB=self.root,TASKS_DIR=self.root/'tasks',STORAGE_DIR=self.root/'storage')
